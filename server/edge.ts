@@ -37,6 +37,41 @@ Deno.serve(async (req) => {
 		"content-type": "application/json",
 	};
 
+	// Market-data relay for phones that cannot reach Binance directly (some networks and VPNs).
+	// Only these public, read-only endpoints, only for gold. No keys are involved.
+	const u = new URL(req.url);
+	const path = u.searchParams.get("binance");
+	if (req.method === "GET" && path !== null) {
+		const allowed = [
+			"/fapi/v1/klines",
+			"/fapi/v1/time",
+			"/fapi/v1/ticker/price",
+			"/fapi/v1/exchangeInfo",
+		];
+		if (!allowed.includes(path)) return json({ error: "path not allowed" }, 400);
+		const q = new URLSearchParams(u.searchParams);
+		q.delete("binance");
+		const symbol = q.get("symbol");
+		if (symbol !== null && symbol !== "XAUUSDT") return json({ error: "symbol not allowed" }, 400);
+		const upstream = await fetch(`https://fapi.binance.com${path}${q.size ? `?${q}` : ""}`);
+		let body = await upstream.text();
+		if (path === "/fapi/v1/exchangeInfo" && upstream.ok) {
+			// Only the gold contract: the full list is over 1 MB.
+			const info = JSON.parse(body) as { symbols?: Array<{ symbol: string }> };
+			body = JSON.stringify({
+				symbols: (info.symbols ?? []).filter((s) => s.symbol === "XAUUSDT"),
+			});
+		}
+		return new Response(body, {
+			status: upstream.status,
+			headers: {
+				"content-type": "application/json",
+				"access-control-allow-origin": "*",
+				"cache-control": "no-store",
+			},
+		});
+	}
+
 	// Public, read-only feed for the page: signals and decisions only, never secrets.
 	if (req.method === "GET" || req.method === "OPTIONS") {
 		const pub = (await (

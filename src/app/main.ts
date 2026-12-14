@@ -12,6 +12,7 @@ import { RiskInputError } from "../core/money";
 import { roundSignalLevels } from "../core/ticks";
 import { type Candle, INTERVALS, TIMEFRAMES, type Timeframe } from "../core/types";
 import {
+	BINANCE_FUTURES_BASE,
 	type ContractRules,
 	type FetchLike,
 	fetchContractRules,
@@ -66,8 +67,31 @@ const TF_AR: Record<Timeframe, string> = {
 	"1h": "ساعة",
 };
 
-const fetchFn: FetchLike = (url, init) =>
-	fetch(url, { ...(init?.signal ? { signal: init.signal } : {}), cache: "no-store" });
+/**
+ * Binance directly; if the phone cannot reach it (some networks and VPNs block it), the
+ * same request goes through our server's read-only relay, and stays there for this visit.
+ */
+let viaRelay = false;
+const relayUrl = (url: string) => {
+	const u = new URL(url);
+	const q = new URLSearchParams(u.searchParams);
+	q.set("binance", u.pathname);
+	return `${FEED_URL}?${q}`;
+};
+const fetchFn: FetchLike = async (url, init) => {
+	const opts = { ...(init?.signal ? { signal: init.signal } : {}), cache: "no-store" as const };
+	if (!viaRelay && url.startsWith(BINANCE_FUTURES_BASE)) {
+		try {
+			const res = await fetch(url, opts);
+			// 451/403: Binance refuses this location; use the relay.
+			if (res.status !== 451 && res.status !== 403) return res;
+		} catch (err) {
+			if (init?.signal?.aborted) throw err;
+		}
+		viaRelay = true;
+	}
+	return fetch(url.startsWith(BINANCE_FUTURES_BASE) ? relayUrl(url) : url, opts);
+};
 const clock = { now: () => Date.now() };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
@@ -778,7 +802,7 @@ async function refresh() {
 				: await loadSnapshot(fetchFn, clock, PARAMS, timeframe, LIVE_TOTAL);
 		if (gen === generation) {
 			applySnapshot(next);
-			setConn("live", "متصل");
+			setConn("live", viaRelay ? "متصل عبر الخادم" : "متصل");
 		}
 	} catch (err) {
 		if (gen === generation) showError(err);
@@ -823,8 +847,12 @@ async function loadRules() {
 	}
 }
 
+let lastPricePoll = 0;
 async function pollPrice() {
 	if (document.visibilityState !== "visible") return;
+	// Through the relay, poll every 10 s instead of 3 s to stay well inside the server's quota.
+	if (viaRelay && Date.now() - lastPricePoll < 9_500) return;
+	lastPricePoll = Date.now();
 	try {
 		const p = await fetchLastPrice(fetchFn);
 		livePrice = p.price;

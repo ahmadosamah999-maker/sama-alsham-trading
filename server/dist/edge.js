@@ -1717,6 +1717,37 @@ Deno.serve(async (req) => {
     authorization: `Bearer ${key}`,
     "content-type": "application/json"
   };
+  const u = new URL(req.url);
+  const path = u.searchParams.get("binance");
+  if (req.method === "GET" && path !== null) {
+    const allowed = [
+      "/fapi/v1/klines",
+      "/fapi/v1/time",
+      "/fapi/v1/ticker/price",
+      "/fapi/v1/exchangeInfo"
+    ];
+    if (!allowed.includes(path)) return json({ error: "path not allowed" }, 400);
+    const q = new URLSearchParams(u.searchParams);
+    q.delete("binance");
+    const symbol = q.get("symbol");
+    if (symbol !== null && symbol !== "XAUUSDT") return json({ error: "symbol not allowed" }, 400);
+    const upstream = await fetch(`https://fapi.binance.com${path}${q.size ? `?${q}` : ""}`);
+    let body = await upstream.text();
+    if (path === "/fapi/v1/exchangeInfo" && upstream.ok) {
+      const info = JSON.parse(body);
+      body = JSON.stringify({
+        symbols: (info.symbols ?? []).filter((s) => s.symbol === "XAUUSDT")
+      });
+    }
+    return new Response(body, {
+      status: upstream.status,
+      headers: {
+        "content-type": "application/json",
+        "access-control-allow-origin": "*",
+        "cache-control": "no-store"
+      }
+    });
+  }
   if (req.method === "GET" || req.method === "OPTIONS") {
     const pub = await (await fetch(`${table}?id=eq.1&select=state,updated_at`, { headers })).json();
     const r2 = pub[0];
@@ -1754,14 +1785,14 @@ Deno.serve(async (req) => {
     );
     const body = await res.json();
     if (body.ok !== true || !Array.isArray(body.result)) return [];
-    return body.result.map((u) => ({
-      updateId: u.update_id,
-      chatId: String(u.message?.chat?.id ?? ""),
-      text: u.message?.text ?? ""
+    return body.result.map((u2) => ({
+      updateId: u2.update_id,
+      chatId: String(u2.message?.chat?.id ?? ""),
+      text: u2.message?.text ?? ""
     }));
   };
   const result = await runOnce(parseState(row.state), {
-    fetchFn: (u, init) => fetch(u, init),
+    fetchFn: (u2, init) => fetch(u2, init),
     now: () => Date.now(),
     send,
     getUpdates,
