@@ -9,7 +9,7 @@ on:
         required: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   fetch:
@@ -24,8 +24,14 @@ jobs:
       - run: node scripts/fetch-gold.mjs
         env:
           END_DATE: ${{ inputs.end_date }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: gold-history
-          path: data/*.csv.gz
-          retention-days: 30
+      # Data goes to its own orphan branch, never into main.
+      - name: Publish to the research-data branch
+        run: |
+          mkdir /tmp/pub && cp data/*.csv.gz /tmp/pub/
+          cd /tmp/pub
+          git init -q -b research-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'XAUUSD bid history from Dukascopy, for offline research only.\n' > README.md
+          git add -A && git commit -qm "Gold history ${{ inputs.end_date }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" research-data
