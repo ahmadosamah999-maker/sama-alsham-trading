@@ -1,0 +1,165 @@
+import { z } from "zod";
+import type { Signal } from "../analysis/decide";
+
+/**
+ * Sends signals to the user's own Telegram bot. The token never leaves the phone except in
+ * requests to api.telegram.org; it is not in the code, the repository or any server.
+ */
+
+export const TELEGRAM_STORAGE_KEY = "sama.telegram.v1";
+const API = "https://api.telegram.org";
+
+export interface TelegramSettings {
+	readonly token: string;
+	readonly chatId: string;
+	readonly enabled: boolean;
+	/** Ids of signals already sent, so a signal is never sent twice. */
+	readonly sent: ReadonlyArray<string>;
+}
+
+export const EMPTY_TELEGRAM: TelegramSettings = { token: "", chatId: "", enabled: false, sent: [] };
+
+/** BotFather tokens look like 123456789:AA... (digits, colon, 35 url-safe characters). */
+export function isValidToken(token: string): boolean {
+	return /^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(token.trim());
+}
+
+export function isValidChatId(id: string): boolean {
+	return /^-?\d{3,}$/.test(id.trim()) || /^@[A-Za-z0-9_]{5,}$/.test(id.trim());
+}
+
+const schema = z.object({
+	token: z.string(),
+	chatId: z.string(),
+	enabled: z.boolean(),
+	sent: z.array(z.string()),
+});
+
+export function parseTelegram(text: string | null): TelegramSettings {
+	if (text === null) return EMPTY_TELEGRAM;
+	try {
+		const p = schema.safeParse(JSON.parse(text));
+		return p.success ? p.data : EMPTY_TELEGRAM;
+	} catch {
+		return EMPTY_TELEGRAM;
+	}
+}
+
+/** Keeps the dedupe list short. */
+export function markSent(s: TelegramSettings, id: string): TelegramSettings {
+	return { ...s, sent: [...s.sent.filter((x) => x !== id), id].slice(-200) };
+}
+
+const escapeHtml = (t: string) =>
+	t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+export interface SignalMessageInput {
+	readonly signal: Signal;
+	readonly timeframe: string;
+	readonly strategy: string;
+	/** Levels already moved to the user's platform prices and rounded. */
+	readonly zone: readonly [string, string];
+	readonly stop: string;
+	readonly target: string;
+	readonly platform: string;
+	readonly issued: string;
+	readonly expires: string;
+}
+
+/** The signal as a Telegram message (HTML parse mode). */
+export function signalMessage(m: SignalMessageInput): string {
+	const s = m.signal;
+	const side = s.side === "long" ? "🟢 شراء" : "🔴 بيع";
+	return [
+		`<b>سما الشام · ذهب XAUUSD</b>`,
+		`<b>${side}</b> · فريم ${escapeHtml(m.timeframe)}`,
+		`${escapeHtml(m.strategy)}`,
+		"",
+		`منطقة الدخول: <code>${escapeHtml(m.zone[0])} – ${escapeHtml(m.zone[1])}</code>`,
+		`وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
+		`الهدف: <code>${escapeHtml(m.target)}</code>`,
+		`العائد/المخاطرة: <code>1:${s.rr.toFixed(2)}</code>`,
+		`الأسعار: ${escapeHtml(m.platform)}`,
+		"",
+		"<b>الأسباب</b>",
+		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
+		"",
+		`صادرة: ${escapeHtml(m.issued)}`,
+		`صالحة حتى: ${escapeHtml(m.expires)}`,
+		`تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.`,
+		"",
+		"<i>تحليل احتمالي وليس ضماناً للربح. خاطر بـ 0.5% إلى 1% من رصيدك كحد أقصى.</i>",
+	].join("\n");
+}
+
+export function resultMessage(m: {
+	readonly side: "long" | "short";
+	readonly timeframe: string;
+	readonly status: string;
+	readonly r: number;
+}): string {
+	const icon = m.r > 0 ? "✅" : "❌";
+	return `${icon} نتيجة إشارة ${m.side === "long" ? "الشراء" : "البيع"} · فريم ${escapeHtml(m.timeframe)}\n${escapeHtml(m.status)}: <b>${m.r >= 0 ? "+" : ""}${m.r.toFixed(2)}R</b>`;
+}
+
+export type SendFn = (url: string, init?: RequestInit) => Promise<Response>;
+
+export type TelegramResult =
+	| { readonly ok: true; readonly confirmed: boolean; readonly result?: unknown }
+	| { readonly ok: false; readonly error: string };
+
+/**
+ * Calls a Bot API method with a GET request (a "simple" request, so browsers send it without
+ * a CORS pre-flight). If the browser blocks reading the answer, the message has usually still
+ * been delivered; that case is reported as ok but unconfirmed.
+ */
+export async function callTelegram(
+	send: SendFn,
+	token: string,
+	method: string,
+	params: Record<string, string>,
+): Promise<TelegramResult> {
+	if (!isValidToken(token)) return { ok: false, error: "رمز البوت غير صحيح" };
+	const url = `${API}/bot${token.trim()}/${method}?${new URLSearchParams(params).toString()}`;
+	try {
+		const res = await send(url);
+		const body = (await res.json()) as { ok?: boolean; result?: unknown; description?: string };
+		if (body.ok === true) return { ok: true, confirmed: true, result: body.result };
+		return { ok: false, error: body.description ?? `HTTP ${res.status}` };
+	} catch {
+		try {
+			await send(url, { mode: "no-cors" });
+			return { ok: true, confirmed: false };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
+	}
+}
+
+export function sendText(send: SendFn, s: TelegramSettings, text: string): Promise<TelegramResult> {
+	if (!isValidChatId(s.chatId))
+		return Promise.resolve({ ok: false, error: "رقم المحادثة غير صحيح" });
+	return callTelegram(send, s.token, "sendMessage", {
+		chat_id: s.chatId.trim(),
+		text,
+		parse_mode: "HTML",
+		disable_web_page_preview: "true",
+	});
+}
+
+const updates = z.object({
+	ok: z.literal(true),
+	result: z.array(
+		z.looseObject({ message: z.looseObject({ chat: z.object({ id: z.number() }) }).optional() }),
+	),
+});
+
+/** The chat id of the latest message sent to the bot, or null if there is none yet. */
+export async function detectChatId(send: SendFn, token: string): Promise<string | null> {
+	const r = await callTelegram(send, token, "getUpdates", { limit: "20" });
+	if (!r.ok || !r.confirmed) return null;
+	const parsed = updates.safeParse({ ok: true, result: r.result });
+	if (!parsed.success) return null;
+	const last = parsed.data.result.filter((u) => u.message !== undefined).at(-1);
+	return last?.message ? String(last.message.chat.id) : null;
+}

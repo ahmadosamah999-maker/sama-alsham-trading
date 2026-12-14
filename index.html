@@ -123,14 +123,74 @@
 				</section>
 			</div>
 
-			<!-- السجل -->
+			<!-- الحماية والسجل -->
 			<div class="view" data-view="journal" hidden>
+				<section class="card">
+					<h2>حالة الحماية</h2>
+					<div id="guard"></div>
+					<button id="resume" class="btn ghost" type="button" hidden>راجعت الأداء: استأنف الإشارات</button>
+				</section>
+
 				<section class="card">
 					<div class="row-between">
 						<h2>سجل الإشارات</h2>
 						<button id="copy-journal" class="btn ghost" type="button">نسخ CSV</button>
 					</div>
 					<div id="journal" class="journal"></div>
+				</section>
+
+				<section class="card why">
+					<h2>لماذا يخسر أغلب المتداولين؟</h2>
+					<p>
+						هذه نتائج دراسات على بيانات حقيقية لملايين الصفقات، لا آراء. وبجانب كل سبب ما يفعله التطبيق لحمايتك منه.
+					</p>
+					<div class="facts">
+						<div><strong class="num">74–89%</strong><span>من حسابات CFD لدى الأفراد في أوروبا تخسر (هيئة ESMA)</span></div>
+						<div><strong class="num">97%</strong><span>من متداولي اليوم في البرازيل الذين استمروا أكثر من 300 يوم خسروا</span></div>
+						<div><strong class="num">&lt;1%</strong><span>فقط من متداولي اليوم في تايوان يربحون بشكل متكرر بعد الرسوم</span></div>
+					</div>
+					<ol class="causes">
+						<li>
+							<h3>كثرة التداول والثقة الزائدة</h3>
+							<p>الأكثر تداولاً حققوا عوائد أقل بوضوح من السوق، لأن كل صفقة إضافية تكلف ولا تضيف ميزة.</p>
+							<p class="fix">التطبيق يرفض معظم الفرص، و"لا تداول" هي الحالة الطبيعية. لا إشارة إلا باتفاق ثلاثة أدلة.</p>
+						</li>
+						<li>
+							<h3>التكاليف تأكل الربح</h3>
+							<p>حتى من حققوا ربحاً إجمالياً خسروه بعد الرسوم والسبريد، خصوصاً في الصفقات القصيرة جداً.</p>
+							<p class="fix">كل اختبار ونتيجة هنا بعد خصم سبريد وسيطك. ولهذا رفض نموذج الشمعة القادمة التوقع على 5 دقائق.</p>
+						</li>
+						<li>
+							<h3>الرافعة المالية العالية</h3>
+							<p>عندما حُدّت الرافعة في سوق الفوركس الأمريكي، انخفضت خسائر أصحاب الرافعة العالية بنحو 40%.</p>
+							<p class="fix">حجم الصفقة يُحسب من المخاطرة (0.5% إلى 1% كحد أقصى)، لا من الرافعة. الرافعة لا تغيّر خسارتك عند الوقف.</p>
+						</li>
+						<li>
+							<h3>الإمساك بالخاسرة وبيع الرابحة مبكراً</h3>
+							<p>يميل المتداول إلى إغلاق الصفقة الرابحة بسرعة، وترك الخاسرة أملاً في عودتها.</p>
+							<p class="fix">الوقف والهدف محددان قبل الدخول، والسجل يقيس النتيجة الفعلية بلا تجميل.</p>
+						</li>
+						<li>
+							<h3>مطاردة الخسارة</h3>
+							<p>بعد الخسارة يرفع المتداولون، حتى المحترفون، مخاطرتهم لاسترداد ما خسروه، فتسوء نتائجهم أكثر.</p>
+							<p class="fix">توقف إجباري: بعد 3 خسائر متتالية استراحة 4 ساعات، وبعد خسارة 3% في يوم أو 6% في أسبوع لا إشارات، وبعد تراجع 10% توقف كامل حتى تراجع بنفسك.</p>
+						</li>
+						<li>
+							<h3>الاستمرار دون تعلّم</h3>
+							<p>كثير من الخاسرين يستمرون سنوات رغم خسائرهم المتكررة، دون دليل على أنهم تحسنوا.</p>
+							<p class="fix">كل إشارة تُسجل بنتيجتها، والحكم بالأرقام: إن لم تثبت القواعد ربحها، يقول التطبيق ذلك بوضوح.</p>
+						</li>
+					</ol>
+					<h3>المصادر</h3>
+					<ul class="sources">
+						<li><a href="https://www.esma.europa.eu/node/84933">ESMA (2018): حظر الخيارات الثنائية وتقييد CFD</a></li>
+						<li><a href="https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3423101">Chague, De-Losso &amp; Giovannetti: Day Trading for a Living?</a></li>
+						<li><a href="https://ideas.repec.org/a/eee/finmar/v18y2014icp1-24.html">Barber, Lee, Liu &amp; Odean (2014): The cross-section of speculator skill</a></li>
+						<li><a href="https://faculty.haas.berkeley.edu/odean/Papers%20current%20versions/Individual_Investor_Performance_Final.pdf">Barber &amp; Odean (2000): Trading Is Hazardous to Your Wealth</a></li>
+						<li><a href="https://faculty.haas.berkeley.edu/odean/papers/disposition/disposition.html">Odean: Are Investors Reluctant to Realize Their Losses?</a></li>
+						<li><a href="https://www.nber.org/papers/w24176">Heimer &amp; Simsek: Should Retail Investors' Leverage Be Limited?</a></li>
+						<li><a href="https://www.nuff.ox.ac.uk/Users/MurphyA/Do%20Losses%20Linger.pdf">Do Losses Linger? (المخاطرة بعد الخسارة لدى المتداولين المحترفين)</a></li>
+					</ul>
 				</section>
 			</div>
 
@@ -170,6 +230,31 @@
 					</div>
 				</section>
 				<section class="card">
+					<h2>إرسال الإشارات إلى Telegram</h2>
+					<ol class="steps">
+						<li>في Telegram افتح <b>@BotFather</b> واكتب <code>/newbot</code>، واختر اسماً، فيعطيك رمز البوت.</li>
+						<li>الصق الرمز هنا. يبقى في هاتفك فقط، <b>لا ترسله لأي شخص</b>.</li>
+						<li>افتح البوت الجديد في Telegram واضغط <b>Start</b> واكتب أي رسالة.</li>
+						<li>اضغط "اكتشف المحادثة" ثم "أرسل رسالة تجربة".</li>
+					</ol>
+					<form id="tg-form" class="size-form">
+						<label>رمز البوت (Token)
+							<input id="tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA..." />
+						</label>
+						<label>رقم المحادثة (Chat ID)
+							<input id="tg-chat" type="text" inputmode="numeric" autocomplete="off" />
+						</label>
+					</form>
+					<div class="btn-row">
+						<button id="tg-detect" class="btn ghost" type="button">اكتشف المحادثة</button>
+						<button id="tg-test" class="btn ghost" type="button">أرسل رسالة تجربة</button>
+					</div>
+					<label class="switch"><input id="tg-enabled" type="checkbox" /> أرسل كل إشارة جديدة ونتيجتها إلى Telegram</label>
+					<p id="tg-out" class="small"></p>
+					<p class="muted small">الإرسال يعمل والصفحة مفتوحة. الإرسال الدائم يحتاج خادماً، وهو مرحلة لاحقة.</p>
+				</section>
+
+				<section class="card">
 					<h2>التنبيهات</h2>
 					<button id="notify" class="btn ghost" type="button">تفعيل تنبيه الإشارات</button>
 					<p class="muted small">التنبيه يعمل والصفحة مفتوحة فقط.</p>
@@ -185,7 +270,7 @@
 			<a href="#home" data-tab="home"><span class="ico">◉</span>الرئيسية</a>
 			<a href="#chart" data-tab="chart"><span class="ico">▤</span>الرسم</a>
 			<a href="#tests" data-tab="tests"><span class="ico">✓</span>الاختبار</a>
-			<a href="#journal" data-tab="journal"><span class="ico">☰</span>السجل</a>
+			<a href="#journal" data-tab="journal"><span class="ico">⛨</span>الحماية</a>
 			<a href="#settings" data-tab="settings"><span class="ico">⚙</span>الإعدادات</a>
 		</nav>
 		<p class="foot">إصدار القواعد <span id="version" class="num"></span> · البيانات من Binance</p>

@@ -585,3 +585,106 @@ h3 {
 [data-for][hidden] {
 	display: none;
 }
+
+/* protection and research */
+.facts {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 8px;
+	margin: 12px 0;
+}
+.facts div {
+	background: var(--bg);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 10px;
+}
+.facts strong {
+	display: block;
+	font-size: 19px;
+	white-space: nowrap;
+	color: var(--sell);
+}
+.facts span {
+	display: block;
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--muted);
+}
+@media (max-width: 420px) {
+	.facts {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.facts div {
+		display: grid;
+		grid-template-columns: 5.5em minmax(0, 1fr);
+		align-items: center;
+		gap: 8px;
+	}
+}
+.causes {
+	padding-inline-start: 20px;
+	margin: 0;
+}
+.causes li {
+	margin-bottom: 10px;
+}
+.causes p {
+	margin: 2px 0;
+}
+.fix {
+	color: var(--buy);
+	font-size: 14px;
+}
+.fix::before {
+	content: "حمايتك: ";
+	font-weight: 700;
+}
+.sources {
+	padding-inline-start: 20px;
+	font-size: 13px;
+}
+.sources a {
+	color: var(--gold-soft);
+	overflow-wrap: anywhere;
+}
+.guard-on {
+	padding: 10px 12px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--sell) 18%, transparent);
+	font-weight: 700;
+	margin-bottom: 10px;
+}
+.steps {
+	padding-inline-start: 20px;
+	font-size: 14px;
+}
+.steps code,
+.why code {
+	direction: ltr;
+	unicode-bidi: isolate;
+}
+.btn-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 10px;
+}
+.switch {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 12px;
+	color: var(--ink);
+}
+.switch input {
+	min-height: 0;
+	width: 22px;
+	height: 22px;
+}
+.decision[data-kind="paused"] {
+	border-top-color: var(--warn);
+}
+.decision[data-kind="paused"] .action {
+	color: var(--warn);
+}

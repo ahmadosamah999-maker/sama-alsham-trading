@@ -38,12 +38,26 @@ import {
 	sizeFor,
 	toPlatformPrice,
 } from "./platform";
+import { GUARD, type GuardState, guardState, guardStats } from "./risk-guard";
 import { loadSnapshot, refreshSnapshot, type Snapshot } from "./snapshot";
+import {
+	detectChatId,
+	isValidChatId,
+	isValidToken,
+	markSent,
+	parseTelegram,
+	resultMessage,
+	sendText,
+	signalMessage,
+	TELEGRAM_STORAGE_KEY,
+	type TelegramSettings,
+} from "./telegram";
 
 const PARAMS = PARAMS_V1;
 const RULES_KEY = "sama.rules.v1";
 const NOTIFY_KEY = "sama.notify.v1";
 const TF_KEY = "sama.timeframe.v1";
+const RESUME_KEY = "sama.resume.v1";
 
 const TF_AR: Record<Timeframe, string> = {
 	"1m": "دقيقة",
@@ -87,6 +101,9 @@ let snapshot: Snapshot | null = null;
 let rules: ContractRules | null = null;
 let platform: Platform = parsePlatform(store.get(PLATFORM_STORAGE_KEY));
 let journal: JournalEntry[] = parseJournal(store.get(JOURNAL_STORAGE_KEY));
+let telegram: TelegramSettings = parseTelegram(store.get(TELEGRAM_STORAGE_KEY));
+let resumedAt = Number(store.get(RESUME_KEY) ?? "0") || 0;
+let guard: GuardState = { active: false };
 let model: NextCandleResult | null = null;
 let livePrice: number | null = null;
 let refreshing = false;
@@ -171,6 +188,18 @@ function renderDecision(d: Decision) {
 	const reasons = $("reasons");
 	const note = $("mt4-note");
 	$("regime").textContent = REGIME_AR[d.kind === "signal" ? d.signal.regime : d.regime];
+	if (d.kind === "signal" && guard.active) {
+		box.dataset["kind"] = "paused";
+		$("action").textContent = "متوقف للحماية";
+		$("decision-reason").textContent =
+			`ظهرت إشارة ${d.signal.side === "long" ? "شراء" : "بيع"}، لكن الإشارات متوقفة: ${guard.reason}`;
+		levels.hidden = true;
+		note.hidden = true;
+		reasons.replaceChildren();
+		$("sizing").hidden = true;
+		chart.setSignal(null);
+		return;
+	}
 	if (d.kind === "no_trade") {
 		box.dataset["kind"] = "no_trade";
 		$("action").textContent = "لا تداول الآن";
@@ -510,18 +539,102 @@ function maybeNotify(s: Signal) {
 	}
 }
 
+// ---------------- protection ----------------
+function renderGuard() {
+	const st = guardStats(journal, Date.now());
+	const pct = (x: number) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`;
+	const rows: [string, string, string][] = [
+		["اليوم", pct(st.todayPct), `الحد −${GUARD.dailyLossLimit * 100}%`],
+		["هذا الأسبوع", pct(st.weekPct), `الحد −${GUARD.weeklyLossLimit * 100}%`],
+		[
+			"التراجع من القمة",
+			`${(st.drawdownPct * 100).toFixed(2)}%`,
+			`الحد ${GUARD.maxDrawdown * 100}%`,
+		],
+		["خسائر متتالية", String(st.lossStreak), `الحد ${GUARD.lossStreak}`],
+	];
+	$("guard").innerHTML = `
+		${guard.active ? `<div class="guard-on">${fmt.escNums(guard.reason)}${guard.until ? `<br><span class="small">تعود الإشارات: <span class="num">${fmt.esc(fmt.dateTime(guard.until))}</span></span>` : ""}</div>` : `<p class="win">الحماية تعمل، ولا يوجد أي حد متجاوز.</p>`}
+		<table><tbody>${rows
+			.map(
+				([k, v, lim]) =>
+					`<tr><th>${fmt.esc(k)}</th><td class="num">${fmt.esc(v)}</td><td class="muted small">${fmt.esc(lim)}</td></tr>`,
+			)
+			.join("")}</tbody></table>
+		<p class="muted small">محسوبة من نتائج الإشارات في السجل، على حساب افتراضي يخاطر بـ 0.5% في كل إشارة.</p>`;
+	$("resume").hidden = !(guard.active && guard.rule === "drawdown");
+}
+
+const sendFn = (url: string, init?: RequestInit) => fetch(url, { ...init, cache: "no-store" });
+
+async function telegramSignal(sig: Signal, id: string) {
+	if (!telegram.enabled || telegram.sent.includes(id)) return;
+	telegram = markSent(telegram, id);
+	store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
+	const lv = levelsOf(sig);
+	const useMt4 = platform.kind === "mt4" && !offsetIsStale(platform, Date.now());
+	const show = (v: string) => (useMt4 ? toPlatformPrice(platform, Number(v)) : v);
+	const r = await sendText(
+		sendFn,
+		telegram,
+		signalMessage({
+			signal: sig,
+			timeframe: TF_AR[timeframe],
+			strategy: STRATEGY_AR[sig.strategy],
+			zone: [show(lv.zone[0]), show(lv.zone[1])],
+			stop: show(lv.stop),
+			target: show(lv.target),
+			platform: useMt4 ? "معدّلة إلى سعر وسيطك في MT4" : "أسعار Binance",
+			issued: fmt.dateTime(sig.issuedAt + 1),
+			expires: fmt.dateTime(sig.expiresAt),
+		}),
+	);
+	if (!r.ok) $("tg-out").textContent = `تعذّر إرسال الإشارة إلى Telegram: ${r.error}`;
+}
+
+async function telegramResults(before: ReadonlyArray<JournalEntry>) {
+	if (!telegram.enabled) return;
+	const was = new Map(before.map((e) => [e.id, e.status]));
+	for (const e of journal) {
+		if (was.get(e.id) !== "open" || e.status === "open" || e.status === "cancelled" || e.r === null)
+			continue;
+		const key = `result:${e.id}`;
+		if (telegram.sent.includes(key)) continue;
+		telegram = markSent(telegram, key);
+		store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
+		await sendText(
+			sendFn,
+			telegram,
+			resultMessage({
+				side: e.signal.side,
+				timeframe: tfOfStep(signalStep(e.signal)),
+				status: STATUS_AR[e.status],
+				r: e.r,
+			}),
+		);
+	}
+}
+
 // ---------------- loading ----------------
 function applySnapshot(s: Snapshot) {
 	const tfChanged = snapshot?.timeframe !== s.timeframe;
 	const newCandle = snapshot?.candles.at(-1)?.openTime !== s.candles.at(-1)?.openTime;
 	snapshot = s;
 	chart.setData(s.features);
-	if (s.decision.kind === "signal") {
-		journal = addSignal(journal, s.decision.signal, Date.now());
-		maybeNotify(s.decision.signal);
-	}
+	const before = journal;
 	journal = settle(journal, s.candles, PARAMS, costs(), stepMs());
+	guard = guardState(journal, Date.now(), resumedAt);
+	if (s.decision.kind === "signal" && !guard.active) {
+		const sig = s.decision.signal;
+		const sizeBefore = journal.length;
+		journal = addSignal(journal, sig, Date.now());
+		maybeNotify(sig);
+		if (journal.length > sizeBefore)
+			void telegramSignal(sig, journal.at(-1)?.id ?? String(sig.issuedAt));
+	}
 	store.set(JOURNAL_STORAGE_KEY, JSON.stringify(journal));
+	void telegramResults(before);
+	renderGuard();
 	const last = s.candles.length - 1;
 	renderDecision(s.decision);
 	renderChecklist(s.features, last);
@@ -775,6 +888,74 @@ $("save-offset").addEventListener("click", () => {
 	savePlatform({ ...platform, offset, offsetAt: Date.now() });
 });
 
+// ---------------- telegram settings ----------------
+function saveTelegram(next: TelegramSettings) {
+	telegram = next;
+	store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
+}
+function syncTelegramForm() {
+	$<HTMLInputElement>("tg-token").value = telegram.token;
+	$<HTMLInputElement>("tg-chat").value = telegram.chatId;
+	$<HTMLInputElement>("tg-enabled").checked = telegram.enabled;
+}
+$("tg-token").addEventListener("change", () => {
+	const token = $<HTMLInputElement>("tg-token").value.trim();
+	saveTelegram({ ...telegram, token });
+	$("tg-out").textContent =
+		token === "" || isValidToken(token) ? "" : "شكل الرمز غير صحيح. انسخه كاملاً من BotFather.";
+});
+$("tg-chat").addEventListener("change", () => {
+	saveTelegram({ ...telegram, chatId: $<HTMLInputElement>("tg-chat").value.trim() });
+});
+$("tg-enabled").addEventListener("change", () => {
+	const on = $<HTMLInputElement>("tg-enabled").checked;
+	if (on && (!isValidToken(telegram.token) || !isValidChatId(telegram.chatId))) {
+		$<HTMLInputElement>("tg-enabled").checked = false;
+		$("tg-out").textContent = "أدخل رمز البوت ورقم المحادثة أولاً، وجرّب الإرسال.";
+		return;
+	}
+	saveTelegram({ ...telegram, enabled: on });
+	$("tg-out").textContent = on ? "سترسل كل إشارة جديدة ونتيجتها إلى Telegram." : "الإرسال متوقف.";
+});
+$("tg-detect").addEventListener("click", async () => {
+	const out = $("tg-out");
+	if (!isValidToken(telegram.token)) {
+		out.textContent = "أدخل رمز البوت أولاً.";
+		return;
+	}
+	out.textContent = "جارٍ البحث عن محادثتك مع البوت…";
+	const id = await detectChatId(sendFn, telegram.token);
+	if (id === null) {
+		out.textContent =
+			"لم أجد رسالة. افتح البوت في Telegram واضغط Start واكتب أي رسالة، ثم أعد المحاولة. إن استمرت المشكلة، احصل على رقمك من البوت @userinfobot واكتبه يدوياً.";
+		return;
+	}
+	saveTelegram({ ...telegram, chatId: id });
+	syncTelegramForm();
+	out.textContent = `تم: رقم المحادثة ${id}.`;
+});
+$("tg-test").addEventListener("click", async () => {
+	const out = $("tg-out");
+	out.textContent = "جارٍ الإرسال…";
+	const r = await sendText(
+		sendFn,
+		telegram,
+		"✅ <b>سما الشام</b>: الربط مع Telegram يعمل. ستصلك الإشارات هنا.",
+	);
+	out.textContent = !r.ok
+		? `فشل الإرسال: ${r.error}`
+		: r.confirmed
+			? "وصلت رسالة التجربة. فعّل الإرسال بالأسفل."
+			: "أُرسلت الرسالة. تحقق من وصولها في Telegram، ثم فعّل الإرسال.";
+});
+$("resume").addEventListener("click", () => {
+	resumedAt = Date.now();
+	store.set(RESUME_KEY, String(resumedAt));
+	guard = guardState(journal, Date.now(), resumedAt);
+	renderGuard();
+	if (snapshot) renderDecision(snapshot.decision);
+});
+
 // ---------------- wiring ----------------
 $("version").textContent = PARAMS.version;
 for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tf]")) {
@@ -784,7 +965,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tf]")) {
 	});
 }
 for (const id of ["balance", "risk"]) $(id).addEventListener("input", renderSizing);
-for (const id of ["size-form", "platform-form", "offset-form"]) {
+for (const id of ["size-form", "platform-form", "offset-form", "tg-form"]) {
 	$(id).addEventListener("submit", (e) => e.preventDefault());
 }
 $("run-backtest").addEventListener("click", runBacktest);
@@ -821,6 +1002,9 @@ window.addEventListener("hashchange", showView);
 
 markTimeframe();
 syncSettingsForm();
+syncTelegramForm();
+guard = guardState(journal, Date.now(), resumedAt);
+renderGuard();
 showView();
 renderJournal();
 renderNext();
