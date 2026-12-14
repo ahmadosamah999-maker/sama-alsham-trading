@@ -1279,11 +1279,16 @@ async function fetchHistory(fetchFn, req) {
   const window = MAX_KLINES_PER_REQUEST * step;
   let nextEnd = oldest.openTime - 1;
   while (byOpenTime.size < req.total) {
-    const pages = Math.min(HISTORY_CONCURRENCY, Math.ceil((req.total - byOpenTime.size) / MAX_KLINES_PER_REQUEST));
+    const pages = Math.min(
+      HISTORY_CONCURRENCY,
+      Math.ceil((req.total - byOpenTime.size) / MAX_KLINES_PER_REQUEST)
+    );
     const ends = Array.from({ length: pages }, (_, k) => nextEnd - k * window);
     nextEnd -= pages * window;
     const results = await Promise.all(
-      ends.map((endTime) => fetchKlines(fetchFn, { ...req, limit: MAX_KLINES_PER_REQUEST, endTime }))
+      ends.map(
+        (endTime) => fetchKlines(fetchFn, { ...req, limit: MAX_KLINES_PER_REQUEST, endTime })
+      )
     );
     const before = byOpenTime.size;
     let exhausted = false;

@@ -11,7 +11,11 @@ export interface MarketSource {
 	/** The source's clock (UTC ms), to judge which candle has closed. */
 	serverTime(): Promise<number>;
 	/** Up to `total` most recent candles, oldest first. */
-	history(interval: Interval, total: number, onProgress?: (loaded: number) => void): Promise<Candle[]>;
+	history(
+		interval: Interval,
+		total: number,
+		onProgress?: (loaded: number) => void,
+	): Promise<Candle[]>;
 	/** The newest few candles, to refresh after a candle closes. */
 	latest(interval: Interval, limit: number): Promise<Candle[]>;
 }
@@ -42,7 +46,10 @@ export class BrokerDataError extends Error {
 }
 
 /** Stored rows to candles, sorted, without duplicates. Invalid rows are rejected, not fixed. */
-export function rowsToCandles(rows: ReadonlyArray<readonly number[]>, interval: Interval): Candle[] {
+export function rowsToCandles(
+	rows: ReadonlyArray<readonly number[]>,
+	interval: Interval,
+): Candle[] {
 	const step = INTERVALS[interval];
 	const byTime = new Map<number, Candle>();
 	for (const r of rows) {
@@ -107,4 +114,5 @@ export const tickSizeOf = (q: BrokerQuote) => (1 / 10 ** q.digits).toFixed(q.dig
 /** The quote, if it is fresh enough to trust; null otherwise. */
 export const freshQuote = (q: BrokerQuote | null, now: number): BrokerQuote | null =>
 	q !== null && now - q.at <= QUOTE_STALE_MS ? q : null;
-export const isQuoteFresh = (q: BrokerQuote | null, now: number): boolean => freshQuote(q, now) !== null;
+export const isQuoteFresh = (q: BrokerQuote | null, now: number): boolean =>
+	freshQuote(q, now) !== null;

@@ -16,7 +16,14 @@ const T = Date.UTC(2026, 11, 15, 10);
 
 describe("rowsToCandles", () => {
 	it("builds sorted unique candles and rejects malformed rows", () => {
-		const c = rowsToCandles([[T + M5, 2, 3, 1, 2, 5], [T, 1, 2, 0.5, 1.5, 4], [T + M5, 2, 4, 1, 3, 6]], "5m");
+		const c = rowsToCandles(
+			[
+				[T + M5, 2, 3, 1, 2, 5],
+				[T, 1, 2, 0.5, 1.5, 4],
+				[T + M5, 2, 4, 1, 3, 6],
+			],
+			"5m",
+		);
 		expect(c.map((x) => x.openTime)).toEqual([T, T + M5]);
 		expect(c[1]).toMatchObject({ close: 3, closeTime: T + 2 * M5 - 1 });
 		expect(() => rowsToCandles([[T, 1, 2]], "5m")).toThrow(BrokerDataError);
@@ -44,7 +51,10 @@ describe("brokerSource", () => {
 	it("fails loudly on HTTP errors and unexpected bodies", async () => {
 		const bad = brokerSource(async () => ({ ok: false, status: 503, json: async () => ({}) }), "u");
 		await expect(bad.latest("5m", 1)).rejects.toThrow("HTTP 503");
-		const odd = brokerSource(async () => ({ ok: true, status: 200, json: async () => ({ now: "x" }) }), "u");
+		const odd = brokerSource(
+			async () => ({ ok: true, status: 200, json: async () => ({ now: "x" }) }),
+			"u",
+		);
 		await expect(odd.latest("5m", 1)).rejects.toThrow(BrokerDataError);
 	});
 });
@@ -54,7 +64,8 @@ describe("binanceSource", () => {
 		const calls: string[] = [];
 		const fetchFn: FetchLike = async (url) => {
 			calls.push(url);
-			if (url.includes("/time")) return { ok: true, status: 200, json: async () => ({ serverTime: 42 }) };
+			if (url.includes("/time"))
+				return { ok: true, status: 200, json: async () => ({ serverTime: 42 }) };
 			return { ok: true, status: 200, json: async () => [] };
 		};
 		const s = binanceSource(fetchFn);
