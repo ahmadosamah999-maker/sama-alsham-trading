@@ -6,22 +6,23 @@ import { build } from "esbuild";
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const pinned = (name) => `npm:${name}@${pkg.dependencies[name]}`;
 
-await build({
-	entryPoints: ["server/edge.ts"],
-	bundle: true,
-	format: "esm",
-	platform: "neutral",
-	target: "es2022",
-	outfile: "server/dist/edge.js",
-	plugins: [
-		{
-			name: "deno-npm",
-			setup(b) {
-				b.onResolve({ filter: /^(zod|decimal\.js)$/ }, (a) => ({
-					path: pinned(a.path),
-					external: true,
-				}));
+for (const name of ["edge", "research"])
+	await build({
+		entryPoints: [`server/${name}.ts`],
+		bundle: true,
+		format: "esm",
+		platform: "neutral",
+		target: "es2022",
+		outfile: `server/dist/${name}.js`,
+		plugins: [
+			{
+				name: "deno-npm",
+				setup(b) {
+					b.onResolve({ filter: /^(zod|decimal\.js)$/ }, (a) => ({
+						path: pinned(a.path),
+						external: true,
+					}));
+				},
 			},
-		},
-	],
-});
+		],
+	});
