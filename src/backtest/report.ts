@@ -1,8 +1,17 @@
 import { computeFeatures } from "../analysis/features";
-import type { StrategyParams } from "../analysis/params";
+import { type StrategyParams, TRIALS_SO_FAR } from "../analysis/params";
 import type { Candle } from "../core/types";
 import { type BacktestResult, runBacktest } from "./engine";
 import type { Costs } from "./outcome";
+import {
+	bonferroni,
+	buyAndHoldPct,
+	type SensitivityResult,
+	sensitivity,
+	WALK_FORWARD,
+	type WalkForwardResult,
+	walkForward,
+} from "./rigor";
 import { monteCarlo, randomEntryBenchmark, type SplitRange, splitByTime } from "./robustness";
 import { computeStats, type Stats } from "./stats";
 
@@ -26,6 +35,15 @@ export interface StrategyReport {
 	readonly test: PartReport;
 	readonly monteCarloDrawdownPct95: number;
 	readonly benchmarkPValue: number;
+	/** Benchmark p-value after the multiple-testing correction. */
+	readonly adjustedPValue: number;
+	readonly trials: number;
+	readonly walkForward: WalkForwardResult;
+	readonly sensitivity: SensitivityResult | null;
+	/** Out-of-sample period: holding gold (%) vs the rules at 0.5% risk per trade (%). */
+	readonly buyAndHoldPct: number;
+	readonly strategyPct: number;
+	readonly candles: number;
 	readonly checks: ReadonlyArray<Check>;
 	/** True only if every check passed. */
 	readonly accepted: boolean;
@@ -43,13 +61,24 @@ export const ACCEPTANCE = {
  * Full evaluation of the rules on a candle history: time split with embargo, backtest of
  * each part, statistics, Monte Carlo, random-entry benchmark, and the acceptance checks.
  */
+export interface EvaluateOptions {
+	readonly riskFraction?: number;
+	readonly stepMs?: number;
+	/** How many rule sets x timeframes have been tried (multiple-testing correction). */
+	readonly trials?: number;
+	/** Run the +-20% parameter test (slower). */
+	readonly sensitivity?: boolean;
+}
+
 export function evaluateStrategy(
 	candles: ReadonlyArray<Candle>,
 	params: StrategyParams,
 	costs: Costs,
-	riskFraction = 0.005,
-	stepMs = 3_600_000,
+	options: EvaluateOptions = {},
 ): StrategyReport {
+	const riskFraction = options.riskFraction ?? 0.005;
+	const stepMs = options.stepMs ?? 3_600_000;
+	const trials = options.trials ?? TRIALS_SO_FAR;
 	const f = computeFeatures(candles, params, stepMs);
 	const split = splitByTime(candles.length, params.maxBarsInTrade);
 	const part = (range: SplitRange): PartReport => {
@@ -81,6 +110,15 @@ export function evaluateStrategy(
 		fromIndex: split.validation.fromIndex,
 		toIndex: split.test.toIndex,
 	});
+
+	const wf = walkForward(candles, params, costs, f);
+	const sens =
+		options.sensitivity === false
+			? null
+			: sensitivity(candles, params, costs, f, [split.validation, split.test]);
+	const adjustedPValue = bonferroni(bench.pValue, trials);
+	const oosRange = { fromIndex: split.validation.fromIndex, toIndex: split.test.toIndex };
+	const strategyPct = oosR.reduce((eq, r) => eq * (1 + riskFraction * r), 1) * 100 - 100;
 
 	const allTrades = train.stats.trades + oos.trades;
 	const be = oos.breakevenWinRate;
@@ -114,15 +152,32 @@ export function evaluateStrategy(
 					: `الحد الأدنى ${(oos.winRateCI[0] * 100).toFixed(1)}% مقابل تعادل ${(be * 100).toFixed(1)}%`,
 		},
 		{
-			name: "التفوق على الدخول العشوائي",
-			passed: bench.pValue <= ACCEPTANCE.maxBenchmarkPValue,
-			detail: `${(bench.pValue * 100).toFixed(1)}% من التجارب العشوائية كانت مثلها أو أفضل`,
+			name: "التفوق على الدخول العشوائي (مصحّح لعدد التجارب)",
+			passed: adjustedPValue <= ACCEPTANCE.maxBenchmarkPValue,
+			detail: `${(bench.pValue * 100).toFixed(1)}% من التجارب العشوائية مثلها أو أفضل، وبعد التصحيح لـ ${trials} تجارب ${(adjustedPValue * 100).toFixed(1)}% (الحد ${ACCEPTANCE.maxBenchmarkPValue * 100}%)`,
 		},
 		{
 			name: "ثبات النتيجة",
 			passed: Math.min(validation.stats.expectancyR, test.stats.expectancyR) > 0,
 			detail: `التحقق ${validation.stats.expectancyR.toFixed(3)}R، الاختبار النهائي ${test.stats.expectancyR.toFixed(3)}R`,
 		},
+		{
+			name: "الثبات عبر الزمن (Walk-Forward)",
+			passed: wf.passed,
+			detail: `${wf.folds.length} فترات متتالية: ${Math.round(wf.positiveShare * 100)}% من ${wf.counted} فترة فيها ${WALK_FORWARD.minFoldTrades} صفقات أو أكثر رابحة (المطلوب ${WALK_FORWARD.minPositiveShare * 100}% من ${WALK_FORWARD.minCountedFolds} فترات على الأقل)`,
+		},
+		...(sens === null
+			? []
+			: [
+					{
+						name: "الصمود أمام تغيير الأرقام ±20%",
+						passed: sens.passed,
+						detail:
+							sens.worst === null
+								? "غير متاح: لا صفقات"
+								: `${sens.variants.length} تجربة؛ الأسوأ ${sens.worst.key} × ${sens.worst.factor}: ${sens.worst.expectancyR.toFixed(3)}R`,
+					},
+				]),
 	];
 	return {
 		paramsVersion: params.version,
@@ -131,6 +186,13 @@ export function evaluateStrategy(
 		test,
 		monteCarloDrawdownPct95: mc.drawdownPct95,
 		benchmarkPValue: bench.pValue,
+		adjustedPValue,
+		trials,
+		walkForward: wf,
+		sensitivity: sens,
+		buyAndHoldPct: buyAndHoldPct(candles, oosRange),
+		strategyPct,
+		candles: candles.length,
 		checks,
 		accepted: checks.every((c) => c.passed),
 	};

@@ -125,7 +125,11 @@ export async function fetchKlines(fetchFn: FetchLike, req: KlinesRequest): Promi
  */
 export async function fetchHistory(
 	fetchFn: FetchLike,
-	req: Omit<KlinesRequest, "limit" | "endTime"> & { readonly total: number },
+	req: Omit<KlinesRequest, "limit" | "endTime"> & {
+		readonly total: number;
+		/** Called after each page with the number of candles loaded so far. */
+		readonly onProgress?: (loaded: number) => void;
+	},
 ): Promise<Candle[]> {
 	if (!Number.isInteger(req.total) || req.total < 1) throw new RangeError("total must be >= 1");
 	const byOpenTime = new Map<number, Candle>();
@@ -141,6 +145,7 @@ export async function fetchHistory(
 		if (first === undefined) break;
 		const before = byOpenTime.size;
 		for (const c of page) byOpenTime.set(c.openTime, c);
+		req.onProgress?.(byOpenTime.size);
 		if (byOpenTime.size === before) break;
 		endTime = first.openTime - 1;
 		if (page.length < limit) break;

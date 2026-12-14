@@ -41,7 +41,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
 	const { id, type, candles, params, costs, stepMs } = ev.data;
 	try {
 		if (type === "backtest") {
-			const report = evaluateStrategy(candles, params, costs, 0.005, stepMs);
+			const report = evaluateStrategy(candles, params, costs, { stepMs });
 			self.postMessage({ id, ok: true, type, report } satisfies WorkerResponse);
 		} else {
 			const result = evaluateNextCandle(computeFeatures(candles, params, stepMs), costs);

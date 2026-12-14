@@ -56,3 +56,10 @@ export const PARAMS_V1: StrategyParams = {
 	entryZoneAtr: 0.5,
 	maxBarsInTrade: 24,
 };
+
+/**
+ * Number of rule sets x timeframes tested so far (constitution: count every try).
+ * 1 parameter version (1.0.0) x 5 timeframes (1m, 5m, 10m, 15m, 1h).
+ * Raise this whenever a new version or timeframe is tested.
+ */
+export const TRIALS_SO_FAR = 5;

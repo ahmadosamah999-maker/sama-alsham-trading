@@ -110,6 +110,14 @@
 						يطبّق قواعد الإشارات نفسها على تاريخ هذا الفريم، مع تكاليف منصتك، ويقارنها بالدخول العشوائي. الحكم وفق
 						شروط الدستور.
 					</p>
+					<form id="bt-form" class="size-form">
+						<label>التاريخ المستخدم
+							<select id="bt-range">
+								<option value="full" selected>كل التاريخ المتاح (أدق، أبطأ)</option>
+								<option value="recent">التاريخ المحمّل حالياً (أسرع)</option>
+							</select>
+						</label>
+					</form>
 					<button id="run-backtest" class="btn" type="button" disabled>شغّل الاختبار</button>
 					<div id="backtest" class="backtest"></div>
 				</section>

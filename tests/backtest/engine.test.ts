@@ -74,7 +74,7 @@ describe("evaluateStrategy", () => {
 	it("runs every acceptance check and only accepts if all pass", () => {
 		const rep = evaluateStrategy(candles, PARAMS_V1, costs);
 		expect(rep.paramsVersion).toBe("1.0.0");
-		expect(rep.checks).toHaveLength(7);
+		expect(rep.checks).toHaveLength(9);
 		expect(rep.accepted).toBe(rep.checks.every((c) => c.passed));
 		// Synthetic data has fewer than 300 trades: the evidence check must fail.
 		expect(rep.checks[0]?.passed).toBe(false);

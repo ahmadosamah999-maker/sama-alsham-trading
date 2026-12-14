@@ -151,7 +151,9 @@ describe("short timeframes", () => {
 		};
 		await loadSnapshot(fetchFn, { now: () => 0 }, PARAMS_V1, "10m");
 		expect(seen.some((u) => u.includes("interval=5m"))).toBe(true);
-		await loadSnapshot(fetchFn, { now: () => 0 }, PARAMS_V1, "1m");
+		const progress: number[] = [];
+		await loadSnapshot(fetchFn, { now: () => 0 }, PARAMS_V1, "1m", 10, (n) => progress.push(n));
 		expect(seen.some((u) => u.includes("interval=1m"))).toBe(true);
+		expect(progress).toEqual([]); // the fake exchange is empty: no page, no progress
 	});
 });

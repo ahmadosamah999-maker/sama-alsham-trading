@@ -153,6 +153,13 @@ describe("fetchHistory", () => {
 		}
 	});
 
+	it("reports progress after each page", async () => {
+		const { fetchFn } = fakeExchange(4000);
+		const seen: number[] = [];
+		await fetchHistory(fetchFn, { interval: "1h", total: 3200, onProgress: (n) => seen.push(n) });
+		expect(seen).toEqual([1500, 3000, 3200]);
+	});
+
 	it("stops when history runs out", async () => {
 		const { fetchFn } = fakeExchange(700);
 		const out = await fetchHistory(fetchFn, { interval: "1h", total: 5000 });

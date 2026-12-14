@@ -9,7 +9,7 @@ import type { StrategyReport } from "../backtest/report";
 import { msUntilNextClose } from "../core/candles";
 import { RiskInputError } from "../core/money";
 import { roundSignalLevels } from "../core/ticks";
-import { INTERVALS, TIMEFRAMES, type Timeframe } from "../core/types";
+import { type Candle, INTERVALS, TIMEFRAMES, type Timeframe } from "../core/types";
 import {
 	type ContractRules,
 	type FetchLike,
@@ -39,7 +39,7 @@ import {
 	toPlatformPrice,
 } from "./platform";
 import { GUARD, type GuardState, guardState, guardStats } from "./risk-guard";
-import { loadSnapshot, refreshSnapshot, type Snapshot } from "./snapshot";
+import { FULL_HISTORY, loadSnapshot, refreshSnapshot, type Snapshot } from "./snapshot";
 import {
 	detectChatId,
 	isValidChatId,
@@ -104,6 +104,8 @@ let journal: JournalEntry[] = parseJournal(store.get(JOURNAL_STORAGE_KEY));
 let telegram: TelegramSettings = parseTelegram(store.get(TELEGRAM_STORAGE_KEY));
 let resumedAt = Number(store.get(RESUME_KEY) ?? "0") || 0;
 let guard: GuardState = { active: false };
+/** Candles of the last backtest (may be the full history, not the live snapshot). */
+let backtestCandles: ReadonlyArray<Candle> = [];
 let model: NextCandleResult | null = null;
 let livePrice: number | null = null;
 let refreshing = false;
@@ -743,15 +745,36 @@ function tick() {
 }
 
 // ---------------- backtest ----------------
-function runBacktest() {
+async function runBacktest() {
 	if (!snapshot) return;
-	$<HTMLButtonElement>("run-backtest").disabled = true;
-	$("backtest").innerHTML =
-		`<p>يجري الاختبار على ${snapshot.candles.length} شمعة…</p><div class="progress"><div></div></div>`;
+	const btn = $<HTMLButtonElement>("run-backtest");
+	const out = $("backtest");
+	const gen = generation;
+	btn.disabled = true;
+	let candles = snapshot.candles;
+	if ($<HTMLSelectElement>("bt-range").value === "full") {
+		const total = FULL_HISTORY[timeframe];
+		out.innerHTML = `<p>تحميل كل تاريخ فريم ${fmt.esc(TF_AR[timeframe])} من Binance…</p><p id="bt-progress" class="muted num"></p><div class="progress"><div></div></div>`;
+		try {
+			const full = await loadSnapshot(fetchFn, clock, PARAMS, timeframe, total, (n) => {
+				const el = document.getElementById("bt-progress");
+				if (el) el.textContent = `${n.toLocaleString("en")} شمعة`;
+			});
+			if (gen !== generation) return;
+			candles = full.candles;
+		} catch (err) {
+			if (gen !== generation) return;
+			btn.disabled = false;
+			out.textContent = `تعذّر تحميل التاريخ: ${friendlyError(err)}`;
+			return;
+		}
+	}
+	backtestCandles = candles;
+	out.innerHTML = `<p>يجري الاختبار على <span class="num">${candles.length.toLocaleString("en")}</span> شمعة، مع اختبار الثبات عبر الزمن وتغيير الأرقام ±20%… قد يستغرق دقيقة.</p><div class="progress"><div></div></div>`;
 	worker.postMessage({
 		id: generation,
 		type: "backtest",
-		candles: [...snapshot.candles],
+		candles: [...candles],
 		params: PARAMS,
 		costs: costs(),
 		stepMs: stepMs(),
@@ -764,7 +787,7 @@ function renderReport(rep: StrategyReport) {
 		["التحقق (20%)", rep.validation],
 		["الاختبار النهائي (20%)", rep.test],
 	];
-	const c = snapshot?.candles ?? [];
+	const c = backtestCandles;
 	const span = (p: StrategyReport["train"]) => {
 		const a = c[p.range.fromIndex];
 		const b = c[p.range.toIndex];
@@ -799,7 +822,35 @@ function renderReport(rep: StrategyReport) {
 			<thead><tr><th>الجزء</th><th>صفقات</th><th>نجاح (95%)</th><th>التوقع</th><th>PF</th></tr></thead>
 			<tbody>${rows}</tbody>
 		</table></div>
-		<p class="muted small">الفريم ${fmt.esc(TF_AR[timeframe])}. التكاليف: ${
+		<h3>الثبات عبر الزمن: ${rep.walkForward.folds.length} فترات متتالية</h3>
+		<div class="folds">${rep.walkForward.folds
+			.map((fo) => {
+				const a = c[fo.range.fromIndex];
+				const cls = fo.trades < 5 ? "muted" : fo.expectancyR > 0 ? "win" : "loss";
+				return `<div class="fold"><span class="small muted num">${a ? fmt.esc(fmt.shortDate(a.openTime)) : ""}</span><strong class="num ${cls}">${fo.trades ? fmt.esc(fmt.r(fo.expectancyR)) : "—"}</strong><span class="small muted">${fo.trades} صفقة</span></div>`;
+			})
+			.join("")}</div>
+		${
+			rep.sensitivity
+				? `<h3>تغيير الأرقام ±20%</h3><div class="scroll"><table><thead><tr><th>الرقم</th><th>−20%</th><th>+20%</th></tr></thead><tbody>${[
+						...new Set(rep.sensitivity.variants.map((v) => v.key)),
+					]
+						.map((key) => {
+							const cell = (factor: number) => {
+								const v = rep.sensitivity?.variants.find(
+									(x) => x.key === key && x.factor === factor,
+								);
+								if (!v) return `<td class="muted">—</td>`;
+								return `<td class="num ${v.expectancyR > 0 ? "win" : "loss"}">${fmt.esc(fmt.r(v.expectancyR))} <span class="muted small">(${v.trades})</span></td>`;
+							};
+							return `<tr><th class="num">${fmt.esc(key)}</th>${cell(0.8)}${cell(1.2)}</tr>`;
+						})
+						.join("")}</tbody></table></div>`
+				: ""
+		}
+		<h3>مقارنة بالاحتفاظ بالذهب (الفترة خارج العينة)</h3>
+		<p><span class="num ${rep.strategyPct >= 0 ? "win" : "loss"}">${rep.strategyPct >= 0 ? "+" : ""}${rep.strategyPct.toFixed(2)}%</span> للقواعد بمخاطرة 0.5% لكل صفقة، مقابل <span class="num">${rep.buyAndHoldPct >= 0 ? "+" : ""}${rep.buyAndHoldPct.toFixed(2)}%</span> لمن اشترى الذهب واحتفظ به. للمعلومة فقط: المخاطرة مختلفة تماماً بين الطريقتين.</p>
+		<p class="muted small"><span class="num">${rep.candles.toLocaleString("en")}</span> شمعة. الفريم ${fmt.esc(TF_AR[timeframe])}. التكاليف: ${
 			platform.kind === "mt4"
 				? `سبريد ${platform.spread.toFixed(2)} دولار`
 				: `رسوم ${fmt.pct(cst.feeRate, 2)} لكل طرف وانزلاق ${cst.slippage} دولار`
@@ -965,10 +1016,10 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tf]")) {
 	});
 }
 for (const id of ["balance", "risk"]) $(id).addEventListener("input", renderSizing);
-for (const id of ["size-form", "platform-form", "offset-form", "tg-form"]) {
+for (const id of ["size-form", "platform-form", "offset-form", "tg-form", "bt-form"]) {
 	$(id).addEventListener("submit", (e) => e.preventDefault());
 }
-$("run-backtest").addEventListener("click", runBacktest);
+$("run-backtest").addEventListener("click", () => void runBacktest());
 $("copy-journal").addEventListener("click", async () => {
 	const btn = $<HTMLButtonElement>("copy-journal");
 	try {

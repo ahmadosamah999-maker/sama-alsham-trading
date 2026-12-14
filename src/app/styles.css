@@ -688,3 +688,17 @@ h3 {
 .decision[data-kind="paused"] .action {
 	color: var(--warn);
 }
+
+.folds {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 6px;
+}
+.fold {
+	display: grid;
+	justify-items: center;
+	background: var(--bg);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 6px;
+}

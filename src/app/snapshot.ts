@@ -31,6 +31,18 @@ export const SOURCES: Record<Timeframe, Source> = {
 	"1h": { fetch: "1h", factor: 1, total: 12_000 }, // all of XAUUSDT (since January 2026)
 };
 
+/**
+ * History requested for a full backtest: everything Binance has for XAUUSDT (it started in
+ * January 2026), except 1m, capped at about 6 weeks so a phone can process it.
+ */
+export const FULL_HISTORY: Record<Timeframe, number> = {
+	"1m": 60_000,
+	"5m": 120_000,
+	"10m": 120_000,
+	"15m": 40_000,
+	"1h": 12_000,
+};
+
 export type DataStatus = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 export interface Snapshot {
@@ -120,10 +132,15 @@ export async function loadSnapshot(
 	params: StrategyParams,
 	timeframe: Timeframe = "1h",
 	total?: number,
+	onProgress?: (loaded: number) => void,
 ): Promise<Snapshot> {
 	const src = SOURCES[timeframe];
 	const offset = await measureClockOffset(fetchFn, clock);
-	const raw = await fetchHistory(fetchFn, { interval: src.fetch, total: total ?? src.total });
+	const raw = await fetchHistory(fetchFn, {
+		interval: src.fetch,
+		total: total ?? src.total,
+		...(onProgress ? { onProgress } : {}),
+	});
 	return buildSnapshot(raw, timeframe, params, offset, clock.now());
 }
 
