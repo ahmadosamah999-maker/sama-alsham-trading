@@ -292,3 +292,36 @@ export function t13(h4: ReadonlyArray<Candle>) {
 		};
 	};
 }
+
+/** T14/T15: session timing. Enter at the open of `entryHour` UTC, leave by time after `bars`. */
+export function sessionTiming(h1: ReadonlyArray<Candle>, side: "long" | "short", label: string) {
+	const a = atr(h1, 14);
+	return (p: Record<string, number>): Strategy => {
+		const entryHour = Math.round(p["entryHour"] ?? 0);
+		const stopAtr = p["stopAtr"] ?? 3;
+		const targetAtr = p["targetAtr"] ?? 10;
+		return {
+			name: label,
+			maxBars: Math.round(p["bars"] ?? 8),
+			decide: (i) => {
+				const c = h1[i] as Candle;
+				const next = h1[i + 1];
+				const at = a[i];
+				if (at == null || next === undefined) return null;
+				// Signal at the close of the bar before entryHour; entry at the next bar's open.
+				if (new Date(c.closeTime + 1).getUTCHours() !== entryHour) return null;
+				const long = side === "long";
+				return makeSignal(
+					h1,
+					i,
+					side,
+					long ? c.close - stopAtr * at : c.close + stopAtr * at,
+					long ? c.close + targetAtr * at : c.close - targetAtr * at,
+					at,
+					HOUR,
+					label,
+				);
+			},
+		};
+	};
+}
