@@ -2,7 +2,8 @@
  * Supabase Edge Function entry for the always-on Telegram sender.
  * Called once a minute by pg_cron. Holds no exchange keys and never places orders.
  *
- * Secrets: TELEGRAM_BOT_TOKEN (entered by the user in the Supabase dashboard; never in code).
+ * Bot token: the TELEGRAM_BOT_TOKEN secret if set, otherwise the bot_token column of the
+ * locked state row. Never in code or in the repository.
  * State and chat id live in public.sama_trading_bot_state (RLS on, no policies: service role only).
  * The caller must present the row's cron_secret, so nobody else can trigger runs.
  */
@@ -28,19 +29,20 @@ Deno.serve(async (req) => {
 	};
 
 	const rows = (await (
-		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret`, { headers })
+		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token`, { headers })
 	).json()) as Array<{
 		state: unknown;
 		chat_id: string;
 		cron_secret: string;
+		bot_token: string | null;
 	}>;
 	const row = rows[0];
 	if (!row) return json({ error: "state row missing" }, 500);
 	if (req.headers.get("x-cron-secret") !== row.cron_secret)
 		return json({ error: "unauthorized" }, 401);
 
-	const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
-	if (!token) return json({ error: "TELEGRAM_BOT_TOKEN not set" }, 503);
+	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
+	if (!token) return json({ error: "bot token not set" }, 503);
 
 	const send = async (text: string): Promise<boolean> => {
 		try {

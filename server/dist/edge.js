@@ -1387,13 +1387,13 @@ Deno.serve(async (req) => {
     authorization: `Bearer ${key}`,
     "content-type": "application/json"
   };
-  const rows = await (await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret`, { headers })).json();
+  const rows = await (await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token`, { headers })).json();
   const row = rows[0];
   if (!row) return json({ error: "state row missing" }, 500);
   if (req.headers.get("x-cron-secret") !== row.cron_secret)
     return json({ error: "unauthorized" }, 401);
-  const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
-  if (!token) return json({ error: "TELEGRAM_BOT_TOKEN not set" }, 503);
+  const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
+  if (!token) return json({ error: "bot token not set" }, 503);
   const send = async (text) => {
     try {
       const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
