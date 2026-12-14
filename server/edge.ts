@@ -7,7 +7,7 @@
  * State and chat id live in public.sama_trading_bot_state (RLS on, no policies: service role only).
  * The caller must present the row's cron_secret, so nobody else can trigger runs.
  */
-import { type Command, publicView } from "../src/server/commands";
+import { handleCommand, publicView } from "../src/server/commands";
 import { parseState, runOnce } from "../src/server/runner";
 
 declare const Deno: {
@@ -86,20 +86,27 @@ Deno.serve(async (req) => {
 	}
 
 	const rows = (await (
-		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token`, { headers })
+		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings`, { headers })
 	).json()) as Array<{
 		state: unknown;
 		chat_id: string;
 		cron_secret: string;
 		bot_token: string | null;
+		settings: unknown;
 	}>;
 	const row = rows[0];
 	if (!row) return json({ error: "state row missing" }, 500);
-	if (req.headers.get("x-cron-secret") !== row.cron_secret)
+	const fromTelegram = req.headers.get("x-telegram-bot-api-secret-token") === row.cron_secret;
+	if (!fromTelegram && req.headers.get("x-cron-secret") !== row.cron_secret)
 		return json({ error: "unauthorized" }, 401);
 
 	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
 	if (!token) return json({ error: "bot token not set" }, 503);
+	// Settings have their own column, written only here by commands.
+	const state = {
+		...parseState(row.state),
+		settings: parseState({ settings: row.settings }).settings,
+	};
 
 	const send = async (text: string): Promise<boolean> => {
 		try {
@@ -120,28 +127,33 @@ Deno.serve(async (req) => {
 		}
 	};
 
-	const getUpdates = async (offset: number): Promise<Command[]> => {
-		const res = await fetch(
-			`https://api.telegram.org/bot${token}/getUpdates?offset=${offset}&timeout=0&allowed_updates=%5B%22message%22%5D`,
-		);
-		const body = (await res.json()) as {
-			ok?: boolean;
-			result?: Array<{ update_id: number; message?: { chat?: { id?: number }; text?: string } }>;
+	// Telegram webhook: a command is answered the moment it is sent. Only the user's chat.
+	if (fromTelegram) {
+		const update = (await req.json().catch(() => ({}))) as {
+			message?: { chat?: { id?: number }; text?: string };
 		};
-		if (body.ok !== true || !Array.isArray(body.result)) return [];
-		return body.result.map((u) => ({
-			updateId: u.update_id,
-			chatId: String(u.message?.chat?.id ?? ""),
-			text: u.message?.text ?? "",
-		}));
-	};
+		const chat = String(update.message?.chat?.id ?? "");
+		if (chat !== row.chat_id) return json({ ok: true });
+		const out = await handleCommand(update.message?.text ?? "", {
+			state,
+			now: Date.now(),
+			fetchFn: (u, init) => fetch(u, init),
+		});
+		await send(out.reply);
+		if (out.settings !== state.settings) {
+			await fetch(`${table}?id=eq.1`, {
+				method: "PATCH",
+				headers: { ...headers, prefer: "return=minimal" },
+				body: JSON.stringify({ settings: out.settings }),
+			});
+		}
+		return json({ ok: true });
+	}
 
-	const result = await runOnce(parseState(row.state), {
+	const result = await runOnce(state, {
 		fetchFn: (u, init) => fetch(u, init),
 		now: () => Date.now(),
 		send,
-		getUpdates,
-		chatId: row.chat_id,
 	});
 	await fetch(`${table}?id=eq.1`, {
 		method: "PATCH",

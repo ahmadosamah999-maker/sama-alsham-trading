@@ -1813,13 +1813,18 @@ Deno.serve(async (req) => {
     if (!r2) return json({ error: "state row missing" }, 500);
     return json(publicView(parseState(r2.state), Date.now(), r2.updated_at));
   }
-  const rows = await (await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token`, { headers })).json();
+  const rows = await (await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings`, { headers })).json();
   const row = rows[0];
   if (!row) return json({ error: "state row missing" }, 500);
-  if (req.headers.get("x-cron-secret") !== row.cron_secret)
+  const fromTelegram = req.headers.get("x-telegram-bot-api-secret-token") === row.cron_secret;
+  if (!fromTelegram && req.headers.get("x-cron-secret") !== row.cron_secret)
     return json({ error: "unauthorized" }, 401);
   const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
   if (!token) return json({ error: "bot token not set" }, 503);
+  const state = {
+    ...parseState(row.state),
+    settings: parseState({ settings: row.settings }).settings
+  };
   const send = async (text) => {
     try {
       const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -1838,24 +1843,29 @@ Deno.serve(async (req) => {
       return false;
     }
   };
-  const getUpdates = async (offset) => {
-    const res = await fetch(
-      `https://api.telegram.org/bot${token}/getUpdates?offset=${offset}&timeout=0&allowed_updates=%5B%22message%22%5D`
-    );
-    const body = await res.json();
-    if (body.ok !== true || !Array.isArray(body.result)) return [];
-    return body.result.map((u2) => ({
-      updateId: u2.update_id,
-      chatId: String(u2.message?.chat?.id ?? ""),
-      text: u2.message?.text ?? ""
-    }));
-  };
-  const result = await runOnce(parseState(row.state), {
+  if (fromTelegram) {
+    const update = await req.json().catch(() => ({}));
+    const chat = String(update.message?.chat?.id ?? "");
+    if (chat !== row.chat_id) return json({ ok: true });
+    const out = await handleCommand(update.message?.text ?? "", {
+      state,
+      now: Date.now(),
+      fetchFn: (u2, init) => fetch(u2, init)
+    });
+    await send(out.reply);
+    if (out.settings !== state.settings) {
+      await fetch(`${table}?id=eq.1`, {
+        method: "PATCH",
+        headers: { ...headers, prefer: "return=minimal" },
+        body: JSON.stringify({ settings: out.settings })
+      });
+    }
+    return json({ ok: true });
+  }
+  const result = await runOnce(state, {
     fetchFn: (u2, init) => fetch(u2, init),
     now: () => Date.now(),
-    send,
-    getUpdates,
-    chatId: row.chat_id
+    send
   });
   await fetch(`${table}?id=eq.1`, {
     method: "PATCH",
