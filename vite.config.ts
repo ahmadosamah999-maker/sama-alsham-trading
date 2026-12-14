@@ -11,6 +11,8 @@ export default defineConfig({
 				// Money and indicator code must be fully exercised.
 				"src/indicators/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/core/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
+				"src/analysis/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
+				"src/backtest/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 			},
 		},
 	},
