@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Signal } from "../analysis/decide";
+import { STRATEGY_STATUS } from "../analysis/params";
 
 /**
  * Sends signals to the user's own Telegram bot. The token never leaves the phone except in
@@ -73,6 +74,7 @@ export function signalMessage(m: SignalMessageInput): string {
 	return [
 		`<b>سما الشام · ذهب XAUUSD</b>`,
 		`<b>${side}</b> · فريم ${escapeHtml(m.timeframe)}`,
+		...(STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`]),
 		`${escapeHtml(m.strategy)}`,
 		"",
 		`منطقة الدخول: <code>${escapeHtml(m.zone[0])} – ${escapeHtml(m.zone[1])}</code>`,

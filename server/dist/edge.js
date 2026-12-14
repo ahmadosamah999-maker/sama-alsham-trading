@@ -115,6 +115,11 @@ var PARAMS_V1 = {
   entryZoneAtr: 0.5,
   maxBarsInTrade: 24
 };
+var STRATEGY_STATUS = {
+  accepted: false,
+  checkedAt: "2026-12-14",
+  warning: "\u26A0\uFE0F \u0625\u0634\u0627\u0631\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629: \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0644\u0645 \u062A\u062C\u062A\u0632 \u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A \u0627\u0644\u062F\u0633\u062A\u0648\u0631 \u0639\u0644\u0649 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629. \u0644\u0644\u062D\u0633\u0627\u0628 \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A (Demo) \u0641\u0642\u0637\u060C \u0644\u0627 \u0628\u0645\u0627\u0644 \u062D\u0642\u064A\u0642\u064A."
+};
 
 // src/app/format.ts
 var damascus = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
@@ -1136,6 +1141,7 @@ function signalMessage(m) {
   return [
     `<b>\u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \xB7 \u0630\u0647\u0628 XAUUSD</b>`,
     `<b>${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`,
+    ...STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`],
     `${escapeHtml(m.strategy)}`,
     "",
     `\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644: <code>${escapeHtml(m.zone[0])} \u2013 ${escapeHtml(m.zone[1])}</code>`,

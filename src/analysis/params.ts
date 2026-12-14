@@ -63,3 +63,15 @@ export const PARAMS_V1: StrategyParams = {
  * Raise this whenever a new version or timeframe is tested.
  */
 export const TRIALS_SO_FAR = 5;
+
+/**
+ * Result of the last full evaluation on REAL Binance data (docs/DECISIONS.md, 2026-12-14).
+ * While `accepted` is false every signal is labelled experimental, on the page and in Telegram.
+ * Only a new evaluation that passes every check may set it to true.
+ */
+export const STRATEGY_STATUS = {
+	accepted: false,
+	checkedAt: "2026-12-14",
+	warning:
+		"⚠️ إشارة تجريبية: القواعد لم تجتز اختبارات الدستور على بيانات الذهب الحقيقية. للحساب التجريبي (Demo) فقط، لا بمال حقيقي.",
+} as const;

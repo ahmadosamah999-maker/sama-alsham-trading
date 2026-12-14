@@ -72,6 +72,8 @@ describe("messages", () => {
 			expires: "الاثنين 16:00",
 		});
 		expect(text).toContain("🟢 شراء");
+		// Until the strategy passes on real data, every signal says it is experimental.
+		expect(text).toContain("إشارة تجريبية");
 		expect(text).toContain("<code>4173.75 – 4183.75</code>");
 		expect(text).toContain("<code>4163.75</code>");
 		expect(text).toContain("1:2.00");

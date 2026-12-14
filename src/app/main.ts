@@ -4,7 +4,7 @@ import { checklistAt } from "../analysis/checklist";
 import type { Decision, Signal } from "../analysis/decide";
 import type { Features } from "../analysis/features";
 import { blockingEvent, calendarExpired, upcomingEvents } from "../analysis/news";
-import { PARAMS_V1 } from "../analysis/params";
+import { PARAMS_V1, STRATEGY_STATUS } from "../analysis/params";
 import { REGIME_AR } from "../analysis/regime";
 import type { StrategyReport } from "../backtest/report";
 import { msUntilNextClose } from "../core/candles";
@@ -191,6 +191,9 @@ function renderDecision(d: Decision) {
 	const levels = $("levels");
 	const reasons = $("reasons");
 	const note = $("mt4-note");
+	const experimental = $("experimental");
+	experimental.textContent = STRATEGY_STATUS.warning;
+	experimental.hidden = !(d.kind === "signal" && !guard.active && !STRATEGY_STATUS.accepted);
 	$("regime").textContent = REGIME_AR[d.kind === "signal" ? d.signal.regime : d.regime];
 	if (d.kind === "signal" && guard.active) {
 		box.dataset["kind"] = "paused";
