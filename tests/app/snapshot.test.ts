@@ -79,6 +79,31 @@ describe("buildSnapshot", () => {
 	});
 });
 
+describe("news filter in the live decision", () => {
+	it("turns a signal into no-trade when a major release is near", async () => {
+		const { EVENTS } = await import("../../src/analysis/news");
+		// Find a seed whose last candle gives a signal, then move the history so that the
+		// signal is issued 20 minutes before a real CPI release.
+		const cpi = EVENTS.find((e) => e.kind === "cpi" && e.at > Date.UTC(2027, 0, 1))?.at ?? 0;
+		for (let seed = 1; seed < 400; seed++) {
+			const end = cpi - 20 * 60_000;
+			const lastClose = end - (end % HOUR); // signal issued at a whole hour before the release
+			const start = lastClose - 1200 * HOUR;
+			const series = syntheticCandles(1200, seed, start);
+			const plain = buildSnapshot(series, "1h", PARAMS_V1, 0, lastClose + 60_000);
+			if (
+				plain.dataStatus.ok &&
+				plain.decision.kind === "no_trade" &&
+				plain.decision.reason.includes("خبراً")
+			) {
+				expect(plain.decision.reason).toContain("CPI");
+				return;
+			}
+		}
+		throw new Error("no seed produced a signal near the release");
+	});
+});
+
 describe("judgeData", () => {
 	it("reports an empty history", () => {
 		expect(judgeData([], checkCandles([], "1h"), NOW, HOUR)).toEqual({

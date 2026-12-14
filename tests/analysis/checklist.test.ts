@@ -68,6 +68,18 @@ describe("checklistAt", () => {
 		expect(w.groups[0]?.items[0]?.ok).toBe(false);
 	});
 
+	it("adds the news condition when asked", () => {
+		const ev = { at: 0, kind: "cpi" as const, title: "التضخم الأمريكي (CPI)" };
+		const blocked = checklistAt(scene(UPTREND), I, P, { event: ev });
+		expect(blocked?.groups[0]?.items[1]).toMatchObject({
+			ok: false,
+			detail: expect.stringContaining("CPI"),
+		});
+		const clear = checklistAt(scene(UPTREND), I, P, { event: null });
+		expect(clear?.groups[0]?.items[1]?.ok).toBe(true);
+		expect(checklistAt(scene(UPTREND), I, P)?.groups[0]?.items).toHaveLength(3);
+	});
+
 	it("is null while indicators warm up", () => {
 		expect(checklistAt(scene({ ...UPTREND, adx: null }), I, P)).toBeNull();
 		const f = scene(UPTREND);

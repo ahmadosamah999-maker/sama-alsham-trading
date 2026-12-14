@@ -1,6 +1,7 @@
 import type { Decision } from "../analysis/decide";
 import { decideAt } from "../analysis/decide";
 import { computeFeatures, type Features } from "../analysis/features";
+import { blockingEvent } from "../analysis/news";
 import type { StrategyParams } from "../analysis/params";
 import { aggregate } from "../analysis/timeframes";
 import { type CandleQualityReport, checkCandles, closedCandles } from "../core/candles";
@@ -109,9 +110,20 @@ export function buildSnapshot(
 	const quality = checkCandles(candles, timeframe);
 	const dataStatus = judgeData(candles, quality, serverNow, step);
 	const features = computeFeatures(candles, params, step);
-	const decision: Decision = dataStatus.ok
+	let decision: Decision = dataStatus.ok
 		? decideAt(features, candles.length - 1, params)
 		: { kind: "no_trade", regime: "warming_up", reason: dataStatus.reason };
+	// News filter: live only. The backtest does not apply it (no history of event dates).
+	if (decision.kind === "signal") {
+		const ev = blockingEvent(decision.signal.issuedAt + 1, step);
+		if (ev !== null) {
+			decision = {
+				kind: "no_trade",
+				regime: decision.signal.regime,
+				reason: `ظهرت إشارة، لكن خبراً قوياً قريب: ${ev.title}. لا إشارات قبل الخبر بـ 30 دقيقة وحتى ساعة بعده.`,
+			};
+		}
+	}
 	return {
 		timeframe,
 		clockOffsetMs,

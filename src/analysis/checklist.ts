@@ -1,4 +1,5 @@
 import type { Features } from "./features";
+import type { EconEvent } from "./news";
 import type { StrategyParams } from "./params";
 import { type Regime, regimeAt } from "./regime";
 import { isWeekendWindow } from "./session";
@@ -27,7 +28,12 @@ const f1 = (x: number) => x.toFixed(1);
  * Every condition the rules check at bar i, with what is met and what is still missing.
  * It explains the decision; it never changes it (decideAt is the only source of signals).
  */
-export function checklistAt(f: Features, i: number, p: StrategyParams): Checklist | null {
+export function checklistAt(
+	f: Features,
+	i: number,
+	p: StrategyParams,
+	news?: { readonly event: EconEvent | null },
+): Checklist | null {
 	const c = f.candles[i];
 	const adx = f.adx[i];
 	const atr = f.atr14[i];
@@ -58,6 +64,18 @@ export function checklistAt(f: Features, i: number, p: StrategyParams): Checklis
 				ok: !isWeekendWindow(c.closeTime + 1),
 				detail: "لا إشارات من مساء الجمعة إلى ليل الأحد",
 			},
+			...(news === undefined
+				? []
+				: [
+						{
+							label: "لا خبر اقتصادي قوي قريب",
+							ok: news.event === null,
+							detail:
+								news.event === null
+									? "لا قرار فائدة ولا تضخم ولا وظائف أمريكية في النافذة"
+									: `قريب: ${news.event.title}`,
+						},
+					]),
 			{
 				label: "التذبذب طبيعي",
 				ok: pct <= p.atrPctMax,

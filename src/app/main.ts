@@ -3,6 +3,7 @@ import { registerSW } from "virtual:pwa-register";
 import { checklistAt } from "../analysis/checklist";
 import type { Decision, Signal } from "../analysis/decide";
 import type { Features } from "../analysis/features";
+import { blockingEvent, calendarExpired, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1 } from "../analysis/params";
 import { REGIME_AR } from "../analysis/regime";
 import type { StrategyReport } from "../backtest/report";
@@ -16,6 +17,7 @@ import {
 	fetchContractRules,
 	fetchLastPrice,
 } from "../data/binance";
+import { DIMENSION_AR, learn, MIN_SAMPLES, type Outcome } from "../learning/patterns";
 import { CONFIDENCE, MIN_TEST_TRADES, type NextCandleResult } from "../ml/next-candle";
 import type { WorkerRequest, WorkerResponse } from "./backtest.worker";
 import { GoldChart } from "./chart";
@@ -295,7 +297,10 @@ function renderSizing() {
 // ---------------- checklist ----------------
 function renderChecklist(f: Features, i: number) {
 	const el = $("checklist");
-	const c = checklistAt(f, i, PARAMS);
+	const bar = f.candles[i];
+	const c = checklistAt(f, i, PARAMS, {
+		event: bar ? blockingEvent(bar.closeTime + 1, f.stepMs) : null,
+	});
 	if (c === null) {
 		el.innerHTML = `<p class="muted">المؤشرات لم تكتمل بعد على هذا الفريم.</p>`;
 		return;
@@ -311,6 +316,64 @@ function renderChecklist(f: Features, i: number) {
 					.join("")}</ul>`,
 		)
 		.join("");
+}
+
+// ---------------- news and lessons ----------------
+function renderEvents() {
+	const now = Date.now();
+	const list = upcomingEvents(now, 7);
+	const el = $("events");
+	if (calendarExpired(now)) {
+		el.innerHTML = `<p class="loss">انتهى تقويم الأخبار المدمج. يجب تحديثه بمواعيد السنة الجديدة.</p>`;
+		return;
+	}
+	el.innerHTML = list.length
+		? `<ul class="events">${list
+				.map(
+					(e) =>
+						`<li><strong>${fmt.esc(e.title)}</strong><span class="num muted">${fmt.esc(fmt.dateTime(e.at))}</span></li>`,
+				)
+				.join(
+					"",
+				)}</ul><p class="muted small">لا إشارات قبل الخبر بـ 30 دقيقة وحتى ساعة بعده. المواعيد من الاحتياطي الفيدرالي ومكتب إحصاءات العمل الأمريكي.</p>`
+		: `<p class="muted">لا أخبار قوية خلال الأيام السبعة القادمة.</p>`;
+}
+
+const VERDICT_AR = {
+	too_few: "عينة قليلة",
+	losing: "نمط خاسر مؤكد",
+	weak: "ضعيف (قد يكون صدفة)",
+	fine: "جيد",
+} as const;
+
+function renderLessons(outcomes: ReadonlyArray<Outcome>, elId: string) {
+	const el = $(elId);
+	if (outcomes.length === 0) {
+		el.innerHTML = `<p class="muted">لا توجد نتائج كافية بعد. يحتاج كل استنتاج ${MIN_SAMPLES} نتيجة على الأقل.</p>`;
+		return;
+	}
+	const l = learn(outcomes);
+	const rows = l.groups
+		.map((g) => {
+			const cls = g.verdict === "losing" ? "loss" : g.verdict === "fine" ? "win" : "muted";
+			return `<tr><td>${fmt.esc(DIMENSION_AR[g.dimension])}</td><td>${fmt.esc(g.label)}</td><td class="num">${g.n}</td><td class="num">${fmt.esc(fmt.pct(g.winRateEstimate))}</td><td class="num ${g.meanR > 0 ? "win" : "loss"}">${fmt.esc(fmt.r(g.meanR))}</td><td class="${cls}">${fmt.esc(VERDICT_AR[g.verdict])}</td></tr>`;
+		})
+		.join("");
+	el.innerHTML = `
+		${l.suggestions.length ? l.suggestions.map((s) => `<p class="guard-on">${fmt.escNums(s.text)}</p>`).join("") : `<p class="muted">لا يوجد نمط خسارة مؤكد حتى الآن.</p>`}
+		<div class="scroll"><table>
+			<thead><tr><th>التقسيم</th><th>الحالة</th><th>عدد</th><th>نجاح (تقدير)</th><th>المتوسط</th><th>الحكم</th></tr></thead>
+			<tbody>${rows}</tbody>
+		</table></div>
+		<p class="muted small">"نجاح (تقدير)" تقدير بايزي يأخذ حجم العينة في الحساب. "نمط خاسر مؤكد" يعني أن نطاق الثقة 95% للمتوسط كله تحت الصفر.</p>`;
+}
+
+function journalOutcomes(): Outcome[] {
+	return journal
+		.filter(
+			(e) => e.r !== null && (e.status === "win" || e.status === "loss" || e.status === "expired"),
+		)
+		.map((e) => ({ signal: e.signal, r: e.r as number }));
 }
 
 // ---------------- next candle ----------------
@@ -637,6 +700,8 @@ function applySnapshot(s: Snapshot) {
 	store.set(JOURNAL_STORAGE_KEY, JSON.stringify(journal));
 	void telegramResults(before);
 	renderGuard();
+	renderEvents();
+	renderLessons(journalOutcomes(), "live-lessons");
 	const last = s.candles.length - 1;
 	renderDecision(s.decision);
 	renderChecklist(s.features, last);
@@ -862,8 +927,18 @@ worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
 	if (m.id !== generation) return; // answer for a timeframe the user has left
 	if (m.type === "backtest") {
 		$<HTMLButtonElement>("run-backtest").disabled = false;
-		if (m.ok) renderReport(m.report);
-		else $("backtest").textContent = `فشل الاختبار: ${m.error}`;
+		if (m.ok) {
+			renderReport(m.report);
+			const all = [
+				...m.report.train.result.trades,
+				...m.report.validation.result.trades,
+				...m.report.test.result.trades,
+			];
+			renderLessons(
+				all.map((t) => ({ signal: t.signal, r: t.r })),
+				"lessons",
+			);
+		} else $("backtest").textContent = `فشل الاختبار: ${m.error}`;
 		return;
 	}
 	if (m.ok) {
@@ -1056,6 +1131,8 @@ syncSettingsForm();
 syncTelegramForm();
 guard = guardState(journal, Date.now(), resumedAt);
 renderGuard();
+renderEvents();
+renderLessons(journalOutcomes(), "live-lessons");
 showView();
 renderJournal();
 renderNext();
