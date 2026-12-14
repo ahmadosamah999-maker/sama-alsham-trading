@@ -766,3 +766,21 @@ h3 {
 	color: var(--sell);
 	border-color: var(--sell);
 }
+
+details.card > summary {
+	cursor: pointer;
+	list-style: none;
+}
+details.card > summary::-webkit-details-marker {
+	display: none;
+}
+details.card > summary h2 {
+	display: inline;
+}
+details.card > summary::after {
+	content: " ▾";
+	color: var(--muted);
+}
+details.card[open] > summary::after {
+	content: " ▴";
+}

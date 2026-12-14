@@ -7,11 +7,15 @@
 		<meta name="description" content="تحليل الذهب وإشارات مدروسة على فريمات الدقيقة إلى الساعة، مع اختبار تاريخي صادق. تحليل فقط، بلا تنفيذ صفقات." />
 		<link rel="icon" href="./pwa-192x192.png" />
 		<link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-		<link rel="preconnect" href="https://fonts.googleapis.com" />
+		<link rel="preconnect" href="https://fapi.binance.com" crossorigin />
+		<link rel="preconnect" href="https://webcgpwpesoqsngnnwwa.supabase.co" crossorigin />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+		<!-- The font never blocks the first paint: system Arabic font until it arrives. -->
 		<link
 			rel="stylesheet"
 			href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&display=swap"
+			media="print"
+			onload="this.media='all'"
 		/>
 		<title>سما الشام للتداول</title>
 	</head>
@@ -56,27 +60,20 @@
 						<strong id="countdown" class="num">—</strong>
 						<span id="server-time" class="muted num"></span>
 					</div>
-					<p class="disclaimer">تحليل احتمالي، وليس ضماناً للربح. لا ينفذ التطبيق أي صفقة.</p>
-				</section>
-
-				<section class="card next" id="next-card">
-					<h2>الشمعة القادمة</h2>
-					<div id="next" class="next-body"><p class="muted">يتدرب النموذج على تاريخ هذا الفريم…</p></div>
 				</section>
 
 				<section class="card server">
 					<h2>📡 خادم الإشارات <span id="srv-health" class="chip">…</span></h2>
-					<p class="muted small">يحلل الذهب كل دقيقة على 5 دقائق و15 دقيقة وساعة، ويرسل إلى Telegram حتى وهاتفك مغلق.</p>
 					<div id="srv-decisions" class="srv-decisions"></div>
 					<div id="srv-summary" class="muted small"></div>
 					<div id="srv-signals"></div>
 					<details class="small">
 						<summary>أوامر البوت في Telegram</summary>
 						<ul class="cmds">
-							<li><code>/status</code> حالة السوق الآن ولماذا لا توجد إشارة</li>
-							<li><code>/price</code> سعر الذهب الآن</li>
-							<li><code>/offset -2.25</code> فرق سعر وسيطك، فتصلك الأسعار جاهزة لـ MT4</li>
-							<li><code>/balance 1000</code> رصيدك، فيصلك حجم اللوت مع كل إشارة</li>
+							<li><code>/status</code> حالة السوق الآن</li>
+							<li><code>/price</code> السعر الآن</li>
+							<li><code>/offset -2.25</code> فرق سعر وسيطك</li>
+							<li><code>/balance 1000</code> رصيدك لحساب اللوت</li>
 						</ul>
 					</details>
 				</section>
@@ -117,7 +114,6 @@
 					<p class="legend">
 						<span class="k e21">EMA21</span><span class="k e50">EMA50</span><span class="k e200">EMA200</span>
 					</p>
-					<p class="muted small">الأسعار من Binance. أسعار MT4 تختلف قليلاً حسب الوسيط.</p>
 				</section>
 				<section class="card">
 					<h2>قراءة المؤشرات الآن</h2>
@@ -129,10 +125,6 @@
 			<div class="view" data-view="tests" hidden>
 				<section class="card">
 					<h2>اختبار الاستراتيجيتين</h2>
-					<p class="muted">
-						يطبّق قواعد الإشارات نفسها على تاريخ هذا الفريم، مع تكاليف منصتك، ويقارنها بالدخول العشوائي. الحكم وفق
-						شروط الدستور.
-					</p>
 					<form id="bt-form" class="size-form">
 						<label>التاريخ المستخدم
 							<select id="bt-range">
@@ -146,15 +138,10 @@
 				</section>
 				<section class="card">
 					<h2>ماذا تعلّم النظام من صفقات الاختبار</h2>
-					<p class="muted small">يظهر بعد تشغيل الاختبار. يقسم النتائج حسب الظروف، ويقترح فقط، ولا يغيّر القواعد بنفسه.</p>
 					<div id="lessons"></div>
 				</section>
 				<section class="card">
 					<h2>تقييم نموذج الشمعة القادمة</h2>
-					<p class="muted">
-						يتدرب على أقدم 70% من التاريخ، ويُحكم عليه بأحدث 30% فقط، وهي بيانات لم يرها. لا يُعرض توقعه إلا إذا ربح بعد
-						التكاليف بثقة 95%.
-					</p>
 					<div id="model-eval"></div>
 				</section>
 			</div>
@@ -180,11 +167,8 @@
 					<div id="live-lessons"></div>
 				</section>
 
-				<section class="card why">
-					<h2>لماذا يخسر أغلب المتداولين؟</h2>
-					<p>
-						هذه نتائج دراسات على بيانات حقيقية لملايين الصفقات، لا آراء. وبجانب كل سبب ما يفعله التطبيق لحمايتك منه.
-					</p>
+				<details class="card why">
+					<summary><h2>لماذا يخسر أغلب المتداولين؟</h2></summary>
 					<div class="facts">
 						<div><strong class="num">74–89%</strong><span>من حسابات CFD لدى الأفراد في أوروبا تخسر (هيئة ESMA)</span></div>
 						<div><strong class="num">97%</strong><span>من متداولي اليوم في البرازيل الذين استمروا أكثر من 300 يوم خسروا</span></div>
@@ -232,7 +216,7 @@
 						<li><a href="https://www.nber.org/papers/w24176">Heimer &amp; Simsek: Should Retail Investors' Leverage Be Limited?</a></li>
 						<li><a href="https://www.nuff.ox.ac.uk/Users/MurphyA/Do%20Losses%20Linger.pdf">Do Losses Linger? (المخاطرة بعد الخسارة لدى المتداولين المحترفين)</a></li>
 					</ul>
-				</section>
+				</details>
 			</div>
 
 			<!-- الإعدادات -->
@@ -255,9 +239,6 @@
 					</form>
 					<div data-for="mt4" class="mt4-box">
 						<h3>مطابقة سعر MT4</h3>
-						<p class="muted small">
-							اكتب سعر الذهب الظاهر في MT4 الآن، فتُعدّل مستويات الإشارة إلى أسعار وسيطك. أعد ضبطه كل يوم.
-						</p>
 						<form id="offset-form" class="size-form">
 							<label>سعر Binance الآن
 								<input id="bin-now" type="text" readonly />
@@ -270,35 +251,10 @@
 						<p id="offset-out" class="small"></p>
 					</div>
 				</section>
-				<section class="card">
-					<h2>إرسال الإشارات إلى Telegram</h2>
-					<ol class="steps">
-						<li>في Telegram افتح <b>@BotFather</b> واكتب <code>/newbot</code>، واختر اسماً، فيعطيك رمز البوت.</li>
-						<li>الصق الرمز هنا. يبقى في هاتفك فقط، <b>لا ترسله لأي شخص</b>.</li>
-						<li>افتح البوت الجديد في Telegram واضغط <b>Start</b> واكتب أي رسالة.</li>
-						<li>اضغط "اكتشف المحادثة" ثم "أرسل رسالة تجربة".</li>
-					</ol>
-					<form id="tg-form" class="size-form">
-						<label>رمز البوت (Token)
-							<input id="tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA..." />
-						</label>
-						<label>رقم المحادثة (Chat ID)
-							<input id="tg-chat" type="text" inputmode="numeric" autocomplete="off" />
-						</label>
-					</form>
-					<div class="btn-row">
-						<button id="tg-detect" class="btn ghost" type="button">اكتشف المحادثة</button>
-						<button id="tg-test" class="btn ghost" type="button">أرسل رسالة تجربة</button>
-					</div>
-					<label class="switch"><input id="tg-enabled" type="checkbox" /> أرسل كل إشارة جديدة ونتيجتها إلى Telegram</label>
-					<p id="tg-out" class="small"></p>
-					<p class="muted small">الإرسال الدائم يعمل من الخادم، ولا يحتاج هذه الإعدادات. اترك خيار الإرسال من الصفحة مطفأً حتى لا تصلك الإشارات مرتين. أوامر البوت (/status و/offset و/balance) في بطاقة "خادم الإشارات" في الرئيسية.</p>
-				</section>
 
 				<section class="card">
 					<h2>التنبيهات</h2>
 					<button id="notify" class="btn ghost" type="button">تفعيل تنبيه الإشارات</button>
-					<p class="muted small">التنبيه يعمل والصفحة مفتوحة فقط.</p>
 				</section>
 				<section class="card">
 					<h2>جودة البيانات</h2>

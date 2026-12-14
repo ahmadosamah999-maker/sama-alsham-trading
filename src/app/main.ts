@@ -20,7 +20,7 @@ import {
 import { DIMENSION_AR, learn, MIN_SAMPLES, type Outcome } from "../learning/patterns";
 import { CONFIDENCE, MIN_TEST_TRADES, type NextCandleResult } from "../ml/next-candle";
 import type { WorkerRequest, WorkerResponse } from "./backtest.worker";
-import { GoldChart } from "./chart";
+import type { GoldChart } from "./chart";
 import {
 	FEED_URL,
 	type Feed,
@@ -50,19 +50,7 @@ import {
 	toPlatformPrice,
 } from "./platform";
 import { GUARD, type GuardState, guardState, guardStats } from "./risk-guard";
-import { FULL_HISTORY, loadSnapshot, refreshSnapshot, type Snapshot } from "./snapshot";
-import {
-	detectChatId,
-	isValidChatId,
-	isValidToken,
-	markSent,
-	parseTelegram,
-	resultMessage,
-	sendText,
-	signalMessage,
-	TELEGRAM_STORAGE_KEY,
-	type TelegramSettings,
-} from "./telegram";
+import { FULL_HISTORY, loadSnapshot, refreshSnapshot, type Snapshot, SOURCES } from "./snapshot";
 
 const PARAMS = PARAMS_V1;
 const RULES_KEY = "sama.rules.v1";
@@ -112,7 +100,6 @@ let snapshot: Snapshot | null = null;
 let rules: ContractRules | null = null;
 let platform: Platform = parsePlatform(store.get(PLATFORM_STORAGE_KEY));
 let journal: JournalEntry[] = parseJournal(store.get(JOURNAL_STORAGE_KEY));
-let telegram: TelegramSettings = parseTelegram(store.get(TELEGRAM_STORAGE_KEY));
 let resumedAt = Number(store.get(RESUME_KEY) ?? "0") || 0;
 let guard: GuardState = { active: false };
 /** Candles of the last backtest (may be the full history, not the live snapshot). */
@@ -124,7 +111,36 @@ let lastAttempt = 0;
 let lastNotified = "";
 /** Incremented on every timeframe switch; answers for an older value are ignored. */
 let generation = 0;
-const chart = new GoldChart($("chart"));
+/** Candles fetched at start: one request, enough for every live indicator. */
+const LIVE_TOTAL = 1500;
+let currentView = "home";
+// The chart library is loaded only when the chart tab is opened (faster first load).
+let chart: GoldChart | null = null;
+let chartLoad: Promise<GoldChart> | null = null;
+let chartSignal: { sig: Signal | null; lv: { stop: string; target: string } | undefined } = {
+	sig: null,
+	lv: undefined,
+};
+function setChartSignal(sig: Signal | null, lv?: { stop: string; target: string }) {
+	chartSignal = { sig, lv };
+	chart?.setSignal(sig, lv);
+}
+function drawChart() {
+	const s = snapshot;
+	if (!s) return;
+	chartLoad ??= import("./chart").then((m) => {
+		chart = new m.GoldChart($("chart"));
+		return chart;
+	});
+	void chartLoad.then((c) =>
+		requestAnimationFrame(() => {
+			c.setData(s.features);
+			c.setSignal(chartSignal.sig, chartSignal.lv);
+		}),
+	);
+}
+/** Longer history for the model, loaded only when the tests tab is opened. */
+let modelCandles: { tf: Timeframe; candles: Candle[] } | null = null;
 const worker = new Worker(new URL("./backtest.worker.ts", import.meta.url), { type: "module" });
 
 {
@@ -161,9 +177,9 @@ function showView() {
 		if (a.dataset["tab"] === view) a.setAttribute("aria-current", "page");
 		else a.removeAttribute("aria-current");
 	}
-	// The chart was hidden; redraw it once it has its real size.
-	const s = snapshot;
-	if (view === "chart" && s) requestAnimationFrame(() => chart.setData(s.features));
+	currentView = view;
+	if (view === "chart") drawChart();
+	if (view === "tests" && model === null) void requestModel();
 	window.scrollTo({ top: 0 });
 }
 
@@ -213,7 +229,7 @@ function renderDecision(d: Decision) {
 		note.hidden = true;
 		reasons.replaceChildren();
 		$("sizing").hidden = true;
-		chart.setSignal(null);
+		setChartSignal(null);
 		return;
 	}
 	if (d.kind === "no_trade") {
@@ -224,7 +240,7 @@ function renderDecision(d: Decision) {
 		note.hidden = true;
 		reasons.replaceChildren();
 		$("sizing").hidden = true;
-		chart.setSignal(null);
+		setChartSignal(null);
 		return;
 	}
 	const s = d.signal;
@@ -259,7 +275,7 @@ function renderDecision(d: Decision) {
 		}),
 	);
 	$("sizing").hidden = false;
-	chart.setSignal(s, { stop: lv.stop, target: lv.target });
+	setChartSignal(s, { stop: lv.stop, target: lv.target });
 	renderSizing();
 }
 
@@ -390,10 +406,8 @@ function journalOutcomes(): Outcome[] {
 
 // ---------------- next candle ----------------
 function renderNext() {
-	const el = $("next");
 	const ev = $("model-eval");
 	if (model === null) {
-		el.innerHTML = `<p class="muted">يتدرب النموذج على تاريخ هذا الفريم…</p>`;
 		ev.innerHTML = `<p class="muted">جارٍ التدريب…</p>`;
 		return;
 	}
@@ -416,32 +430,35 @@ function renderNext() {
 			<tr><th>تكلفة الصفقة الواحدة</th><td class="num">${e.costPerTrade.toFixed(2)} $</td></tr>
 		</tbody></table>
 		<p class="muted small">النتائج لكل أونصة. الإصدار ${fmt.esc(model.model.version)}. يُعاد التدريب عند كل شمعة جديدة.</p>`;
-
-	if (!e.accepted || model.pUp === null) {
-		el.innerHTML = `
-			<p class="dir">لا توقع</p>
-			<p>النموذج لم يثبت أنه يربح بعد التكاليف على فريم ${fmt.esc(TF_AR[timeframe])}، فلا نعرض تخميناً قد يخسرك.</p>
-			<p class="muted small">دقته على بيانات لم يرها <span class="num">${fmt.pct(e.accuracy)}</span>. التفاصيل في قسم الاختبار.</p>`;
-		return;
-	}
-	const p = model.pUp;
-	const confident = p >= CONFIDENCE || p <= 1 - CONFIDENCE;
-	const up = p >= 0.5;
-	el.innerHTML = `
-		<p class="dir ${up ? "up" : "down"}">${up ? "صعود" : "هبوط"} <span class="num">${fmt.pct(up ? p : 1 - p)}</span></p>
-		<div class="bar"><div style="width:${(p * 100).toFixed(1)}%"></div></div>
-		<p>${confident ? "ثقة كافية للتداول وفق شروط النموذج." : "ثقة أقل من الحد المطلوب: لا تداول على هذه الشمعة."}</p>
-		<p class="muted small">احتمال تقديري من نموذج مُختبر، وليس يقيناً.</p>`;
 }
 
-function requestModel() {
-	if (!snapshot || snapshot.candles.length < 400) return;
+async function requestModel() {
+	if (!snapshot) return;
 	model = null;
 	renderNext();
+	const gen = generation;
+	const tf = timeframe;
+	try {
+		if (modelCandles?.tf !== tf) {
+			const full = await loadSnapshot(fetchFn, clock, PARAMS, tf, SOURCES[tf].total);
+			if (gen !== generation) return;
+			modelCandles = { tf, candles: [...full.candles] };
+		}
+	} catch (err) {
+		$("model-eval").textContent = `تعذّر تحميل التاريخ: ${friendlyError(err)}`;
+		return;
+	}
+	// Merge the newest live candles into the longer history.
+	const byOpen = new Map<number, Candle>();
+	for (const c of modelCandles.candles) byOpen.set(c.openTime, c);
+	for (const c of snapshot.candles) byOpen.set(c.openTime, c);
+	const candles = [...byOpen.values()].sort((a, b) => a.openTime - b.openTime);
+	modelCandles = { tf, candles };
+	if (candles.length < 400) return;
 	worker.postMessage({
 		id: generation,
 		type: "model",
-		candles: [...snapshot.candles],
+		candles,
 		params: PARAMS,
 		costs: costs(),
 		stepMs: stepMs(),
@@ -642,56 +659,6 @@ function renderGuard() {
 	$("resume").hidden = !(guard.active && guard.rule === "drawdown");
 }
 
-const sendFn = (url: string, init?: RequestInit) => fetch(url, { ...init, cache: "no-store" });
-
-async function telegramSignal(sig: Signal, id: string) {
-	if (!telegram.enabled || telegram.sent.includes(id)) return;
-	telegram = markSent(telegram, id);
-	store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
-	const lv = levelsOf(sig);
-	const useMt4 = platform.kind === "mt4" && !offsetIsStale(platform, Date.now());
-	const show = (v: string) => (useMt4 ? toPlatformPrice(platform, Number(v)) : v);
-	const r = await sendText(
-		sendFn,
-		telegram,
-		signalMessage({
-			signal: sig,
-			timeframe: TF_AR[timeframe],
-			strategy: STRATEGY_AR[sig.strategy],
-			zone: [show(lv.zone[0]), show(lv.zone[1])],
-			stop: show(lv.stop),
-			target: show(lv.target),
-			platform: useMt4 ? "معدّلة إلى سعر وسيطك في MT4" : "أسعار Binance",
-			issued: fmt.dateTime(sig.issuedAt + 1),
-			expires: fmt.dateTime(sig.expiresAt),
-		}),
-	);
-	if (!r.ok) $("tg-out").textContent = `تعذّر إرسال الإشارة إلى Telegram: ${r.error}`;
-}
-
-async function telegramResults(before: ReadonlyArray<JournalEntry>) {
-	if (!telegram.enabled) return;
-	const was = new Map(before.map((e) => [e.id, e.status]));
-	for (const e of journal) {
-		if (was.get(e.id) !== "open" || e.status === "open" || e.status === "cancelled" || e.r === null)
-			continue;
-		const key = `result:${e.id}`;
-		if (telegram.sent.includes(key)) continue;
-		telegram = markSent(telegram, key);
-		store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
-		await sendText(
-			sendFn,
-			telegram,
-			resultMessage({
-				side: e.signal.side,
-				timeframe: tfOfStep(signalStep(e.signal)),
-				status: STATUS_AR[e.status],
-				r: e.r,
-			}),
-		);
-	}
-}
-
 // ---------------- server feed ----------------
 const SRV_TFS = [
 	["5m", "5 دقائق"],
@@ -756,20 +723,16 @@ function applySnapshot(s: Snapshot) {
 	const tfChanged = snapshot?.timeframe !== s.timeframe;
 	const newCandle = snapshot?.candles.at(-1)?.openTime !== s.candles.at(-1)?.openTime;
 	snapshot = s;
-	chart.setData(s.features);
-	const before = journal;
+	if (currentView === "chart") drawChart();
 	journal = settle(journal, s.candles, PARAMS, costs(), stepMs());
 	guard = guardState(journal, Date.now(), resumedAt);
 	if (s.decision.kind === "signal" && !guard.active) {
 		const sig = s.decision.signal;
 		const sizeBefore = journal.length;
 		journal = addSignal(journal, sig, Date.now());
-		maybeNotify(sig);
-		if (journal.length > sizeBefore)
-			void telegramSignal(sig, journal.at(-1)?.id ?? String(sig.issuedAt));
+		if (journal.length > sizeBefore) maybeNotify(sig);
 	}
 	store.set(JOURNAL_STORAGE_KEY, JSON.stringify(journal));
-	void telegramResults(before);
 	renderGuard();
 	renderEvents();
 	renderLessons(journalOutcomes(), "live-lessons");
@@ -780,7 +743,10 @@ function applySnapshot(s: Snapshot) {
 	renderQuality(s);
 	renderJournal();
 	$<HTMLButtonElement>("run-backtest").disabled = s.candles.length < 500;
-	if (tfChanged || newCandle) requestModel();
+	if (tfChanged || newCandle) {
+		if (currentView === "tests") void requestModel();
+		else model = null;
+	}
 }
 
 function friendlyError(err: unknown): string {
@@ -809,7 +775,7 @@ async function refresh() {
 		const next =
 			snapshot && snapshot.timeframe === timeframe
 				? await refreshSnapshot(snapshot, fetchFn, clock, PARAMS)
-				: await loadSnapshot(fetchFn, clock, PARAMS, timeframe);
+				: await loadSnapshot(fetchFn, clock, PARAMS, timeframe, LIVE_TOTAL);
 		if (gen === generation) {
 			applySnapshot(next);
 			setConn("live", "متصل");
@@ -1016,8 +982,7 @@ worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
 		model = m.result;
 		renderNext();
 	} else {
-		$("next").textContent = `تعذّر تدريب النموذج: ${m.error}`;
-		$("model-eval").textContent = m.error;
+		$("model-eval").textContent = `تعذّر تدريب النموذج: ${m.error}`;
 	}
 };
 
@@ -1029,7 +994,9 @@ function savePlatform(next: Platform) {
 	if (livePrice !== null) $("price").textContent = toPlatformPrice(platform, livePrice);
 	if (snapshot) {
 		renderDecision(snapshot.decision);
-		requestModel(); // costs changed: the verdict must be recomputed
+		// Costs changed: the verdict must be recomputed.
+		if (currentView === "tests") void requestModel();
+		else model = null;
 		$("backtest").replaceChildren();
 	}
 }
@@ -1085,66 +1052,6 @@ $("save-offset").addEventListener("click", () => {
 	savePlatform({ ...platform, offset, offsetAt: Date.now() });
 });
 
-// ---------------- telegram settings ----------------
-function saveTelegram(next: TelegramSettings) {
-	telegram = next;
-	store.set(TELEGRAM_STORAGE_KEY, JSON.stringify(telegram));
-}
-function syncTelegramForm() {
-	$<HTMLInputElement>("tg-token").value = telegram.token;
-	$<HTMLInputElement>("tg-chat").value = telegram.chatId;
-	$<HTMLInputElement>("tg-enabled").checked = telegram.enabled;
-}
-$("tg-token").addEventListener("change", () => {
-	const token = $<HTMLInputElement>("tg-token").value.trim();
-	saveTelegram({ ...telegram, token });
-	$("tg-out").textContent =
-		token === "" || isValidToken(token) ? "" : "شكل الرمز غير صحيح. انسخه كاملاً من BotFather.";
-});
-$("tg-chat").addEventListener("change", () => {
-	saveTelegram({ ...telegram, chatId: $<HTMLInputElement>("tg-chat").value.trim() });
-});
-$("tg-enabled").addEventListener("change", () => {
-	const on = $<HTMLInputElement>("tg-enabled").checked;
-	if (on && (!isValidToken(telegram.token) || !isValidChatId(telegram.chatId))) {
-		$<HTMLInputElement>("tg-enabled").checked = false;
-		$("tg-out").textContent = "أدخل رمز البوت ورقم المحادثة أولاً، وجرّب الإرسال.";
-		return;
-	}
-	saveTelegram({ ...telegram, enabled: on });
-	$("tg-out").textContent = on ? "سترسل كل إشارة جديدة ونتيجتها إلى Telegram." : "الإرسال متوقف.";
-});
-$("tg-detect").addEventListener("click", async () => {
-	const out = $("tg-out");
-	if (!isValidToken(telegram.token)) {
-		out.textContent = "أدخل رمز البوت أولاً.";
-		return;
-	}
-	out.textContent = "جارٍ البحث عن محادثتك مع البوت…";
-	const id = await detectChatId(sendFn, telegram.token);
-	if (id === null) {
-		out.textContent =
-			"لم أجد رسالة. افتح البوت في Telegram واضغط Start واكتب أي رسالة، ثم أعد المحاولة. إن استمرت المشكلة، احصل على رقمك من البوت @userinfobot واكتبه يدوياً.";
-		return;
-	}
-	saveTelegram({ ...telegram, chatId: id });
-	syncTelegramForm();
-	out.textContent = `تم: رقم المحادثة ${id}.`;
-});
-$("tg-test").addEventListener("click", async () => {
-	const out = $("tg-out");
-	out.textContent = "جارٍ الإرسال…";
-	const r = await sendText(
-		sendFn,
-		telegram,
-		"✅ <b>سما الشام</b>: الربط مع Telegram يعمل. ستصلك الإشارات هنا.",
-	);
-	out.textContent = !r.ok
-		? `فشل الإرسال: ${r.error}`
-		: r.confirmed
-			? "وصلت رسالة التجربة. فعّل الإرسال بالأسفل."
-			: "أُرسلت الرسالة. تحقق من وصولها في Telegram، ثم فعّل الإرسال.";
-});
 $("resume").addEventListener("click", () => {
 	resumedAt = Date.now();
 	store.set(RESUME_KEY, String(resumedAt));
@@ -1162,7 +1069,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tf]")) {
 	});
 }
 for (const id of ["balance", "risk"]) $(id).addEventListener("input", renderSizing);
-for (const id of ["size-form", "platform-form", "offset-form", "tg-form", "bt-form"]) {
+for (const id of ["size-form", "platform-form", "offset-form", "bt-form"]) {
 	$(id).addEventListener("submit", (e) => e.preventDefault());
 }
 $("run-backtest").addEventListener("click", () => void runBacktest());
@@ -1199,7 +1106,6 @@ window.addEventListener("hashchange", showView);
 
 markTimeframe();
 syncSettingsForm();
-syncTelegramForm();
 guard = guardState(journal, Date.now(), resumedAt);
 renderGuard();
 renderEvents();

@@ -119,8 +119,13 @@ export async function fetchKlines(fetchFn: FetchLike, req: KlinesRequest): Promi
 	return parseKlines(await getJson(fetchFn, url, req.signal));
 }
 
+/** Requests sent at the same time when paging history (well inside Binance's limits). */
+export const HISTORY_CONCURRENCY = 4;
+
 /**
  * Fetches up to `total` most recent candles by paging backwards in time.
+ * The first page anchors the time; older pages are requested several at a time by time
+ * window (the contract trades 24/7), which makes long histories load much faster.
  * Result is sorted by openTime with no duplicates. Stops early when history runs out.
  */
 export async function fetchHistory(
@@ -133,24 +138,37 @@ export async function fetchHistory(
 ): Promise<Candle[]> {
 	if (!Number.isInteger(req.total) || req.total < 1) throw new RangeError("total must be >= 1");
 	const byOpenTime = new Map<number, Candle>();
-	let endTime: number | undefined;
+	const firstLimit = Math.min(MAX_KLINES_PER_REQUEST, req.total);
+	const first = await fetchKlines(fetchFn, { ...req, limit: firstLimit });
+	for (const c of first) byOpenTime.set(c.openTime, c);
+	const oldest = first[0];
+	if (oldest !== undefined) req.onProgress?.(byOpenTime.size);
+	if (oldest === undefined || first.length < firstLimit) return finish(byOpenTime, req.total);
+
+	const step = (first[1]?.openTime ?? oldest.openTime + 60_000) - oldest.openTime;
+	const window = MAX_KLINES_PER_REQUEST * step;
+	let nextEnd = oldest.openTime - 1;
 	while (byOpenTime.size < req.total) {
-		const limit = Math.min(MAX_KLINES_PER_REQUEST, req.total - byOpenTime.size);
-		const page = await fetchKlines(fetchFn, {
-			...req,
-			limit,
-			...(endTime === undefined ? {} : { endTime }),
-		});
-		const first = page[0];
-		if (first === undefined) break;
+		const pages = Math.min(HISTORY_CONCURRENCY, Math.ceil((req.total - byOpenTime.size) / MAX_KLINES_PER_REQUEST));
+		const ends = Array.from({ length: pages }, (_, k) => nextEnd - k * window);
+		nextEnd -= pages * window;
+		const results = await Promise.all(
+			ends.map((endTime) => fetchKlines(fetchFn, { ...req, limit: MAX_KLINES_PER_REQUEST, endTime })),
+		);
 		const before = byOpenTime.size;
-		for (const c of page) byOpenTime.set(c.openTime, c);
-		req.onProgress?.(byOpenTime.size);
-		if (byOpenTime.size === before) break;
-		endTime = first.openTime - 1;
-		if (page.length < limit) break;
+		let exhausted = false;
+		for (const page of results) {
+			for (const c of page) byOpenTime.set(c.openTime, c);
+			req.onProgress?.(Math.min(byOpenTime.size, req.total));
+			if (page.length < MAX_KLINES_PER_REQUEST) exhausted = true;
+		}
+		if (exhausted || byOpenTime.size === before) break;
 	}
-	return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime).slice(-req.total);
+	return finish(byOpenTime, req.total);
+}
+
+function finish(byOpenTime: Map<number, Candle>, total: number): Candle[] {
+	return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime).slice(-total);
 }
 
 const tickerResponse = z.object({ symbol: z.string(), price: decimalString, time: timestamp });
