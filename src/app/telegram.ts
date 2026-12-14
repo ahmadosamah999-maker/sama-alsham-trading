@@ -67,6 +67,8 @@ export interface SignalMessageInput {
 	readonly expires: string;
 	/** Optional position-size line (lots for the user's balance). */
 	readonly size?: string;
+	/** When the message actually left the server, to the second. */
+	readonly sent?: string;
 }
 
 /** The signal as a Telegram message (HTML parse mode). */
@@ -89,8 +91,9 @@ export function signalMessage(m: SignalMessageInput): string {
 		"<b>الأسباب</b>",
 		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
 		"",
-		`صادرة: ${escapeHtml(m.issued)}`,
-		`صالحة حتى: ${escapeHtml(m.expires)}`,
+		`أُغلقت شمعة الإشارة: ${escapeHtml(m.issued)}`,
+		...(m.sent ? [`أُرسلت الرسالة: ${escapeHtml(m.sent)}`] : []),
+		`ادخل الآن بسعر السوق، صالحة حتى: ${escapeHtml(m.expires)}`,
 		`تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.`,
 		"",
 		"<i>تحليل احتمالي وليس ضماناً للربح. خاطر بـ 0.5% إلى 1% من رصيدك كحد أقصى.</i>",

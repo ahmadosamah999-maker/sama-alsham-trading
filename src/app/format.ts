@@ -9,6 +9,18 @@ const damascus = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
 	minute: "2-digit",
 	hour12: false,
 });
+const damascusSec = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+	timeZone: "Asia/Damascus",
+	weekday: "short",
+	day: "2-digit",
+	month: "2-digit",
+	hour: "2-digit",
+	minute: "2-digit",
+	second: "2-digit",
+	hour12: false,
+});
+/** Damascus date and time to the second, for signals and fills. */
+export const dateTimeSec = (ms: number) => damascusSec.format(new Date(ms));
 const clockFmt = new Intl.DateTimeFormat("en-GB", {
 	timeZone: "Asia/Damascus",
 	hour: "2-digit",

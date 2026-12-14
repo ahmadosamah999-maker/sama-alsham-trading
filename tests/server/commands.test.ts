@@ -7,6 +7,7 @@ import {
 	EMPTY_STATE,
 	mt4Platform,
 	OFFSET_MAX_AGE_MS,
+	resultText,
 	signalText,
 	sizeLine,
 } from "../../src/server/runner";
@@ -154,5 +155,59 @@ describe("MT4 prices and lot size in signals", () => {
 				T,
 			),
 		).toContain("تعذّر");
+	});
+});
+
+describe("detailed results", () => {
+	const fill = {
+		entryTime: T,
+		entryPrice: 3700.175,
+		exitBarOpen: T + 600_000,
+		exitTime: T + 900_000 - 1,
+		exitPrice: 3720,
+	};
+	const done = (patch: Partial<JournalEntry>): JournalEntry => ({
+		...entry,
+		status: "win",
+		r: 1.98,
+		fill,
+		...patch,
+	});
+
+	it("gives exact entry and exit prices and times, duration and dollars", () => {
+		const t = resultText(done({}), { offset: -2, offsetAt: T, balance: "10000" }, T);
+		expect(t).toContain("✅ <b>نتيجة إشارة الشراء</b>");
+		expect(t).toContain("+1.98R");
+		expect(t).toContain("الدخول: <code>3698.18</code>");
+		expect(t).toContain("الخروج: <code>3718.00</code> · خلال الشمعة");
+		expect(t).toMatch(/\d\d:\d\d:\d\d/);
+		expect(t).toContain("المدة: 15 دقيقة");
+		expect(t).toMatch(/النتيجة بحجم 0\.\d\d لوت: <b>\+\d+\.\d\d\$<\/b>/);
+		expect(t).toContain("أسعار وسيطك");
+	});
+
+	it("handles losses, time exits, shorts and missing settings", () => {
+		const loss = resultText(
+			done({ status: "loss", r: -1.05, fill: { ...fill, exitPrice: 3689.825 } }),
+			{ offset: null, offsetAt: 0, balance: "10000" },
+			T,
+		);
+		expect(loss).toContain("❌");
+		expect(loss).toMatch(/<b>−\d+\.\d\d\$<\/b>/);
+		expect(loss).toContain("أسعار Binance");
+		const expired = resultText(done({ status: "expired", r: 0.3 }), EMPTY_STATE.settings, T);
+		expect(expired).toContain("⏱");
+		expect(expired).toContain("(انتهاء المدة)");
+		expect(expired).not.toContain("لوت");
+		const short = resultText(done({ signal: { ...entry.signal, side: "short" } }));
+		expect(short).toContain("البيع");
+		expect(resultText({ ...entry, status: "win", r: null })).toContain("+0.00R");
+		expect(resultText(entry)).toContain("أُلغيت");
+	});
+
+	it("puts the send time to the second in the signal", () => {
+		expect(signalText(entry, "0.01", EMPTY_STATE.settings, T)).toMatch(
+			/أُرسلت الرسالة: .*\d\d:\d\d:\d\d/,
+		);
 	});
 });

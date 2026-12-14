@@ -19,6 +19,18 @@ export interface JournalEntry {
 	readonly status: JournalStatus;
 	readonly r: number | null;
 	readonly note: string;
+	/** Simulated fill once the trade has closed: prices include half the spread each way. */
+	readonly fill?: Fill | undefined;
+}
+
+export interface Fill {
+	/** Open time of the entry candle (UTC ms): the moment of entry. */
+	readonly entryTime: number;
+	readonly entryPrice: number;
+	/** Open and close time of the candle in which the trade ended. */
+	readonly exitBarOpen: number;
+	readonly exitTime: number;
+	readonly exitPrice: number;
 }
 
 export const JOURNAL_STORAGE_KEY = "sama.journal.v1";
@@ -66,7 +78,19 @@ export function settle(
 		const res = resolveSignal(candles, { ...e.signal, index: idx }, costs, params.maxBarsInTrade);
 		if (res.kind === "unresolved") return e;
 		if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
-		return { ...e, status: res.trade.outcome, r: res.trade.r };
+		const t = res.trade;
+		return {
+			...e,
+			status: t.outcome,
+			r: t.r,
+			fill: {
+				entryTime: t.entryTime,
+				entryPrice: t.entryPrice,
+				exitBarOpen: t.exitTime + 1 - stepMs,
+				exitTime: t.exitTime,
+				exitPrice: t.exitPrice,
+			},
+		};
 	});
 }
 
@@ -102,6 +126,15 @@ const journalSchema = z.array(
 		status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
 		r: z.number().nullable(),
 		note: z.string(),
+		fill: z
+			.object({
+				entryTime: z.number(),
+				entryPrice: z.number(),
+				exitBarOpen: z.number(),
+				exitTime: z.number(),
+				exitPrice: z.number(),
+			})
+			.optional(),
 	}),
 );
 

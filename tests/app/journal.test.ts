@@ -61,6 +61,15 @@ describe("journal", () => {
 		]);
 		const j = settle(addSignal([], SIG, 0), [...earlier, ...after], PARAMS_V1, costs);
 		expect(j[0]).toMatchObject({ status: "win", r: 2 });
+		// The exact simulated fill is kept for the detailed result message.
+		expect(j[0]?.fill).toEqual({
+			entryTime: (after[1] as { openTime: number }).openTime,
+			entryPrice: (after[1] as { open: number }).open + costs.slippage,
+			exitBarOpen: (after[1] as { openTime: number }).openTime,
+			exitTime: (after[1] as { closeTime: number }).closeTime,
+			exitPrice: SIG.target,
+		});
+		expect(parseJournal(JSON.stringify(j))[0]?.fill).toEqual(j[0]?.fill);
 		// Settled entries never change again.
 		expect(settle(j, [...earlier, ...after], PARAMS_V1, costs)).toEqual(j);
 	});

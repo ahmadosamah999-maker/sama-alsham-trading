@@ -5,7 +5,7 @@ import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "
 import { costsFor, DEFAULT_PLATFORM, type Platform, sizeFor } from "../app/platform";
 import { guardState } from "../app/risk-guard";
 import { loadSnapshot } from "../app/snapshot";
-import { resultMessage, signalMessage } from "../app/telegram";
+import { signalMessage } from "../app/telegram";
 import { roundSignalLevels } from "../core/ticks";
 import { INTERVALS, type Timeframe } from "../core/types";
 import { type FetchLike, fetchContractRules } from "../data/binance";
@@ -166,8 +166,13 @@ export function mt4Platform(u: UserSettings, now: number): Platform | null {
 }
 
 /** Lot size line for a signal, or a hint how to get one. */
-export function sizeLine(e: JournalEntry, u: UserSettings, now: number): string {
-	if (u.balance === null) return "أرسل /balance ورصيدك لأحسب لك حجم اللوت.";
+/** Lots for a signal at 0.5% risk of the user's balance, or why there are none. */
+export function sizing(
+	e: JournalEntry,
+	u: UserSettings,
+	now: number,
+): { readonly lots: string; readonly lossAtStop: string } | { readonly error: string } {
+	if (u.balance === null) return { error: "أرسل /balance ورصيدك لأحسب لك حجم اللوت." };
 	const p = mt4Platform(u, now) ?? { ...DEFAULT_PLATFORM, offset: 0 };
 	const s = e.signal;
 	try {
@@ -180,11 +185,18 @@ export function sizeLine(e: JournalEntry, u: UserSettings, now: number): string 
 			binanceStep: "0.001",
 		});
 		if (r.lots === null || Number(r.lots) <= 0)
-			return "الرصيد صغير جداً لهذه الصفقة بمخاطرة 0.5%: لا تدخل.";
-		return `${r.lots} لوت (مخاطرة 0.5% من ${u.balance}$، الخسارة عند الوقف ≈ ${r.lossAtStop}$)`;
+			return { error: "الرصيد صغير جداً لهذه الصفقة بمخاطرة 0.5%: لا تدخل." };
+		return { lots: r.lots, lossAtStop: r.lossAtStop };
 	} catch {
-		return "تعذّر حساب الحجم لهذه الصفقة: لا تدخل بحجم كبير.";
+		return { error: "تعذّر حساب الحجم لهذه الصفقة: لا تدخل بحجم كبير." };
 	}
+}
+
+export function sizeLine(e: JournalEntry, u: UserSettings, now: number): string {
+	const z = sizing(e, u, now);
+	return "error" in z
+		? z.error
+		: `${z.lots} لوت (مخاطرة 0.5% من ${u.balance}$، الخسارة عند الوقف ≈ ${z.lossAtStop}$)`;
 }
 
 export function signalText(
@@ -216,24 +228,57 @@ export function signalText(
 			mt4 && mt4.kind === "mt4"
 				? `سعر وسيطك في MT4 (الفرق ${mt4.offset >= 0 ? "+" : ""}${mt4.offset.toFixed(2)})`
 				: "Binance. أرسل /offset مع فرق سعر وسيطك لتصلك أسعار MT4 مباشرة",
-		issued: fmt.dateTime(s.issuedAt + 1),
-		expires: fmt.dateTime(s.expiresAt),
+		issued: fmt.dateTimeSec(s.issuedAt + 1),
+		expires: fmt.dateTimeSec(s.expiresAt),
 		size: sizeLine(e, u, now),
+		sent: fmt.dateTimeSec(now),
 	});
 }
 
-export function resultText(e: JournalEntry): string {
+const RESULT_ICON = { win: "✅", loss: "❌", expired: "⏱" } as const;
+
+/** Result with the exact simulated fill: entry and exit prices and times to the second. */
+export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS, now = 0): string {
 	const tf = tfOfStep(signalStep(e.signal));
 	const tfAr = tf ? TF_AR[tf] : "";
-	if (e.status === "cancelled") {
-		return `⚪️ أُلغيت إشارة ${e.signal.side === "long" ? "الشراء" : "البيع"} · فريم ${tfAr}\nفتحت الشمعة التالية خارج منطقة الدخول، فلا تدخل.`;
+	const side = e.signal.side === "long" ? "الشراء" : "البيع";
+	if (e.status === "cancelled" || e.status === "open") {
+		return `⚪️ أُلغيت إشارة ${side} · فريم ${tfAr}\nفتحت الشمعة التالية خارج منطقة الدخول، فلا تدخل.`;
 	}
-	return resultMessage({
-		side: e.signal.side,
-		timeframe: tfAr,
-		status: STATUS_AR[e.status as keyof typeof STATUS_AR],
-		r: e.r ?? 0,
-	});
+	const r = e.r ?? 0;
+	const lines = [
+		`${RESULT_ICON[e.status]} <b>نتيجة إشارة ${side}</b> · فريم ${fmt.esc(tfAr)}`,
+		`${STATUS_AR[e.status]}: <b>${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b>`,
+	];
+	const f = e.fill;
+	if (f) {
+		const mt4 = mt4Platform(u, now);
+		const off = mt4 && mt4.kind === "mt4" ? mt4.offset : 0;
+		const px = (v: number) => (v + off).toFixed(2);
+		const minutes = Math.round((f.exitTime + 1 - f.entryTime) / 60_000);
+		lines.push(
+			"",
+			`الدخول: <code>${px(f.entryPrice)}</code> · ${fmt.esc(fmt.dateTimeSec(f.entryTime))}`,
+			e.status === "expired"
+				? `الخروج: <code>${px(f.exitPrice)}</code> · ${fmt.esc(fmt.dateTimeSec(f.exitTime + 1))} (انتهاء المدة)`
+				: `الخروج: <code>${px(f.exitPrice)}</code> · خلال الشمعة ${fmt.esc(fmt.clock(f.exitBarOpen))} – ${fmt.esc(fmt.clock(f.exitTime + 1))}`,
+			`المدة: ${minutes} دقيقة`,
+		);
+		const z = sizing(e, u, now);
+		if (!("error" in z)) {
+			const dir = e.signal.side === "long" ? 1 : -1;
+			const usd = Number(z.lots) * 100 * (f.exitPrice - f.entryPrice) * dir;
+			lines.push(
+				`النتيجة بحجم ${z.lots} لوت: <b>${usd >= 0 ? "+" : "−"}${Math.abs(usd).toFixed(2)}$</b>`,
+			);
+		}
+		lines.push(
+			mt4
+				? "<i>أسعار وسيطك، وتشمل نصف السبريد عند الدخول ونصفه عند الخروج.</i>"
+				: "<i>أسعار Binance، وتشمل نصف السبريد عند الدخول ونصفه عند الخروج.</i>",
+		);
+	}
+	return lines.join("\n");
 }
 
 export function dailyReport(state: BotState, now: number): string {
@@ -352,7 +397,8 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		if (e.status === "open" && e.signal.expiresAt > now)
 			await deliver(sigKey, signalText(e, state.tickSize, settings, now));
 		// A result only follows a signal the user actually received.
-		if (e.status !== "open" && sent.includes(sigKey)) await deliver(`res:${e.id}`, resultText(e));
+		if (e.status !== "open" && sent.includes(sigKey))
+			await deliver(`res:${e.id}`, resultText(e, settings, now));
 	}
 	const guard = guardState(journal, now);
 	if (guard.active)

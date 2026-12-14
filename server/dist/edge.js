@@ -131,6 +131,17 @@ var damascus = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
   minute: "2-digit",
   hour12: false
 });
+var damascusSec = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+  timeZone: "Asia/Damascus",
+  weekday: "short",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false
+});
+var dateTimeSec = (ms) => damascusSec.format(new Date(ms));
 var clockFmt = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Damascus",
   hour: "2-digit",
@@ -147,6 +158,7 @@ var shortFmt = new Intl.DateTimeFormat("en-GB", {
   month: "2-digit",
   year: "2-digit"
 });
+var clock = (ms) => `${clockFmt.format(new Date(ms))} \u062F\u0645\u0634\u0642`;
 function esc(s) {
   return String(s).replace(
     /[&<>"']/g,
@@ -691,7 +703,19 @@ function settle(journal, candles, params, costs, stepMs = 36e5) {
     const res = resolveSignal(candles, { ...e.signal, index: idx }, costs, params.maxBarsInTrade);
     if (res.kind === "unresolved") return e;
     if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
-    return { ...e, status: res.trade.outcome, r: res.trade.r };
+    const t = res.trade;
+    return {
+      ...e,
+      status: t.outcome,
+      r: t.r,
+      fill: {
+        entryTime: t.entryTime,
+        entryPrice: t.entryPrice,
+        exitBarOpen: t.exitTime + 1 - stepMs,
+        exitTime: t.exitTime,
+        exitPrice: t.exitPrice
+      }
+    };
   });
 }
 var signalSchema = z2.object({
@@ -724,7 +748,14 @@ var journalSchema = z2.array(
     seenAt: z2.number(),
     status: z2.enum(["open", "win", "loss", "expired", "cancelled"]),
     r: z2.number().nullable(),
-    note: z2.string()
+    note: z2.string(),
+    fill: z2.object({
+      entryTime: z2.number(),
+      entryPrice: z2.number(),
+      exitBarOpen: z2.number(),
+      exitTime: z2.number(),
+      exitPrice: z2.number()
+    }).optional()
   })
 );
 function parseJournal(text) {
@@ -1295,10 +1326,10 @@ var SOURCES = {
   "1h": { fetch: "1h", factor: 1, total: 12e3 }
   // all of XAUUSDT (since January 2026)
 };
-async function measureClockOffset(fetchFn, clock) {
-  const t0 = clock.now();
+async function measureClockOffset(fetchFn, clock2) {
+  const t0 = clock2.now();
   const server = await fetchServerTime(fetchFn);
-  const t1 = clock.now();
+  const t1 = clock2.now();
   return server - Math.round((t0 + t1) / 2);
 }
 function judgeData(candles, quality, serverNow, stepMs) {
@@ -1353,15 +1384,15 @@ function buildSnapshot(source, timeframe, params, clockOffsetMs, localNow) {
     loadedAt: localNow
   };
 }
-async function loadSnapshot(fetchFn, clock, params, timeframe = "1h", total, onProgress) {
+async function loadSnapshot(fetchFn, clock2, params, timeframe = "1h", total, onProgress) {
   const src = SOURCES[timeframe];
-  const offset = await measureClockOffset(fetchFn, clock);
+  const offset = await measureClockOffset(fetchFn, clock2);
   const raw = await fetchHistory(fetchFn, {
     interval: src.fetch,
     total: total ?? src.total,
     ...onProgress ? { onProgress } : {}
   });
-  return buildSnapshot(raw, timeframe, params, offset, clock.now());
+  return buildSnapshot(raw, timeframe, params, offset, clock2.now());
 }
 
 // src/app/telegram.ts
@@ -1392,17 +1423,13 @@ function signalMessage(m) {
     "<b>\u0627\u0644\u0623\u0633\u0628\u0627\u0628</b>",
     ...s.reasons.map((r2) => `\u2022 ${escapeHtml(r2)}`),
     "",
-    `\u0635\u0627\u062F\u0631\u0629: ${escapeHtml(m.issued)}`,
-    `\u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649: ${escapeHtml(m.expires)}`,
+    `\u0623\u064F\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629: ${escapeHtml(m.issued)}`,
+    ...m.sent ? [`\u0623\u064F\u0631\u0633\u0644\u062A \u0627\u0644\u0631\u0633\u0627\u0644\u0629: ${escapeHtml(m.sent)}`] : [],
+    `\u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646 \u0628\u0633\u0639\u0631 \u0627\u0644\u0633\u0648\u0642\u060C \u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649: ${escapeHtml(m.expires)}`,
     `\u062A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644.`,
     "",
     "<i>\u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A \u0648\u0644\u064A\u0633 \u0636\u0645\u0627\u0646\u0627\u064B \u0644\u0644\u0631\u0628\u062D. \u062E\u0627\u0637\u0631 \u0628\u0640 0.5% \u0625\u0644\u0649 1% \u0645\u0646 \u0631\u0635\u064A\u062F\u0643 \u0643\u062D\u062F \u0623\u0642\u0635\u0649.</i>"
   ].join("\n");
-}
-function resultMessage(m) {
-  const icon = m.r > 0 ? "\u2705" : "\u274C";
-  return `${icon} \u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${m.side === "long" ? "\u0627\u0644\u0634\u0631\u0627\u0621" : "\u0627\u0644\u0628\u064A\u0639"} \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}
-${escapeHtml(m.status)}: <b>${m.r >= 0 ? "+" : ""}${m.r.toFixed(2)}R</b>`;
 }
 var updates = z4.object({
   ok: z4.literal(true),
@@ -1506,8 +1533,8 @@ function mt4Platform(u, now) {
     offsetAt: u.offsetAt
   };
 }
-function sizeLine(e, u, now) {
-  if (u.balance === null) return "\u0623\u0631\u0633\u0644 /balance \u0648\u0631\u0635\u064A\u062F\u0643 \u0644\u0623\u062D\u0633\u0628 \u0644\u0643 \u062D\u062C\u0645 \u0627\u0644\u0644\u0648\u062A.";
+function sizing(e, u, now) {
+  if (u.balance === null) return { error: "\u0623\u0631\u0633\u0644 /balance \u0648\u0631\u0635\u064A\u062F\u0643 \u0644\u0623\u062D\u0633\u0628 \u0644\u0643 \u062D\u062C\u0645 \u0627\u0644\u0644\u0648\u062A." };
   const p = mt4Platform(u, now) ?? { ...DEFAULT_PLATFORM, offset: 0 };
   const s = e.signal;
   try {
@@ -1520,11 +1547,15 @@ function sizeLine(e, u, now) {
       binanceStep: "0.001"
     });
     if (r2.lots === null || Number(r2.lots) <= 0)
-      return "\u0627\u0644\u0631\u0635\u064A\u062F \u0635\u063A\u064A\u0631 \u062C\u062F\u0627\u064B \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629 \u0628\u0645\u062E\u0627\u0637\u0631\u0629 0.5%: \u0644\u0627 \u062A\u062F\u062E\u0644.";
-    return `${r2.lots} \u0644\u0648\u062A (\u0645\u062E\u0627\u0637\u0631\u0629 0.5% \u0645\u0646 ${u.balance}$\u060C \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 \u2248 ${r2.lossAtStop}$)`;
+      return { error: "\u0627\u0644\u0631\u0635\u064A\u062F \u0635\u063A\u064A\u0631 \u062C\u062F\u0627\u064B \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629 \u0628\u0645\u062E\u0627\u0637\u0631\u0629 0.5%: \u0644\u0627 \u062A\u062F\u062E\u0644." };
+    return { lots: r2.lots, lossAtStop: r2.lossAtStop };
   } catch {
-    return "\u062A\u0639\u0630\u0651\u0631 \u062D\u0633\u0627\u0628 \u0627\u0644\u062D\u062C\u0645 \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629: \u0644\u0627 \u062A\u062F\u062E\u0644 \u0628\u062D\u062C\u0645 \u0643\u0628\u064A\u0631.";
+    return { error: "\u062A\u0639\u0630\u0651\u0631 \u062D\u0633\u0627\u0628 \u0627\u0644\u062D\u062C\u0645 \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629: \u0644\u0627 \u062A\u062F\u062E\u0644 \u0628\u062D\u062C\u0645 \u0643\u0628\u064A\u0631." };
   }
+}
+function sizeLine(e, u, now) {
+  const z5 = sizing(e, u, now);
+  return "error" in z5 ? z5.error : `${z5.lots} \u0644\u0648\u062A (\u0645\u062E\u0627\u0637\u0631\u0629 0.5% \u0645\u0646 ${u.balance}$\u060C \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 \u2248 ${z5.lossAtStop}$)`;
 }
 function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0) {
   const s = e.signal;
@@ -1544,24 +1575,51 @@ function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0) {
     stop: shift(lv.stop),
     target: shift(lv.target),
     platform: mt4 && mt4.kind === "mt4" ? `\u0633\u0639\u0631 \u0648\u0633\u064A\u0637\u0643 \u0641\u064A MT4 (\u0627\u0644\u0641\u0631\u0642 ${mt4.offset >= 0 ? "+" : ""}${mt4.offset.toFixed(2)})` : "Binance. \u0623\u0631\u0633\u0644 /offset \u0645\u0639 \u0641\u0631\u0642 \u0633\u0639\u0631 \u0648\u0633\u064A\u0637\u0643 \u0644\u062A\u0635\u0644\u0643 \u0623\u0633\u0639\u0627\u0631 MT4 \u0645\u0628\u0627\u0634\u0631\u0629",
-    issued: dateTime(s.issuedAt + 1),
-    expires: dateTime(s.expiresAt),
-    size: sizeLine(e, u, now)
+    issued: dateTimeSec(s.issuedAt + 1),
+    expires: dateTimeSec(s.expiresAt),
+    size: sizeLine(e, u, now),
+    sent: dateTimeSec(now)
   });
 }
-function resultText(e) {
+var RESULT_ICON = { win: "\u2705", loss: "\u274C", expired: "\u23F1" };
+function resultText(e, u = EMPTY_SETTINGS, now = 0) {
   const tf = tfOfStep(signalStep(e.signal));
   const tfAr = tf ? TF_AR[tf] : "";
-  if (e.status === "cancelled") {
-    return `\u26AA\uFE0F \u0623\u064F\u0644\u063A\u064A\u062A \u0625\u0634\u0627\u0631\u0629 ${e.signal.side === "long" ? "\u0627\u0644\u0634\u0631\u0627\u0621" : "\u0627\u0644\u0628\u064A\u0639"} \xB7 \u0641\u0631\u064A\u0645 ${tfAr}
+  const side = e.signal.side === "long" ? "\u0627\u0644\u0634\u0631\u0627\u0621" : "\u0627\u0644\u0628\u064A\u0639";
+  if (e.status === "cancelled" || e.status === "open") {
+    return `\u26AA\uFE0F \u0623\u064F\u0644\u063A\u064A\u062A \u0625\u0634\u0627\u0631\u0629 ${side} \xB7 \u0641\u0631\u064A\u0645 ${tfAr}
 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0641\u0644\u0627 \u062A\u062F\u062E\u0644.`;
   }
-  return resultMessage({
-    side: e.signal.side,
-    timeframe: tfAr,
-    status: STATUS_AR[e.status],
-    r: e.r ?? 0
-  });
+  const r2 = e.r ?? 0;
+  const lines = [
+    `${RESULT_ICON[e.status]} <b>\u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${esc(tfAr)}`,
+    `${STATUS_AR[e.status]}: <b>${r2 >= 0 ? "+" : ""}${r2.toFixed(2)}R</b>`
+  ];
+  const f = e.fill;
+  if (f) {
+    const mt4 = mt4Platform(u, now);
+    const off = mt4 && mt4.kind === "mt4" ? mt4.offset : 0;
+    const px = (v) => (v + off).toFixed(2);
+    const minutes = Math.round((f.exitTime + 1 - f.entryTime) / 6e4);
+    lines.push(
+      "",
+      `\u0627\u0644\u062F\u062E\u0648\u0644: <code>${px(f.entryPrice)}</code> \xB7 ${esc(dateTimeSec(f.entryTime))}`,
+      e.status === "expired" ? `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${px(f.exitPrice)}</code> \xB7 ${esc(dateTimeSec(f.exitTime + 1))} (\u0627\u0646\u062A\u0647\u0627\u0621 \u0627\u0644\u0645\u062F\u0629)` : `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${px(f.exitPrice)}</code> \xB7 \u062E\u0644\u0627\u0644 \u0627\u0644\u0634\u0645\u0639\u0629 ${esc(clock(f.exitBarOpen))} \u2013 ${esc(clock(f.exitTime + 1))}`,
+      `\u0627\u0644\u0645\u062F\u0629: ${minutes} \u062F\u0642\u064A\u0642\u0629`
+    );
+    const z5 = sizing(e, u, now);
+    if (!("error" in z5)) {
+      const dir = e.signal.side === "long" ? 1 : -1;
+      const usd = Number(z5.lots) * 100 * (f.exitPrice - f.entryPrice) * dir;
+      lines.push(
+        `\u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0628\u062D\u062C\u0645 ${z5.lots} \u0644\u0648\u062A: <b>${usd >= 0 ? "+" : "\u2212"}${Math.abs(usd).toFixed(2)}$</b>`
+      );
+    }
+    lines.push(
+      mt4 ? "<i>\u0623\u0633\u0639\u0627\u0631 \u0648\u0633\u064A\u0637\u0643\u060C \u0648\u062A\u0634\u0645\u0644 \u0646\u0635\u0641 \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0639\u0646\u062F \u0627\u0644\u062F\u062E\u0648\u0644 \u0648\u0646\u0635\u0641\u0647 \u0639\u0646\u062F \u0627\u0644\u062E\u0631\u0648\u062C.</i>" : "<i>\u0623\u0633\u0639\u0627\u0631 Binance\u060C \u0648\u062A\u0634\u0645\u0644 \u0646\u0635\u0641 \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0639\u0646\u062F \u0627\u0644\u062F\u062E\u0648\u0644 \u0648\u0646\u0635\u0641\u0647 \u0639\u0646\u062F \u0627\u0644\u062E\u0631\u0648\u062C.</i>"
+    );
+  }
+  return lines.join("\n");
 }
 function dailyReport(state, now) {
   const day = 24 * 36e5;
@@ -1666,7 +1724,8 @@ async function runOnce(input, deps) {
     const sigKey = `sig:${e.id}`;
     if (e.status === "open" && e.signal.expiresAt > now)
       await deliver(sigKey, signalText(e, state.tickSize, settings, now));
-    if (e.status !== "open" && sent.includes(sigKey)) await deliver(`res:${e.id}`, resultText(e));
+    if (e.status !== "open" && sent.includes(sigKey))
+      await deliver(`res:${e.id}`, resultText(e, settings, now));
   }
   const guard = guardState(journal, now);
   if (guard.active)
