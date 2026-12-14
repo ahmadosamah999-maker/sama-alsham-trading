@@ -415,6 +415,19 @@ function isWeekendWindow(utcMs) {
   if (day === 0) return hour < 23;
   return false;
 }
+var nyClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit"
+});
+function isBrokerBreak(utcMs) {
+  const p = Object.fromEntries(
+    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
+  );
+  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+  return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
+}
 
 // src/analysis/decide.ts
 var noTrade = (regime, reason) => ({
@@ -809,6 +822,13 @@ function buildSnapshot(source, timeframe, params, clockOffsetMs, localNow) {
   const dataStatus = judgeData(candles, quality, serverNow, step);
   const features = computeFeatures(candles, params, step);
   let decision = dataStatus.ok ? decideAt(features, candles.length - 1, params) : { kind: "no_trade", regime: "warming_up", reason: dataStatus.reason };
+  if (decision.kind === "signal" && isBrokerBreak(decision.signal.issuedAt + 1)) {
+    decision = {
+      kind: "no_trade",
+      regime: decision.signal.regime,
+      reason: "\u0638\u0647\u0631\u062A \u0625\u0634\u0627\u0631\u0629 \u0648\u0642\u062A \u062A\u0648\u0642\u0641 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u064A\u0648\u0645\u064A \u0639\u0646\u062F \u0627\u0644\u0648\u0633\u0637\u0627\u0621 (17:00\u201318:00 \u0646\u064A\u0648\u064A\u0648\u0631\u0643)\u060C \u0648\u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0641\u064A\u0647 \u0645\u0631\u062A\u0641\u0639. \u0644\u0627 \u062F\u062E\u0648\u0644."
+    };
+  }
   if (decision.kind === "signal") {
     const ev = blockingEvent(decision.signal.issuedAt + 1, step);
     if (ev !== null) {

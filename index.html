@@ -20,7 +20,7 @@
 			<div class="brand">
 				<img src="./pwa-192x192.png" alt="" width="36" height="36" />
 				<div>
-					<h1>سما الشام للتداول</h1>
+					<h1>سما الشام للتداول <span class="ver">2.0</span></h1>
 					<p class="sub">الذهب <bdi>XAUUSD</bdi> · <bdi id="tf-label">ساعة</bdi></p>
 				</div>
 			</div>
@@ -62,6 +62,23 @@
 				<section class="card next" id="next-card">
 					<h2>الشمعة القادمة</h2>
 					<div id="next" class="next-body"><p class="muted">يتدرب النموذج على تاريخ هذا الفريم…</p></div>
+				</section>
+
+				<section class="card server">
+					<h2>📡 خادم الإشارات <span id="srv-health" class="chip">…</span></h2>
+					<p class="muted small">يحلل الذهب كل دقيقة على 5 دقائق و15 دقيقة وساعة، ويرسل إلى Telegram حتى وهاتفك مغلق.</p>
+					<div id="srv-decisions" class="srv-decisions"></div>
+					<div id="srv-summary" class="muted small"></div>
+					<div id="srv-signals"></div>
+					<details class="small">
+						<summary>أوامر البوت في Telegram</summary>
+						<ul class="cmds">
+							<li><code>/status</code> حالة السوق الآن ولماذا لا توجد إشارة</li>
+							<li><code>/price</code> سعر الذهب الآن</li>
+							<li><code>/offset -2.25</code> فرق سعر وسيطك، فتصلك الأسعار جاهزة لـ MT4</li>
+							<li><code>/balance 1000</code> رصيدك، فيصلك حجم اللوت مع كل إشارة</li>
+						</ul>
+					</details>
 				</section>
 
 				<section class="card">
@@ -275,7 +292,7 @@
 					</div>
 					<label class="switch"><input id="tg-enabled" type="checkbox" /> أرسل كل إشارة جديدة ونتيجتها إلى Telegram</label>
 					<p id="tg-out" class="small"></p>
-					<p class="muted small">الإرسال الدائم يعمل من الخادم كل دقيقة على فريمات 5 دقائق و15 دقيقة وساعة، حتى وهاتفك مغلق. إذا فعّلت الإرسال من هذه الصفحة أيضاً فقد تصلك بعض الإشارات مرتين، لذلك اتركه مطفأً.</p>
+					<p class="muted small">الإرسال الدائم يعمل من الخادم، ولا يحتاج هذه الإعدادات. اترك خيار الإرسال من الصفحة مطفأً حتى لا تصلك الإشارات مرتين. أوامر البوت (/status و/offset و/balance) في بطاقة "خادم الإشارات" في الرئيسية.</p>
 				</section>
 
 				<section class="card">

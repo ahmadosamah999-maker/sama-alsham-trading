@@ -13,3 +13,23 @@ export function isWeekendWindow(utcMs: number): boolean {
 	if (day === 0) return hour < 23;
 	return false;
 }
+
+const nyClock = new Intl.DateTimeFormat("en-US", {
+	timeZone: "America/New_York",
+	hourCycle: "h23",
+	hour: "2-digit",
+	minute: "2-digit",
+});
+
+/**
+ * MT4 brokers pause gold every day from 17:00 to 18:00 New York time (the CME break), and
+ * spreads are wide around it. No signal whose issue time falls between 16:45 and 18:15
+ * New York time: the trade could not be entered at a fair price. DST-safe.
+ */
+export function isBrokerBreak(utcMs: number): boolean {
+	const p = Object.fromEntries(
+		nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value]),
+	);
+	const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+	return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
+}

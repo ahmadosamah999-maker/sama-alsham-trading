@@ -21,6 +21,15 @@ import { DIMENSION_AR, learn, MIN_SAMPLES, type Outcome } from "../learning/patt
 import { CONFIDENCE, MIN_TEST_TRADES, type NextCandleResult } from "../ml/next-candle";
 import type { WorkerRequest, WorkerResponse } from "./backtest.worker";
 import { GoldChart } from "./chart";
+import {
+	FEED_URL,
+	type Feed,
+	type FeedSignal,
+	feedHealth,
+	feedTimeframe,
+	parseFeed,
+	summarize,
+} from "./feed";
 import * as fmt from "./format";
 import {
 	addSignal,
@@ -683,6 +692,65 @@ async function telegramResults(before: ReadonlyArray<JournalEntry>) {
 	}
 }
 
+// ---------------- server feed ----------------
+const SRV_TFS = [
+	["5m", "5 دقائق"],
+	["15m", "15 دقيقة"],
+	["1h", "ساعة"],
+] as const;
+const SRV_STATUS: Record<FeedSignal["status"], string> = {
+	open: "مفتوحة",
+	win: "ربح",
+	loss: "خسارة",
+	expired: "انتهت",
+	cancelled: "أُلغيت",
+};
+
+async function loadFeed() {
+	const health = $("srv-health");
+	let feed: Feed | null = null;
+	try {
+		const res = await fetch(FEED_URL, { cache: "no-store" });
+		feed = parseFeed(await res.json());
+	} catch {
+		feed = null;
+	}
+	if (feed === null) {
+		health.textContent = "تعذّر الاتصال";
+		health.dataset["state"] = "bad";
+		return;
+	}
+	const h = feedHealth(feed, Date.now());
+	health.textContent = h.ok
+		? `يعمل · قبل ${Math.round(h.ageMs / 1000)} ث`
+		: `متوقف منذ ${Math.round(h.ageMs / 60_000)} د`;
+	health.dataset["state"] = h.ok ? "ok" : "bad";
+	$("srv-decisions").innerHTML = SRV_TFS.map(([tf, label]) => {
+		const d = feed.decisions[tf];
+		if (!d)
+			return `<div class="row"><span class="tf">${label}</span><span class="muted">لم يُحلَّل بعد</span></div>`;
+		const icon = d.kind === "signal" ? "🟢" : d.kind === "bad_data" ? "⚠️" : "⏳";
+		return `<div class="row" data-kind="${d.kind}"><span class="tf">${icon} ${label}</span><span>${fmt.escNums(d.reason)}</span></div>`;
+	}).join("");
+	const s = summarize(feed.journal);
+	$("srv-summary").innerHTML = s.signals
+		? fmt.escNums(
+				`إشارات الخادم: ${s.signals} · مغلقة: ${s.closed} · رابحة: ${s.wins} · المجموع ${fmt.r(s.totalR)}`,
+			)
+		: "لم يرسل الخادم أي إشارة بعد. يرسل فقط حين تجتمع كل الشروط.";
+	const rows = [...feed.journal]
+		.reverse()
+		.slice(0, 10)
+		.map(
+			(x) =>
+				`<tr><td class="num">${fmt.esc(fmt.stamp(x.issuedAt + 1))}</td><td>${fmt.esc(feedTimeframe(x))}</td><td class="${x.side === "long" ? "win" : "loss"}">${x.side === "long" ? "شراء" : "بيع"}</td><td>${SRV_STATUS[x.status]}</td><td class="num ${(x.r ?? 0) > 0 ? "win" : (x.r ?? 0) < 0 ? "loss" : ""}">${x.r === null ? "—" : fmt.esc(fmt.r(x.r))}</td></tr>`,
+		)
+		.join("");
+	$("srv-signals").innerHTML = rows
+		? `<div class="scroll"><table><thead><tr><th>الوقت</th><th>فريم</th><th>اتجاه</th><th>الحالة</th><th>R</th></tr></thead><tbody>${rows}</tbody></table></div>`
+		: "";
+}
+
 // ---------------- loading ----------------
 function applySnapshot(s: Snapshot) {
 	const tfChanged = snapshot?.timeframe !== s.timeframe;
@@ -1142,6 +1210,8 @@ renderNext();
 void refresh();
 void loadRules();
 void pollPrice();
+void loadFeed();
+setInterval(loadFeed, 60_000);
 setInterval(tick, 1000);
 setInterval(pollPrice, 3000);
 registerSW({ immediate: true });

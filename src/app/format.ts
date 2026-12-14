@@ -45,17 +45,33 @@ export function esc(s: string | number): string {
 }
 
 /**
- * Escapes text, then isolates every number (with its sign, %, R) left-to-right so a value
- * such as -0.55R is not reversed inside Arabic text.
+ * Escapes text, then isolates every number (with its sign, %, R) and every Latin term with
+ * its number (EMA21, ADX 22.0) left-to-right, so they are not reversed inside Arabic text.
  */
 export function escNums(s: string): string {
-	return esc(s).replace(
-		/[-+−]?\d+(?:[.,:]\d+)*(?:%|R| USDT)?/g,
-		(m) => `<span class="num">${m}</span>`,
-	);
+	// Matched on the raw text (not the escaped one) so entities such as &lt; are never split.
+	const token = /[A-Za-z]{2,}[A-Za-z0-9]*(?: \d+(?:\.\d+)?)?|[-+−]?\d+(?:[.,:]\d+)*(?:%|R| USDT)?/g;
+	let out = "";
+	let last = 0;
+	for (const m of s.matchAll(token)) {
+		out += `${esc(s.slice(last, m.index))}<span class="num">${esc(m[0])}</span>`;
+		last = m.index + m[0].length;
+	}
+	return out + esc(s.slice(last));
 }
 
 /** Seconds with one decimal, without a confusing "-0.0". */
+const stampFmt = new Intl.DateTimeFormat("en-GB", {
+	timeZone: "Asia/Damascus",
+	day: "2-digit",
+	month: "2-digit",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+});
+/** Compact Damascus time for tables: 14/12 20:52. */
+export const stamp = (ms: number) => stampFmt.format(new Date(ms)).replace(",", "");
+
 export function seconds(ms: number): string {
 	const v = Math.round(ms / 100) / 10;
 	return (Object.is(v, -0) ? 0 : v).toFixed(1);

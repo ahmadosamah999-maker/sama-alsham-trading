@@ -57,13 +57,13 @@ describe("checklistAt", () => {
 	it("explains the unclear zone between the ADX thresholds", () => {
 		const c = check({ ...UPTREND, adx: 22 });
 		expect(c.regime).toBe("unclear");
-		expect(c.groups[0]?.items[2]?.ok).toBe(false);
+		expect(c.groups[0]?.items[3]?.ok).toBe(false);
 		expect(c.groups[1]?.items[0]?.detail).toContain("22.0");
 	});
 
 	it("flags volatility and the weekend", () => {
 		const v = check({ ...UPTREND, atrPct: 0.99 });
-		expect(v.groups[0]?.items[1]?.ok).toBe(false);
+		expect(v.groups[0]?.items[2]?.ok).toBe(false);
 		const w = check({ ...UPTREND, openTime: Date.UTC(2026, 11, 12, 10) });
 		expect(w.groups[0]?.items[0]?.ok).toBe(false);
 	});
@@ -71,13 +71,23 @@ describe("checklistAt", () => {
 	it("adds the news condition when asked", () => {
 		const ev = { at: 0, kind: "cpi" as const, title: "التضخم الأمريكي (CPI)" };
 		const blocked = checklistAt(scene(UPTREND), I, P, { event: ev });
-		expect(blocked?.groups[0]?.items[1]).toMatchObject({
+		expect(blocked?.groups[0]?.items[2]).toMatchObject({
 			ok: false,
 			detail: expect.stringContaining("CPI"),
 		});
 		const clear = checklistAt(scene(UPTREND), I, P, { event: null });
-		expect(clear?.groups[0]?.items[1]?.ok).toBe(true);
-		expect(checklistAt(scene(UPTREND), I, P)?.groups[0]?.items).toHaveLength(3);
+		expect(clear?.groups[0]?.items[2]?.ok).toBe(true);
+		expect(checklistAt(scene(UPTREND), I, P)?.groups[0]?.items).toHaveLength(4);
+	});
+
+	it("flags the broker's daily gold break", () => {
+		// The bar closes at 22:00 UTC on a December Tuesday = 17:00 New York.
+		const b = check({ ...UPTREND, openTime: Date.UTC(2026, 11, 15, 21) });
+		expect(b.groups[0]?.items[1]).toMatchObject({
+			label: "ليست ساعة توقف الوسيط اليومية",
+			ok: false,
+		});
+		expect(check(UPTREND).groups[0]?.items[1]?.ok).toBe(true);
 	});
 
 	it("is null while indicators warm up", () => {

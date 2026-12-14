@@ -7,6 +7,7 @@
  * State and chat id live in public.sama_trading_bot_state (RLS on, no policies: service role only).
  * The caller must present the row's cron_secret, so nobody else can trigger runs.
  */
+import { type Command, publicView } from "../src/server/commands";
 import { parseState, runOnce } from "../src/server/runner";
 
 declare const Deno: {
@@ -15,7 +16,15 @@ declare const Deno: {
 };
 
 const json = (body: unknown, status = 200) =>
-	new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+	new Response(JSON.stringify(body), {
+		status,
+		headers: {
+			"content-type": "application/json",
+			// The public feed is read by the page on GitHub Pages.
+			"access-control-allow-origin": "*",
+			"cache-control": "no-store",
+		},
+	});
 
 Deno.serve(async (req) => {
 	const url = Deno.env.get("SUPABASE_URL");
@@ -27,6 +36,19 @@ Deno.serve(async (req) => {
 		authorization: `Bearer ${key}`,
 		"content-type": "application/json",
 	};
+
+	// Public, read-only feed for the page: signals and decisions only, never secrets.
+	if (req.method === "GET" || req.method === "OPTIONS") {
+		const pub = (await (
+			await fetch(`${table}?id=eq.1&select=state,updated_at`, { headers })
+		).json()) as Array<{
+			state: unknown;
+			updated_at: string;
+		}>;
+		const r = pub[0];
+		if (!r) return json({ error: "state row missing" }, 500);
+		return json(publicView(parseState(r.state), Date.now(), r.updated_at));
+	}
 
 	const rows = (await (
 		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token`, { headers })
@@ -63,10 +85,28 @@ Deno.serve(async (req) => {
 		}
 	};
 
+	const getUpdates = async (offset: number): Promise<Command[]> => {
+		const res = await fetch(
+			`https://api.telegram.org/bot${token}/getUpdates?offset=${offset}&timeout=0&allowed_updates=%5B%22message%22%5D`,
+		);
+		const body = (await res.json()) as {
+			ok?: boolean;
+			result?: Array<{ update_id: number; message?: { chat?: { id?: number }; text?: string } }>;
+		};
+		if (body.ok !== true || !Array.isArray(body.result)) return [];
+		return body.result.map((u) => ({
+			updateId: u.update_id,
+			chatId: String(u.message?.chat?.id ?? ""),
+			text: u.message?.text ?? "",
+		}));
+	};
+
 	const result = await runOnce(parseState(row.state), {
 		fetchFn: (u, init) => fetch(u, init),
 		now: () => Date.now(),
 		send,
+		getUpdates,
+		chatId: row.chat_id,
 	});
 	await fetch(`${table}?id=eq.1`, {
 		method: "PATCH",

@@ -2,7 +2,7 @@ import type { Features } from "./features";
 import type { EconEvent } from "./news";
 import type { StrategyParams } from "./params";
 import { type Regime, regimeAt } from "./regime";
-import { isWeekendWindow } from "./session";
+import { isBrokerBreak, isWeekendWindow } from "./session";
 
 export interface Condition {
 	readonly label: string;
@@ -63,6 +63,11 @@ export function checklistAt(
 				label: "السوق مفتوح (ليس عطلة الذهب)",
 				ok: !isWeekendWindow(c.closeTime + 1),
 				detail: "لا إشارات من مساء الجمعة إلى ليل الأحد",
+			},
+			{
+				label: "ليست ساعة توقف الوسيط اليومية",
+				ok: !isBrokerBreak(c.closeTime + 1),
+				detail: "الذهب يتوقف يومياً 17:00–18:00 بتوقيت نيويورك (01:00–02:00 بتوقيت دمشق شتاءً)",
 			},
 			...(news === undefined
 				? []

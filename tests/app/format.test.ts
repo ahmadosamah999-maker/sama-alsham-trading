@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { countdown, esc, escNums, pct, price, r, seconds, shortDate } from "../../src/app/format";
+import {
+	countdown,
+	esc,
+	escNums,
+	pct,
+	price,
+	r,
+	seconds,
+	shortDate,
+	stamp,
+} from "../../src/app/format";
 
 describe("format", () => {
 	it("escapes HTML", () => {
@@ -17,6 +27,10 @@ describe("format", () => {
 			'<span class="num">44</span> صفقة (المطلوب <span class="num">300</span> على الأقل)',
 		);
 		expect(escNums("قيمة 12.5 USDT")).toBe('قيمة <span class="num">12.5 USDT</span>');
+		// Latin terms keep their number on the same side (not "21EMA").
+		expect(escNums("ارتداد إلى EMA21 بعد")).toBe('ارتداد إلى <span class="num">EMA21</span> بعد');
+		expect(escNums("ADX 22.0: اتجاه")).toBe('<span class="num">ADX 22.0</span>: اتجاه');
+		expect(stamp(Date.UTC(2026, 11, 14, 17, 52))).toBe("14/12 20:52");
 	});
 	it("formats values", () => {
 		expect(price(4182.456)).toBe("4182.46");

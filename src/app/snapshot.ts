@@ -3,6 +3,7 @@ import { decideAt } from "../analysis/decide";
 import { computeFeatures, type Features } from "../analysis/features";
 import { blockingEvent } from "../analysis/news";
 import type { StrategyParams } from "../analysis/params";
+import { isBrokerBreak } from "../analysis/session";
 import { aggregate } from "../analysis/timeframes";
 import { type CandleQualityReport, checkCandles, closedCandles } from "../core/candles";
 import { type Candle, INTERVALS, type Interval, type Timeframe } from "../core/types";
@@ -113,6 +114,15 @@ export function buildSnapshot(
 	let decision: Decision = dataStatus.ok
 		? decideAt(features, candles.length - 1, params)
 		: { kind: "no_trade", regime: "warming_up", reason: dataStatus.reason };
+	// Broker daily break: live only, like the news filter.
+	if (decision.kind === "signal" && isBrokerBreak(decision.signal.issuedAt + 1)) {
+		decision = {
+			kind: "no_trade",
+			regime: decision.signal.regime,
+			reason:
+				"ظهرت إشارة وقت توقف الذهب اليومي عند الوسطاء (17:00–18:00 نيويورك)، والسبريد فيه مرتفع. لا دخول.",
+		};
+	}
 	// News filter: live only. The backtest does not apply it (no history of event dates).
 	if (decision.kind === "signal") {
 		const ev = blockingEvent(decision.signal.issuedAt + 1, step);

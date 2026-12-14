@@ -720,3 +720,49 @@ h3 {
 	border-radius: 10px;
 	background: var(--bg);
 }
+
+.ver {
+	font-size: 0.6em;
+	vertical-align: middle;
+	padding: 1px 7px;
+	border-radius: 999px;
+	background: var(--gold);
+	color: #1a1405;
+	font-weight: 800;
+}
+.srv-decisions {
+	display: grid;
+	gap: 6px;
+	margin: 8px 0;
+}
+.srv-decisions .row {
+	display: flex;
+	gap: 8px;
+	align-items: baseline;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--bg);
+}
+.srv-decisions .tf {
+	font-weight: 700;
+	min-width: 4.5em;
+}
+.srv-decisions .row[data-kind="signal"] {
+	border-color: var(--gold);
+}
+.cmds {
+	margin: 6px 0 0;
+	padding-inline-start: 18px;
+	display: grid;
+	gap: 4px;
+}
+
+#srv-health[data-state="ok"] {
+	color: var(--buy);
+	border-color: var(--buy);
+}
+#srv-health[data-state="bad"] {
+	color: var(--sell);
+	border-color: var(--sell);
+}

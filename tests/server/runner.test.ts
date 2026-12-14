@@ -108,6 +108,9 @@ describe("helpers", () => {
 			sent: ["a"],
 			lastDaily: "d",
 			tickSize: "0.01",
+			settings: EMPTY_STATE.settings,
+			updateId: 0,
+			decisions: {},
 		});
 		expect(parseState({ lastBar: null }).lastBar).toEqual({});
 	});
@@ -335,5 +338,85 @@ describe("messages from journal entries", () => {
 		expect(messages.filter((m) => m.includes("توقف الحماية"))).toHaveLength(1);
 		await runOnce(r.state, deps);
 		expect(messages.filter((m) => m.includes("توقف الحماية"))).toHaveLength(1);
+	});
+});
+
+describe("commands and decisions inside a run", () => {
+	it("obeys only the user's chat, remembers settings and moves the update offset", async () => {
+		const t = Date.UTC(2026, 11, 15, 12);
+		const replies: string[] = [];
+		const r = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome"], lastDaily: damascusDate(t), tickSize: "0.01" },
+			{
+				fetchFn: async () => {
+					throw new Error("offline");
+				},
+				now: () => t,
+				send: async (m) => {
+					replies.push(m);
+					return !m.includes("رصيد");
+				},
+				timeframes: [],
+				chatId: "42",
+				getUpdates: async (offset) => {
+					expect(offset).toBe(0);
+					return [
+						{ updateId: 10, chatId: "42", text: "/offset -1.5" },
+						{ updateId: 11, chatId: "999", text: "/offset 50" },
+						{ updateId: 12, chatId: "42", text: "/balance 2000" },
+					];
+				},
+			},
+		);
+		expect(r.state.settings).toEqual({ offset: -1.5, offsetAt: t, balance: "2000" });
+		expect(r.state.updateId).toBe(13);
+		expect(replies).toHaveLength(2);
+		expect(r.log).toContain("send failed: command reply");
+		const broken = await runOnce(r.state, {
+			fetchFn: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+			now: () => t,
+			send: async () => true,
+			timeframes: [],
+			chatId: "42",
+			getUpdates: async () => {
+				throw new Error("telegram down");
+			},
+		});
+		expect(broken.log.some((l) => l.includes("telegram down"))).toBe(true);
+		expect(broken.state.settings).toEqual(r.state.settings);
+	});
+
+	it("records the latest decision per timeframe and reads it back", async () => {
+		const n = findSignalEnd();
+		const history = all.slice(0, n + 3);
+		const now = (history.at(-1) as Candle).closeTime + 1 + 2 * 60_000;
+		const r = await runOnce(EMPTY_STATE, {
+			fetchFn: fakeBinance(
+				() => history,
+				() => now,
+			),
+			now: () => now,
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(r.state.decisions["1h"]?.at).toBe((history.at(-1) as Candle).closeTime);
+		const back = parseState(JSON.parse(JSON.stringify(r.state)));
+		expect(back.decisions).toEqual(r.state.decisions);
+		const stale = await runOnce(EMPTY_STATE, {
+			fetchFn: fakeBinance(
+				() => history,
+				() => now + 9 * 3_600_000,
+			),
+			now: () => now + 9 * 3_600_000,
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(stale.state.decisions["1h"]?.kind).toBe("bad_data");
+		expect(
+			parseState({ decisions: { "1h": { kind: "weird" }, "5m": null }, settings: { offset: "x" } }),
+		).toMatchObject({
+			decisions: {},
+			settings: { offset: null, offsetAt: 0, balance: null },
+		});
 	});
 });

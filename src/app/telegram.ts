@@ -65,6 +65,8 @@ export interface SignalMessageInput {
 	readonly platform: string;
 	readonly issued: string;
 	readonly expires: string;
+	/** Optional position-size line (lots for the user's balance). */
+	readonly size?: string;
 }
 
 /** The signal as a Telegram message (HTML parse mode). */
@@ -82,6 +84,7 @@ export function signalMessage(m: SignalMessageInput): string {
 		`الهدف: <code>${escapeHtml(m.target)}</code>`,
 		`العائد/المخاطرة: <code>1:${s.rr.toFixed(2)}</code>`,
 		`الأسعار: ${escapeHtml(m.platform)}`,
+		...(m.size ? [`حجم الصفقة: ${escapeHtml(m.size)}`] : []),
 		"",
 		"<b>الأسباب</b>",
 		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
