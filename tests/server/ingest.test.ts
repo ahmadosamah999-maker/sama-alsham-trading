@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { MAX_BARS_PER_BATCH, parseIngest } from "../../src/server/ingest";
+
+const NOW = Date.UTC(2026, 11, 15, 10, 7, 3);
+const T = Date.UTC(2026, 11, 15, 10, 0) / 1000; // the 10:00 5m bar closed at 10:05
+const base = {
+	symbol: "XAUUSD",
+	digits: 2,
+	bid: 3667.22,
+	ask: 3667.5,
+	time: Math.floor(NOW / 1000),
+	tf: "5m",
+	bars: [[T, 3666, 3668, 3665, 3667, 120]],
+};
+
+describe("parseIngest", () => {
+	it("accepts a clean batch and converts times to milliseconds", () => {
+		const r = parseIngest(base, NOW);
+		expect(r.ok).toBe(true);
+		if (!r.ok) return;
+		expect(r.batch.quote).toEqual({
+			symbol: "XAUUSD",
+			bid: 3667.22,
+			ask: 3667.5,
+			digits: 2,
+			at: base.time * 1000,
+		});
+		expect(r.batch.rows[0]).toEqual({
+			tf: "5m",
+			open_time: T * 1000,
+			open: 3666,
+			high: 3668,
+			low: 3665,
+			close: 3667,
+			volume: 120,
+		});
+		// 4h and daily bars follow the broker's day: no UTC alignment required.
+		const h4 = parseIngest(
+			{ ...base, tf: "4h", bars: [[T - 2 * 3600 - 14400, 3666, 3668, 3665, 3667, 1]] },
+			NOW,
+		);
+		expect(h4.ok).toBe(true);
+	});
+
+	it("refuses anything doubtful, with a reason", () => {
+		const bad = (patch: object) => {
+			const r = parseIngest({ ...base, ...patch }, NOW);
+			return r.ok ? "accepted" : r.error;
+		};
+		expect(bad({ tf: "1m" })).toContain("bad payload");
+		expect(bad({ ask: 3000 })).toBe("ask below bid");
+		expect(bad({ time: base.time - 3600 })).toContain("clock");
+		expect(bad({ bars: [[T + 60, 3666, 3668, 3665, 3667, 1]] })).toContain("UTC boundary");
+		expect(bad({ bars: [[T, 3666, 3665, 3664, 3667, 1]] })).toContain("invalid OHLC");
+		expect(bad({ bars: [[T, 3666, 3668, 3669, 3667, 1]] })).toContain("invalid OHLC");
+		expect(bad({ bars: [[T + 600, 3666, 3668, 3665, 3667, 1]] })).toContain("not closed");
+		expect(bad({ bars: [[T, 1, 1.2, 0.9, 1, 1]] })).toContain("far from");
+		expect(
+			bad({ bars: Array.from({ length: MAX_BARS_PER_BATCH + 1 }, () => base.bars[0]) }),
+		).toContain("bad payload");
+		expect(parseIngest(null, NOW).ok).toBe(false);
+	});
+});

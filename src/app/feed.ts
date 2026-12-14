@@ -27,16 +27,57 @@ const signal = z.object({
 	r: z.number().nullable(),
 });
 
+const level = z.object({
+	price: z.number(),
+	strength: z.number(),
+	touches: z.number(),
+	source: z.enum(["swings", "prev_day_high", "prev_day_low", "round"]),
+});
+
+/** The server's market report (see src/analysis/market-report.ts). */
+const report = z.object({
+	tf: z.enum(["5m", "15m", "1h", "4h", "1d"]),
+	at: z.number(),
+	price: z.number(),
+	atr: z.number(),
+	trends: z.array(
+		z.object({
+			tf: z.enum(["5m", "15m", "1h", "4h", "1d"]),
+			trend: z.enum(["up", "down", "range"]),
+			strong: z.boolean(),
+			adx: z.number(),
+		}),
+	),
+	bias: z.number(),
+	structure: z.object({ structure: z.enum(["uptrend", "downtrend", "range"]), label: z.string() }),
+	levels: z.object({ above: z.array(level), below: z.array(level) }),
+	volatility: z.enum(["calm", "normal", "high"]),
+	atrPercentile: z.number(),
+	session: z.enum(["asia", "london", "overlap", "newyork", "late"]),
+	events: z.array(z.object({ at: z.number(), title: z.string() })),
+});
+
+const quote = z.object({
+	symbol: z.string(),
+	bid: z.number(),
+	ask: z.number(),
+	digits: z.number(),
+	at: z.number(),
+});
+
 const feedSchema = z.object({
 	version: z.number(),
 	updatedAt: z.string(),
 	now: z.number(),
+	quote: quote.nullable().default(null),
 	decisions: z.record(z.string(), decision),
+	reports: z.record(z.string(), report).default({}),
 	journal: z.array(signal),
 });
 
 export type Feed = z.infer<typeof feedSchema>;
 export type FeedSignal = z.infer<typeof signal>;
+export type FeedReport = z.infer<typeof report>;
 
 export function parseFeed(raw: unknown): Feed | null {
 	const p = feedSchema.safeParse(raw);

@@ -428,6 +428,12 @@ function isBrokerBreak(utcMs) {
   const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
   return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
 }
+function gapDuringClosedMarket(prevOpen, nextOpen, stepMs) {
+  for (let t = prevOpen + stepMs; t < nextOpen; t += stepMs) {
+    if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
+  }
+  return true;
+}
 
 // src/analysis/decide.ts
 var noTrade = (regime, reason) => ({
@@ -665,149 +671,24 @@ function closedCandles(candles, serverNowMs) {
   return candles.filter((c) => c.closeTime < serverNowMs);
 }
 
-// src/data/binance.ts
-import { z as z2 } from "npm:zod@4.6.7";
-var BINANCE_FUTURES_BASE = "https://fapi.binance.com";
-var GOLD_SYMBOL = "XAUUSDT";
-var MAX_KLINES_PER_REQUEST = 1500;
-var BinanceDataError = class extends Error {
-  constructor(message, status) {
-    super(message);
-    this.status = status;
-    this.name = "BinanceDataError";
-  }
-  status;
-};
-var decimalString = z2.string().regex(/^-?\d+(\.\d+)?$/, "expected a decimal string").transform(Number);
-var timestamp = z2.number().int().nonnegative();
-var klineRow = z2.tuple(
-  [timestamp, decimalString, decimalString, decimalString, decimalString, decimalString, timestamp],
-  z2.unknown()
-);
-var klinesResponse = z2.array(klineRow);
-var serverTimeResponse = z2.object({ serverTime: timestamp });
-function parseKlines(raw) {
-  const parsed = klinesResponse.safeParse(raw);
-  if (!parsed.success) {
-    throw new BinanceDataError(`Unexpected klines response:
-${z2.prettifyError(parsed.error)}`);
-  }
-  return parsed.data.map(([openTime, open, high, low, close, volume, closeTime]) => ({
-    openTime,
-    closeTime,
-    open,
-    high,
-    low,
-    close,
-    volume
-  }));
-}
-async function getJson(fetchFn, url, signal) {
-  let res;
-  try {
-    res = await fetchFn(url, signal ? { signal } : void 0);
-  } catch (err) {
-    throw new BinanceDataError(
-      `Network error: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  if (!res.ok) {
-    const hint = res.status === 418 || res.status === 429 ? " (rate limit: wait before retrying)" : res.status === 451 ? " (not available from this location)" : "";
-    throw new BinanceDataError(`Binance HTTP ${res.status}${hint}`, res.status);
-  }
-  return res.json();
-}
-async function fetchServerTime(fetchFn, base = BINANCE_FUTURES_BASE, signal) {
-  const raw = await getJson(fetchFn, `${base}/fapi/v1/time`, signal);
-  const parsed = serverTimeResponse.safeParse(raw);
-  if (!parsed.success) throw new BinanceDataError("Unexpected server time response");
-  return parsed.data.serverTime;
-}
-async function fetchKlines(fetchFn, req) {
-  const limit = req.limit ?? 500;
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_KLINES_PER_REQUEST) {
-    throw new RangeError(`limit must be 1..${MAX_KLINES_PER_REQUEST}`);
-  }
-  const params = new URLSearchParams({
-    symbol: req.symbol ?? GOLD_SYMBOL,
-    interval: req.interval,
-    limit: String(limit)
-  });
-  if (req.endTime !== void 0) params.set("endTime", String(req.endTime));
-  const url = `${req.base ?? BINANCE_FUTURES_BASE}/fapi/v1/klines?${params.toString()}`;
-  return parseKlines(await getJson(fetchFn, url, req.signal));
-}
-var HISTORY_CONCURRENCY = 4;
-async function fetchHistory(fetchFn, req) {
-  if (!Number.isInteger(req.total) || req.total < 1) throw new RangeError("total must be >= 1");
-  const byOpenTime = /* @__PURE__ */ new Map();
-  const firstLimit = Math.min(MAX_KLINES_PER_REQUEST, req.total);
-  const first = await fetchKlines(fetchFn, { ...req, limit: firstLimit });
-  for (const c of first) byOpenTime.set(c.openTime, c);
-  const oldest = first[0];
-  if (oldest !== void 0) req.onProgress?.(byOpenTime.size);
-  if (oldest === void 0 || first.length < firstLimit) return finish(byOpenTime, req.total);
-  const step = (first[1]?.openTime ?? oldest.openTime + 6e4) - oldest.openTime;
-  const window = MAX_KLINES_PER_REQUEST * step;
-  let nextEnd = oldest.openTime - 1;
-  while (byOpenTime.size < req.total) {
-    const pages = Math.min(HISTORY_CONCURRENCY, Math.ceil((req.total - byOpenTime.size) / MAX_KLINES_PER_REQUEST));
-    const ends = Array.from({ length: pages }, (_, k) => nextEnd - k * window);
-    nextEnd -= pages * window;
-    const results = await Promise.all(
-      ends.map((endTime) => fetchKlines(fetchFn, { ...req, limit: MAX_KLINES_PER_REQUEST, endTime }))
-    );
-    const before = byOpenTime.size;
-    let exhausted = false;
-    for (const page of results) {
-      for (const c of page) byOpenTime.set(c.openTime, c);
-      req.onProgress?.(Math.min(byOpenTime.size, req.total));
-      if (page.length < MAX_KLINES_PER_REQUEST) exhausted = true;
-    }
-    if (exhausted || byOpenTime.size === before) break;
-  }
-  return finish(byOpenTime, req.total);
-}
-function finish(byOpenTime, total) {
-  return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime).slice(-total);
-}
-var tickerResponse = z2.object({ symbol: z2.string(), price: decimalString, time: timestamp });
-var filter = z2.looseObject({ filterType: z2.string() });
-var exchangeInfoResponse = z2.object({
-  symbols: z2.array(
-    z2.looseObject({
-      symbol: z2.string(),
-      status: z2.string(),
-      filters: z2.array(filter)
-    })
-  )
-});
-var decimalText = z2.string().regex(/^\d+(\.\d+)?$/);
-
 // src/app/snapshot.ts
 var RECENT_BARS = 300;
 var SOURCES = {
-  "1m": { fetch: "1m", factor: 1, total: 1e4 },
-  // about 7 days
-  "5m": { fetch: "5m", factor: 1, total: 12e3 },
-  // about 42 days
-  "10m": { fetch: "5m", factor: 2, total: 2e4 },
-  // about 69 days
-  "15m": { fetch: "15m", factor: 1, total: 12e3 },
-  // about 125 days
-  "1h": { fetch: "1h", factor: 1, total: 12e3 }
-  // all of XAUUSDT (since January 2026)
+  "5m": { total: 5e3 },
+  // about 17 trading days
+  "15m": { total: 5e3 },
+  // about 52 trading days
+  "1h": { total: 5e3 }
+  // about 10 months
 };
 var FULL_HISTORY = {
-  "1m": 6e4,
-  "5m": 12e4,
-  "10m": 12e4,
-  "15m": 4e4,
-  "1h": 12e3
+  "5m": 2e4,
+  "15m": 2e4,
+  "1h": 2e4
 };
-async function measureClockOffset(fetchFn, clock) {
+async function measureClockOffset(source, clock) {
   const t0 = clock.now();
-  const server = await fetchServerTime(fetchFn);
+  const server = await source.serverTime();
   const t1 = clock.now();
   return server - Math.round((t0 + t1) / 2);
 }
@@ -818,7 +699,10 @@ function judgeData(candles, quality, serverNow, stepMs) {
     return { ok: false, reason: "\u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0642\u062F\u064A\u0645\u0629: \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0645\u063A\u0644\u0642\u0629 \u0645\u062A\u0623\u062E\u0631\u0629 \u0639\u0646 \u0627\u0644\u0648\u0642\u062A \u0627\u0644\u062D\u0627\u0644\u064A" };
   }
   const firstRecent = candles.length - RECENT_BARS;
-  const first = quality.issues.find((i) => i.index >= firstRecent);
+  const first = quality.issues.find(
+    (i) => i.index >= firstRecent && // Weekend and daily-break gaps are normal on broker data.
+    !(i.kind === "gap" && gapDuringClosedMarket(candles[i.index - 1].openTime, i.openTime, stepMs))
+  );
   if (first !== void 0) {
     return { ok: false, reason: `\u062E\u0644\u0644 \u0641\u064A \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u062F\u064A\u062B\u0629 (${first.kind}): ${first.detail}` };
   }
@@ -826,10 +710,8 @@ function judgeData(candles, quality, serverNow, stepMs) {
 }
 function buildSnapshot(source, timeframe, params, clockOffsetMs, localNow) {
   const serverNow = localNow + clockOffsetMs;
-  const src = SOURCES[timeframe];
   const step = INTERVALS[timeframe];
-  const closedSource = closedCandles(source, serverNow);
-  const candles = src.factor === 1 ? closedSource : aggregate(closedSource, INTERVALS[src.fetch], src.factor);
+  const candles = closedCandles(source, serverNow);
   const quality = checkCandles(candles, timeframe);
   const dataStatus = judgeData(candles, quality, serverNow, step);
   const features = computeFeatures(candles, params, step);
@@ -863,14 +745,9 @@ function buildSnapshot(source, timeframe, params, clockOffsetMs, localNow) {
     loadedAt: localNow
   };
 }
-async function loadSnapshot(fetchFn, clock, params, timeframe = "1h", total, onProgress) {
-  const src = SOURCES[timeframe];
-  const offset = await measureClockOffset(fetchFn, clock);
-  const raw = await fetchHistory(fetchFn, {
-    interval: src.fetch,
-    total: total ?? src.total,
-    ...onProgress ? { onProgress } : {}
-  });
+async function loadSnapshot(source, clock, params, timeframe = "1h", total, onProgress) {
+  const offset = await measureClockOffset(source, clock);
+  const raw = await source.history(timeframe, total ?? SOURCES[timeframe].total, onProgress);
   return buildSnapshot(raw, timeframe, params, offset, clock.now());
 }
 
@@ -967,16 +844,16 @@ function runBacktest(candles, params, costs, range = {}, features) {
 }
 
 // src/backtest/stats.ts
-function wilson(successes, n, z3 = 1.96) {
+function wilson(successes, n, z4 = 1.96) {
   if (!Number.isInteger(n) || n < 0 || successes < 0 || successes > n) {
     throw new RangeError("wilson: need 0 <= successes <= n");
   }
   if (n === 0) return [0, 1];
   const p = successes / n;
-  const z22 = z3 * z3;
+  const z22 = z4 * z4;
   const denom = 1 + z22 / n;
   const centre = (p + z22 / (2 * n)) / denom;
-  const half = z3 * Math.sqrt(p * (1 - p) / n + z22 / (4 * n * n)) / denom;
+  const half = z4 * Math.sqrt(p * (1 - p) / n + z22 / (4 * n * n)) / denom;
   return [Math.max(0, centre - half), Math.min(1, centre + half)];
 }
 function computeStats(rs, riskFraction = 5e-3) {
@@ -1313,6 +1190,151 @@ function evaluateStrategy(candles, params, costs, options = {}) {
   };
 }
 
+// src/data/source.ts
+import { z as z3 } from "npm:zod@4.6.7";
+
+// src/data/binance.ts
+import { z as z2 } from "npm:zod@4.6.7";
+var BINANCE_FUTURES_BASE = "https://fapi.binance.com";
+var GOLD_SYMBOL = "XAUUSDT";
+var MAX_KLINES_PER_REQUEST = 1500;
+var BinanceDataError = class extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+    this.name = "BinanceDataError";
+  }
+  status;
+};
+var decimalString = z2.string().regex(/^-?\d+(\.\d+)?$/, "expected a decimal string").transform(Number);
+var timestamp = z2.number().int().nonnegative();
+var klineRow = z2.tuple(
+  [timestamp, decimalString, decimalString, decimalString, decimalString, decimalString, timestamp],
+  z2.unknown()
+);
+var klinesResponse = z2.array(klineRow);
+var serverTimeResponse = z2.object({ serverTime: timestamp });
+function parseKlines(raw) {
+  const parsed = klinesResponse.safeParse(raw);
+  if (!parsed.success) {
+    throw new BinanceDataError(`Unexpected klines response:
+${z2.prettifyError(parsed.error)}`);
+  }
+  return parsed.data.map(([openTime, open, high, low, close, volume, closeTime]) => ({
+    openTime,
+    closeTime,
+    open,
+    high,
+    low,
+    close,
+    volume
+  }));
+}
+async function getJson(fetchFn, url, signal) {
+  let res;
+  try {
+    res = await fetchFn(url, signal ? { signal } : void 0);
+  } catch (err) {
+    throw new BinanceDataError(
+      `Network error: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (!res.ok) {
+    const hint = res.status === 418 || res.status === 429 ? " (rate limit: wait before retrying)" : res.status === 451 ? " (not available from this location)" : "";
+    throw new BinanceDataError(`Binance HTTP ${res.status}${hint}`, res.status);
+  }
+  return res.json();
+}
+async function fetchServerTime(fetchFn, base = BINANCE_FUTURES_BASE, signal) {
+  const raw = await getJson(fetchFn, `${base}/fapi/v1/time`, signal);
+  const parsed = serverTimeResponse.safeParse(raw);
+  if (!parsed.success) throw new BinanceDataError("Unexpected server time response");
+  return parsed.data.serverTime;
+}
+async function fetchKlines(fetchFn, req) {
+  const limit = req.limit ?? 500;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_KLINES_PER_REQUEST) {
+    throw new RangeError(`limit must be 1..${MAX_KLINES_PER_REQUEST}`);
+  }
+  const params = new URLSearchParams({
+    symbol: req.symbol ?? GOLD_SYMBOL,
+    interval: req.interval,
+    limit: String(limit)
+  });
+  if (req.endTime !== void 0) params.set("endTime", String(req.endTime));
+  const url = `${req.base ?? BINANCE_FUTURES_BASE}/fapi/v1/klines?${params.toString()}`;
+  return parseKlines(await getJson(fetchFn, url, req.signal));
+}
+var HISTORY_CONCURRENCY = 4;
+async function fetchHistory(fetchFn, req) {
+  if (!Number.isInteger(req.total) || req.total < 1) throw new RangeError("total must be >= 1");
+  const byOpenTime = /* @__PURE__ */ new Map();
+  const firstLimit = Math.min(MAX_KLINES_PER_REQUEST, req.total);
+  const first = await fetchKlines(fetchFn, { ...req, limit: firstLimit });
+  for (const c of first) byOpenTime.set(c.openTime, c);
+  const oldest = first[0];
+  if (oldest !== void 0) req.onProgress?.(byOpenTime.size);
+  if (oldest === void 0 || first.length < firstLimit) return finish(byOpenTime, req.total);
+  const step = (first[1]?.openTime ?? oldest.openTime + 6e4) - oldest.openTime;
+  const window = MAX_KLINES_PER_REQUEST * step;
+  let nextEnd = oldest.openTime - 1;
+  while (byOpenTime.size < req.total) {
+    const pages = Math.min(HISTORY_CONCURRENCY, Math.ceil((req.total - byOpenTime.size) / MAX_KLINES_PER_REQUEST));
+    const ends = Array.from({ length: pages }, (_, k) => nextEnd - k * window);
+    nextEnd -= pages * window;
+    const results = await Promise.all(
+      ends.map((endTime) => fetchKlines(fetchFn, { ...req, limit: MAX_KLINES_PER_REQUEST, endTime }))
+    );
+    const before = byOpenTime.size;
+    let exhausted = false;
+    for (const page of results) {
+      for (const c of page) byOpenTime.set(c.openTime, c);
+      req.onProgress?.(Math.min(byOpenTime.size, req.total));
+      if (page.length < MAX_KLINES_PER_REQUEST) exhausted = true;
+    }
+    if (exhausted || byOpenTime.size === before) break;
+  }
+  return finish(byOpenTime, req.total);
+}
+function finish(byOpenTime, total) {
+  return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime).slice(-total);
+}
+var tickerResponse = z2.object({ symbol: z2.string(), price: decimalString, time: timestamp });
+var filter = z2.looseObject({ filterType: z2.string() });
+var exchangeInfoResponse = z2.object({
+  symbols: z2.array(
+    z2.looseObject({
+      symbol: z2.string(),
+      status: z2.string(),
+      filters: z2.array(filter)
+    })
+  )
+});
+var decimalText = z2.string().regex(/^\d+(\.\d+)?$/);
+
+// src/data/source.ts
+function binanceSource(fetchFn) {
+  return {
+    kind: "binance",
+    serverTime: () => fetchServerTime(fetchFn),
+    history: (interval, total, onProgress) => fetchHistory(fetchFn, { interval, total, ...onProgress ? { onProgress } : {} }),
+    latest: (interval, limit) => fetchKlines(fetchFn, { interval, limit })
+  };
+}
+var row = z3.tuple([z3.number().int(), z3.number(), z3.number(), z3.number(), z3.number(), z3.number()]);
+var candlesResponse = z3.object({
+  now: z3.number(),
+  candles: z3.array(row)
+});
+var quoteSchema = z3.object({
+  symbol: z3.string().min(1).max(32),
+  bid: z3.number().positive(),
+  ask: z3.number().positive(),
+  digits: z3.number().int().min(0).max(8),
+  at: z3.number().int().positive()
+});
+var QUOTE_STALE_MS = 2 * 6e4;
+
 // src/learning/patterns.ts
 var DIMENSION_AR = {
   strategy: "\u0627\u0644\u0627\u0633\u062A\u0631\u0627\u062A\u064A\u062C\u064A\u0629",
@@ -1455,46 +1477,46 @@ function buildDataset(f) {
   const y = [];
   const move = [];
   for (let i = 0; i + 1 < f.candles.length; i++) {
-    const row = featureRow(f, i);
+    const row2 = featureRow(f, i);
     const next = f.candles[i + 1];
-    if (row === null || next === void 0) continue;
+    if (row2 === null || next === void 0) continue;
     index.push(i);
-    x.push(row);
+    x.push(row2);
     const m = next.close - next.open;
     y.push(m > 0 ? 1 : 0);
     move.push(m);
   }
   return { index, x, y, move };
 }
-var sigmoid = (z3) => 1 / (1 + Math.exp(-z3));
+var sigmoid = (z4) => 1 / (1 + Math.exp(-z4));
 function train(x, y) {
   const n = x.length;
   if (n === 0 || n !== y.length) throw new RangeError("train: need matching, non-empty x and y");
   const d = x[0].length;
   const mean = new Array(d).fill(0);
   const std = new Array(d).fill(0);
-  for (const row of x)
-    for (let j = 0; j < d; j++) mean[j] = mean[j] + row[j] / n;
-  for (const row of x) {
+  for (const row2 of x)
+    for (let j = 0; j < d; j++) mean[j] = mean[j] + row2[j] / n;
+  for (const row2 of x) {
     for (let j = 0; j < d; j++)
-      std[j] = std[j] + (row[j] - mean[j]) ** 2 / n;
+      std[j] = std[j] + (row2[j] - mean[j]) ** 2 / n;
   }
   for (let j = 0; j < d; j++) {
     const sd = Math.sqrt(std[j]);
     std[j] = sd > 1e-9 ? sd : 1;
   }
-  const z3 = x.map((row) => row.map((v, j) => (v - mean[j]) / std[j]));
+  const z4 = x.map((row2) => row2.map((v, j) => (v - mean[j]) / std[j]));
   const w = new Array(d).fill(0);
   let b = 0;
   for (let e = 0; e < EPOCHS; e++) {
     const gw = new Array(d).fill(0);
     let gb = 0;
     for (let i = 0; i < n; i++) {
-      const row = z3[i];
+      const row2 = z4[i];
       let s = b;
-      for (let j = 0; j < d; j++) s += w[j] * row[j];
+      for (let j = 0; j < d; j++) s += w[j] * row2[j];
       const err = sigmoid(s) - y[i];
-      for (let j = 0; j < d; j++) gw[j] = gw[j] + err * row[j];
+      for (let j = 0; j < d; j++) gw[j] = gw[j] + err * row2[j];
       gb += err;
     }
     for (let j = 0; j < d; j++)
@@ -1503,10 +1525,10 @@ function train(x, y) {
   }
   return { version: MODEL_VERSION, mean, std, weights: w, bias: b };
 }
-function predict(m, row) {
+function predict(m, row2) {
   let s = m.bias;
-  for (let j = 0; j < row.length; j++) {
-    s += m.weights[j] * ((row[j] - m.mean[j]) / m.std[j]);
+  for (let j = 0; j < row2.length; j++) {
+    s += m.weights[j] * ((row2[j] - m.mean[j]) / m.std[j]);
   }
   return sigmoid(s);
 }
@@ -1582,7 +1604,7 @@ Deno.serve(async (req) => {
   const costs = costsFor(DEFAULT_PLATFORM);
   const t0 = Date.now();
   const snap = await loadSnapshot(
-    (u, i) => fetch(u, i),
+    binanceSource((u, i) => fetch(u, i)),
     { now: () => Date.now() },
     PARAMS_V1,
     tf,

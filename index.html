@@ -7,7 +7,6 @@
 		<meta name="description" content="تحليل الذهب وإشارات مدروسة على فريمات الدقيقة إلى الساعة، مع اختبار تاريخي صادق. تحليل فقط، بلا تنفيذ صفقات." />
 		<link rel="icon" href="./pwa-192x192.png" />
 		<link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-		<link rel="preconnect" href="https://fapi.binance.com" crossorigin />
 		<link rel="preconnect" href="https://webcgpwpesoqsngnnwwa.supabase.co" crossorigin />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<!-- The font never blocks the first paint: system Arabic font until it arrives. -->
@@ -24,7 +23,7 @@
 			<div class="brand">
 				<img src="./pwa-192x192.png" alt="" width="36" height="36" />
 				<div>
-					<h1>سما الشام للتداول <span class="ver">2.0</span></h1>
+					<h1>سما الشام للتداول <span class="ver">3.0</span></h1>
 					<p class="sub">الذهب <bdi>XAUUSD</bdi> · <bdi id="tf-label">ساعة</bdi></p>
 				</div>
 			</div>
@@ -35,9 +34,7 @@
 		</header>
 
 		<nav class="tfs" aria-label="الإطار الزمني">
-			<button type="button" data-tf="1m">1 دقيقة</button>
 			<button type="button" data-tf="5m">5 دقائق</button>
-			<button type="button" data-tf="10m">10 دقائق</button>
 			<button type="button" data-tf="15m">15 دقيقة</button>
 			<button type="button" data-tf="1h">ساعة</button>
 		</nav>
@@ -60,6 +57,11 @@
 						<strong id="countdown" class="num">—</strong>
 						<span id="server-time" class="muted num"></span>
 					</div>
+				</section>
+
+				<section class="card market">
+					<h2>تحليل السوق</h2>
+					<div id="market"><p class="muted">جارٍ التحميل…</p></div>
 				</section>
 
 				<section class="card server">
@@ -222,36 +224,12 @@
 			<!-- الإعدادات -->
 			<div class="view" data-view="settings" hidden>
 				<section class="card">
-					<h2>منصة التداول</h2>
-					<form id="platform-form" class="size-form">
-						<label>أين تنفذ صفقاتك؟
-							<select id="platform">
-								<option value="mt4">MetaTrader 4</option>
-								<option value="binance">Binance Futures</option>
-							</select>
-						</label>
-						<label data-for="mt4">سبريد الذهب عند وسيطك (دولار)
-							<input id="spread" type="number" inputmode="decimal" min="0" max="10" step="0.01" />
-						</label>
-						<label data-for="binance" hidden>رسوم الطرف الواحد (%)
-							<input id="fee" type="number" inputmode="decimal" min="0" max="0.5" step="0.01" />
-						</label>
-					</form>
-					<div data-for="mt4" class="mt4-box">
-						<h3>مطابقة سعر MT4</h3>
-						<form id="offset-form" class="size-form">
-							<label>سعر Binance الآن
-								<input id="bin-now" type="text" readonly />
-							</label>
-							<label>سعر MT4 الآن
-								<input id="mt4-now" type="number" inputmode="decimal" step="0.01" />
-							</label>
-						</form>
-						<button id="save-offset" class="btn" type="button">احفظ المطابقة</button>
-						<p id="offset-out" class="small"></p>
-					</div>
+					<h2>ربط وسيطك (MT4)</h2>
+					<p class="small">
+						كل الأسعار والشموع تأتي من وسيطك عبر برنامج <b>SamaFeed</b> للقراءة فقط في MT4. خطوات التثبيت في
+						<a href="https://github.com/ahmadosamah999-maker/sama-alsham-trading/blob/main/docs/MT4-SETUP.md">دليل التثبيت</a>.
+					</p>
 				</section>
-
 				<section class="card">
 					<h2>التنبيهات</h2>
 					<button id="notify" class="btn ghost" type="button">تفعيل تنبيه الإشارات</button>
@@ -270,7 +248,7 @@
 			<a href="#journal" data-tab="journal"><span class="ico">⛨</span>الحماية</a>
 			<a href="#settings" data-tab="settings"><span class="ico">⚙</span>الإعدادات</a>
 		</nav>
-		<p class="foot">إصدار القواعد <span id="version" class="num"></span> · البيانات من Binance</p>
+		<p class="foot">إصدار القواعد <span id="version" class="num"></span> · البيانات من وسيطك (MT4)</p>
 		<script type="module" src="/src/app/main.ts"></script>
 	</body>
 </html>

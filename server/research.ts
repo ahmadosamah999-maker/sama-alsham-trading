@@ -10,6 +10,7 @@ import { costsFor, DEFAULT_PLATFORM } from "../src/app/platform";
 import { FULL_HISTORY, loadSnapshot } from "../src/app/snapshot";
 import { evaluateStrategy } from "../src/backtest/report";
 import { INTERVALS, type Timeframe } from "../src/core/types";
+import { binanceSource } from "../src/data/source";
 import { learn } from "../src/learning/patterns";
 import { evaluateNextCandle } from "../src/ml/next-candle";
 
@@ -43,7 +44,7 @@ Deno.serve(async (req) => {
 	const costs = costsFor(DEFAULT_PLATFORM);
 	const t0 = Date.now();
 	const snap = await loadSnapshot(
-		(u, i) => fetch(u, i),
+		binanceSource((u, i) => fetch(u, i)),
 		{ now: () => Date.now() },
 		PARAMS_V1,
 		tf,

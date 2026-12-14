@@ -1,114 +1,141 @@
 /**
- * Supabase Edge Function entry for the always-on Telegram sender.
- * Called once a minute by pg_cron. Holds no exchange keys and never places orders.
+ * Supabase Edge Function: Sama Al-Sham Trading 3.0.
  *
- * Bot token: the TELEGRAM_BOT_TOKEN secret if set, otherwise the bot_token column of the
- * locked state row. Never in code or in the repository.
- * State and chat id live in public.sama_trading_bot_state (RLS on, no policies: service role only).
- * The caller must present the row's cron_secret, so nobody else can trigger runs.
+ * Routes (one function, one deployment):
+ *   POST ?ingest=1        candles + quote from the read-only SamaFeed EA (header x-sama-key)
+ *   POST (cron)           safety-net run every minute (header x-cron-secret)
+ *   POST (Telegram)       bot commands, answered at once (header x-telegram-bot-api-secret-token)
+ *   GET  ?candles=5m&limit=N   public broker candles for the page
+ *   GET                   public feed: decisions, reports, signals, quote
+ *
+ * No exchange or trading keys exist anywhere; nothing here can place an order.
+ * The bot token is a secret or the locked state row's bot_token; never in code.
  */
+import { CONTEXT_TFS } from "../src/analysis/market-report";
+import type { Candle, Interval } from "../src/core/types";
+import { type BrokerQuote, type MarketSource, parseQuote, rowsToCandles } from "../src/data/source";
 import { handleCommand, publicView } from "../src/server/commands";
-import { parseState, runOnce } from "../src/server/runner";
+import { parseIngest } from "../src/server/ingest";
+import { parseSettings, parseState, runOnce } from "../src/server/runner";
 
 declare const Deno: {
 	env: { get(name: string): string | undefined };
 	serve(handler: (req: Request) => Promise<Response>): void;
 };
 
+const CORS = { "access-control-allow-origin": "*", "cache-control": "no-store" };
 const json = (body: unknown, status = 200) =>
 	new Response(JSON.stringify(body), {
 		status,
-		headers: {
-			"content-type": "application/json",
-			// The public feed is read by the page on GitHub Pages.
-			"access-control-allow-origin": "*",
-			"cache-control": "no-store",
-		},
+		headers: { "content-type": "application/json", ...CORS },
 	});
+
+/** PostgREST returns at most 1000 rows per request. */
+const PAGE = 1000;
+const MAX_PUBLIC_CANDLES = 20_000;
+/** A run holds the lease at most this long; a crashed run frees it by expiry. */
+const LEASE_MS = 50_000;
+
+interface Row {
+	state: unknown;
+	chat_id: string;
+	cron_secret: string;
+	bot_token: string | null;
+	settings: unknown;
+	ingest_key: string;
+	broker: unknown;
+	updated_at: string;
+}
 
 Deno.serve(async (req) => {
 	const url = Deno.env.get("SUPABASE_URL");
 	const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 	if (!url || !key) return json({ error: "server not configured" }, 500);
-	const table = `${url}/rest/v1/sama_trading_bot_state`;
 	const headers = {
 		apikey: key,
 		authorization: `Bearer ${key}`,
 		"content-type": "application/json",
 	};
-
-	// Market-data relay for phones that cannot reach Binance directly (some networks and VPNs).
-	// Only these public, read-only endpoints, only for gold. No keys are involved.
-	const u = new URL(req.url);
-	const path = u.searchParams.get("binance");
-	if (req.method === "GET" && path !== null) {
-		const allowed = [
-			"/fapi/v1/klines",
-			"/fapi/v1/time",
-			"/fapi/v1/ticker/price",
-			"/fapi/v1/exchangeInfo",
-		];
-		if (!allowed.includes(path)) return json({ error: "path not allowed" }, 400);
-		const q = new URLSearchParams(u.searchParams);
-		q.delete("binance");
-		const symbol = q.get("symbol");
-		if (symbol !== null && symbol !== "XAUUSDT") return json({ error: "symbol not allowed" }, 400);
-		const upstream = await fetch(`https://fapi.binance.com${path}${q.size ? `?${q}` : ""}`);
-		let body = await upstream.text();
-		if (path === "/fapi/v1/exchangeInfo" && upstream.ok) {
-			// Only the gold contract: the full list is over 1 MB.
-			const info = JSON.parse(body) as { symbols?: Array<{ symbol: string }> };
-			body = JSON.stringify({
-				symbols: (info.symbols ?? []).filter((s) => s.symbol === "XAUUSDT"),
-			});
-		}
-		return new Response(body, {
-			status: upstream.status,
-			headers: {
-				"content-type": "application/json",
-				"access-control-allow-origin": "*",
-				"cache-control": "no-store",
-			},
+	const rest = (path: string, init: RequestInit = {}) =>
+		fetch(`${url}/rest/v1/${path}`, { ...init, headers: { ...headers, ...(init.headers ?? {}) } });
+	const patchState = (body: Record<string, unknown>, filter = "") =>
+		rest(`sama_trading_bot_state?id=eq.1${filter}`, {
+			method: "PATCH",
+			headers: { prefer: "return=representation" },
+			body: JSON.stringify(body),
 		});
-	}
 
-	// Public, read-only feed for the page: signals and decisions only, never secrets.
-	if (req.method === "GET" || req.method === "OPTIONS") {
-		const pub = (await (
-			await fetch(`${table}?id=eq.1&select=state,updated_at`, { headers })
-		).json()) as Array<{
-			state: unknown;
-			updated_at: string;
-		}>;
-		const r = pub[0];
-		if (!r) return json({ error: "state row missing" }, 500);
-		return json(publicView(parseState(r.state), Date.now(), r.updated_at));
-	}
-
-	const rows = (await (
-		await fetch(`${table}?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings`, { headers })
-	).json()) as Array<{
-		state: unknown;
-		chat_id: string;
-		cron_secret: string;
-		bot_token: string | null;
-		settings: unknown;
-	}>;
-	const row = rows[0];
-	if (!row) return json({ error: "state row missing" }, 500);
-	const fromTelegram = req.headers.get("x-telegram-bot-api-secret-token") === row.cron_secret;
-	if (!fromTelegram && req.headers.get("x-cron-secret") !== row.cron_secret)
-		return json({ error: "unauthorized" }, 401);
-
-	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
-	if (!token) return json({ error: "bot token not set" }, 503);
-	// Settings have their own column, written only here by commands.
-	const state = {
-		...parseState(row.state),
-		settings: parseState({ settings: row.settings }).settings,
+	const readCandles = async (tf: Interval, limit: number): Promise<Candle[]> => {
+		const rows: number[][] = [];
+		for (let offset = 0; offset < limit; offset += PAGE) {
+			const n = Math.min(PAGE, limit - offset);
+			const res = await rest(
+				`sama_candles?tf=eq.${tf}&select=open_time,open,high,low,close,volume&order=open_time.desc&limit=${n}&offset=${offset}`,
+			);
+			const page = (await res.json()) as Array<Record<string, number>>;
+			for (const r of page)
+				rows.push([
+					r["open_time"],
+					r["open"],
+					r["high"],
+					r["low"],
+					r["close"],
+					r["volume"],
+				] as number[]);
+			if (page.length < n) break;
+		}
+		return rowsToCandles(rows, tf);
+	};
+	const source: MarketSource = {
+		kind: "broker",
+		serverTime: async () => Date.now(),
+		history: (tf, total) => readCandles(tf, total),
+		latest: (tf, n) => readCandles(tf, n),
 	};
 
+	const u = new URL(req.url);
+
+	// ---- public, read-only ----
+	if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+	if (req.method === "GET") {
+		const tf = u.searchParams.get("candles");
+		if (tf !== null) {
+			if (!(CONTEXT_TFS as ReadonlyArray<string>).includes(tf))
+				return json({ error: "unknown timeframe" }, 400);
+			const limit = Math.max(
+				1,
+				Math.min(MAX_PUBLIC_CANDLES, Number(u.searchParams.get("limit")) || 500),
+			);
+			const candles = await readCandles(tf as Interval, limit);
+			return json({
+				now: Date.now(),
+				candles: candles.map((c) => [c.openTime, c.open, c.high, c.low, c.close, c.volume]),
+			});
+		}
+		const pub = (await (
+			await rest("sama_trading_bot_state?id=eq.1&select=state,broker,updated_at")
+		).json()) as Row[];
+		const r = pub[0];
+		if (!r) return json({ error: "state row missing" }, 500);
+		return json(publicView(parseState(r.state), Date.now(), r.updated_at, parseQuote(r.broker)));
+	}
+
+	// ---- authenticated ----
+	const rows = (await (
+		await rest(
+			"sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at",
+		)
+	).json()) as Row[];
+	const row = rows[0];
+	if (!row) return json({ error: "state row missing" }, 500);
+	const fromEa = u.searchParams.has("ingest") && req.headers.get("x-sama-key") === row.ingest_key;
+	const fromTelegram = req.headers.get("x-telegram-bot-api-secret-token") === row.cron_secret;
+	const fromCron = req.headers.get("x-cron-secret") === row.cron_secret;
+	if (!fromEa && !fromTelegram && !fromCron) return json({ error: "unauthorized" }, 401);
+
+	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
 	const send = async (text: string): Promise<boolean> => {
+		if (!token) return false;
 		try {
 			const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
 				method: "POST",
@@ -120,49 +147,78 @@ Deno.serve(async (req) => {
 					disable_web_page_preview: true,
 				}),
 			});
-			const body = (await res.json()) as { ok?: boolean };
-			return body.ok === true;
+			return ((await res.json()) as { ok?: boolean }).ok === true;
 		} catch {
 			return false;
 		}
 	};
+	const settings = parseSettings(row.settings);
+	let quote: BrokerQuote | null = parseQuote(row.broker);
 
-	// Telegram webhook: a command is answered the moment it is sent. Only the user's chat.
+	// Telegram: a command is answered the moment it is sent. Only the user's chat.
 	if (fromTelegram) {
 		const update = (await req.json().catch(() => ({}))) as {
 			message?: { chat?: { id?: number }; text?: string };
 		};
-		const chat = String(update.message?.chat?.id ?? "");
-		if (chat !== row.chat_id) return json({ ok: true });
-		const out = await handleCommand(update.message?.text ?? "", {
-			state,
+		if (String(update.message?.chat?.id ?? "") !== row.chat_id) return json({ ok: true });
+		const out = handleCommand(update.message?.text ?? "", {
+			state: { ...parseState(row.state), settings },
 			now: Date.now(),
-			fetchFn: (u, init) => fetch(u, init),
+			quote,
 		});
 		await send(out.reply);
-		if (out.settings !== state.settings) {
-			await fetch(`${table}?id=eq.1`, {
+		if (out.settings !== settings)
+			await rest("sama_trading_bot_state?id=eq.1", {
 				method: "PATCH",
-				headers: { ...headers, prefer: "return=minimal" },
 				body: JSON.stringify({ settings: out.settings }),
 			});
-		}
 		return json({ ok: true });
 	}
 
-	const result = await runOnce(state, {
-		fetchFn: (u, init) => fetch(u, init),
-		now: () => Date.now(),
-		send,
+	// EA: store the candles and the quote, then analyse at once.
+	let stored = 0;
+	if (fromEa) {
+		const parsed = parseIngest(await req.json().catch(() => null), Date.now());
+		if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+		const { batch } = parsed;
+		if (batch.rows.length) {
+			const res = await rest("sama_candles?on_conflict=tf,open_time", {
+				method: "POST",
+				headers: { prefer: "resolution=merge-duplicates,return=minimal" },
+				body: JSON.stringify(batch.rows),
+			});
+			if (!res.ok) return json({ ok: false, error: `store failed: ${res.status}` }, 500);
+			stored = batch.rows.length;
+		}
+		if (quote === null || batch.quote.at >= quote.at) {
+			quote = batch.quote;
+			await rest("sama_trading_bot_state?id=eq.1", {
+				method: "PATCH",
+				body: JSON.stringify({ broker: quote }),
+			});
+		}
+		// A heartbeat without candles needs no analysis.
+		if (!stored) return json({ ok: true, stored });
+	}
+
+	// One run at a time: take the lease, or leave the work to the run that holds it.
+	const nowIso = new Date().toISOString();
+	const lease = await patchState(
+		{ lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
+		`&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`,
+	);
+	if (((await lease.json()) as unknown[]).length === 0)
+		return json({ ok: true, stored, busy: true });
+
+	const result = await runOnce(
+		{ ...parseState(row.state), settings },
+		{ source, quote, now: () => Date.now(), send },
+	);
+	await patchState({
+		state: result.state,
+		last_log: result.log,
+		updated_at: new Date().toISOString(),
+		lease_until: null,
 	});
-	await fetch(`${table}?id=eq.1`, {
-		method: "PATCH",
-		headers: { ...headers, prefer: "return=minimal" },
-		body: JSON.stringify({
-			state: result.state,
-			last_log: result.log,
-			updated_at: new Date().toISOString(),
-		}),
-	});
-	return json({ ok: true, log: result.log });
+	return json({ ok: true, stored, log: result.log });
 });

@@ -44,3 +44,35 @@ export function syntheticCandles(count: number, seed = 42, start = Date.UTC(2026
 	}
 	return candles;
 }
+
+/** Candles that follow a given close path exactly, with fixed wicks. Open = previous close. */
+export function pathCandles(
+	closes: ReadonlyArray<number>,
+	stepMs: number,
+	start: number,
+	wick = 0.5,
+): Candle[] {
+	return closes.map((close, i) => {
+		const open = i === 0 ? close : (closes[i - 1] as number);
+		return {
+			openTime: start + i * stepMs,
+			closeTime: start + (i + 1) * stepMs - 1,
+			open,
+			high: Math.max(open, close) + wick,
+			low: Math.min(open, close) - wick,
+			close,
+			volume: 1,
+		};
+	});
+}
+
+/** A path that zig-zags between turning points with straight legs of `legBars` bars each. */
+export function legs(points: ReadonlyArray<number>, legBars: number): number[] {
+	const out: number[] = [points[0] as number];
+	for (let k = 1; k < points.length; k++) {
+		const a = points[k - 1] as number;
+		const b = points[k] as number;
+		for (let j = 1; j <= legBars; j++) out.push(a + ((b - a) * j) / legBars);
+	}
+	return out;
+}

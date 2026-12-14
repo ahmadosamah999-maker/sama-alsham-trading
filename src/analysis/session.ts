@@ -33,3 +33,14 @@ export function isBrokerBreak(utcMs: number): boolean {
 	const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
 	return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
 }
+
+/**
+ * True when every missing candle of a gap falls while gold is closed (the weekend or the
+ * broker's daily break): such a gap is normal on broker data, not a data fault.
+ */
+export function gapDuringClosedMarket(prevOpen: number, nextOpen: number, stepMs: number): boolean {
+	for (let t = prevOpen + stepMs; t < nextOpen; t += stepMs) {
+		if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
+	}
+	return true;
+}

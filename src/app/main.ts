@@ -3,6 +3,8 @@ import { registerSW } from "virtual:pwa-register";
 import { checklistAt } from "../analysis/checklist";
 import type { Decision, Signal } from "../analysis/decide";
 import type { Features } from "../analysis/features";
+import { LEVEL_SOURCE_AR, stars } from "../analysis/levels";
+import { biasLabel, SESSION_AR } from "../analysis/market-report";
 import { blockingEvent, calendarExpired, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, STRATEGY_STATUS } from "../analysis/params";
 import { REGIME_AR } from "../analysis/regime";
@@ -11,13 +13,8 @@ import { msUntilNextClose } from "../core/candles";
 import { RiskInputError } from "../core/money";
 import { roundSignalLevels } from "../core/ticks";
 import { type Candle, INTERVALS, TIMEFRAMES, type Timeframe } from "../core/types";
-import {
-	BINANCE_FUTURES_BASE,
-	type ContractRules,
-	type FetchLike,
-	fetchContractRules,
-	fetchLastPrice,
-} from "../data/binance";
+import type { FetchLike } from "../data/binance";
+import { type BrokerQuote, brokerSource, isQuoteFresh, spreadOf, tickSizeOf } from "../data/source";
 import { DIMENSION_AR, learn, MIN_SAMPLES, type Outcome } from "../learning/patterns";
 import { CONFIDENCE, MIN_TEST_TRADES, type NextCandleResult } from "../ml/next-candle";
 import type { WorkerRequest, WorkerResponse } from "./backtest.worker";
@@ -25,6 +22,7 @@ import type { GoldChart } from "./chart";
 import {
 	FEED_URL,
 	type Feed,
+	type FeedReport,
 	type FeedSignal,
 	feedHealth,
 	feedTimeframe,
@@ -41,57 +39,25 @@ import {
 	settle,
 	signalStep,
 } from "./journal";
-import {
-	costsFor,
-	offsetIsStale,
-	PLATFORM_STORAGE_KEY,
-	type Platform,
-	parsePlatform,
-	sizeFor,
-	toPlatformPrice,
-} from "./platform";
+import { costsFor, type Platform, sizeFor } from "./platform";
 import { GUARD, type GuardState, guardState, guardStats } from "./risk-guard";
 import { FULL_HISTORY, loadSnapshot, refreshSnapshot, type Snapshot, SOURCES } from "./snapshot";
 
 const PARAMS = PARAMS_V1;
-const RULES_KEY = "sama.rules.v1";
 const NOTIFY_KEY = "sama.notify.v1";
 const TF_KEY = "sama.timeframe.v1";
 const RESUME_KEY = "sama.resume.v1";
 
 const TF_AR: Record<Timeframe, string> = {
-	"1m": "دقيقة",
 	"5m": "5 دقائق",
-	"10m": "10 دقائق",
 	"15m": "15 دقيقة",
 	"1h": "ساعة",
 };
 
-/**
- * Binance directly; if the phone cannot reach it (some networks and VPNs block it), the
- * same request goes through our server's read-only relay, and stays there for this visit.
- */
-let viaRelay = false;
-const relayUrl = (url: string) => {
-	const u = new URL(url);
-	const q = new URLSearchParams(u.searchParams);
-	q.set("binance", u.pathname);
-	return `${FEED_URL}?${q}`;
-};
-const fetchFn: FetchLike = async (url, init) => {
-	const opts = { ...(init?.signal ? { signal: init.signal } : {}), cache: "no-store" as const };
-	if (!viaRelay && url.startsWith(BINANCE_FUTURES_BASE)) {
-		try {
-			const res = await fetch(url, opts);
-			// 451/403: Binance refuses this location; use the relay.
-			if (res.status !== 451 && res.status !== 403) return res;
-		} catch (err) {
-			if (init?.signal?.aborted) throw err;
-		}
-		viaRelay = true;
-	}
-	return fetch(url.startsWith(BINANCE_FUTURES_BASE) ? relayUrl(url) : url, opts);
-};
+const fetchFn: FetchLike = (url, init) =>
+	fetch(url, { ...(init?.signal ? { signal: init.signal } : {}), cache: "no-store" });
+/** Every candle comes from the user's own MT4 broker, through our server. No Binance. */
+const source = brokerSource(fetchFn, FEED_URL);
 const clock = { now: () => Date.now() };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
@@ -119,17 +85,16 @@ const store = {
 
 // ---------------- state ----------------
 const savedTf = store.get(TF_KEY);
-let timeframe: Timeframe = TIMEFRAMES.find((t) => t === savedTf) ?? "1h";
+let timeframe: Timeframe = TIMEFRAMES.find((t) => t === savedTf) ?? "15m";
 let snapshot: Snapshot | null = null;
-let rules: ContractRules | null = null;
-let platform: Platform = parsePlatform(store.get(PLATFORM_STORAGE_KEY));
+/** Latest broker quote from the server feed. */
+let quote: BrokerQuote | null = null;
 let journal: JournalEntry[] = parseJournal(store.get(JOURNAL_STORAGE_KEY));
 let resumedAt = Number(store.get(RESUME_KEY) ?? "0") || 0;
 let guard: GuardState = { active: false };
 /** Candles of the last backtest (may be the full history, not the live snapshot). */
 let backtestCandles: ReadonlyArray<Candle> = [];
 let model: NextCandleResult | null = null;
-let livePrice: number | null = null;
 let refreshing = false;
 let lastAttempt = 0;
 let lastNotified = "";
@@ -167,19 +132,14 @@ function drawChart() {
 let modelCandles: { tf: Timeframe; candles: Candle[] } | null = null;
 const worker = new Worker(new URL("./backtest.worker.ts", import.meta.url), { type: "module" });
 
-{
-	const cached = store.get(RULES_KEY);
-	if (cached) {
-		try {
-			const parsed = JSON.parse(cached) as { at: number; rules: ContractRules };
-			if (Date.now() - parsed.at < 86_400_000) rules = parsed.rules;
-		} catch {
-			/* ignore a broken cache */
-		}
-	}
-}
-
-const costs = () => costsFor(platform);
+/** The user's MT4 account: the broker's live spread, prices as they are. */
+const platform = (): Platform => ({
+	kind: "mt4",
+	spread: quote && isQuoteFresh(quote, Date.now()) ? spreadOf(quote) : 0.35,
+	offset: 0,
+	offsetAt: 0,
+});
+const costs = () => costsFor(platform());
 const stepMs = () => INTERVALS[timeframe];
 const serverNow = () => Date.now() + (snapshot?.clockOffsetMs ?? 0);
 
@@ -221,17 +181,10 @@ const STRATEGY_AR: Record<Signal["strategy"], string> = {
 };
 
 function levelsOf(s: Signal) {
-	if (rules === null) {
-		return {
-			stop: fmt.price(s.stop),
-			target: fmt.price(s.target),
-			zone: [fmt.price(s.entryZone[0]), fmt.price(s.entryZone[1])] as [string, string],
-		};
-	}
 	return roundSignalLevels(
 		s.side,
 		{ stop: s.stop, target: s.target, zone: s.entryZone },
-		rules.tickSize,
+		quote ? tickSizeOf(quote) : "0.01",
 	);
 }
 
@@ -269,8 +222,6 @@ function renderDecision(d: Decision) {
 	}
 	const s = d.signal;
 	const lv = levelsOf(s);
-	const useMt4 = platform.kind === "mt4" && !offsetIsStale(platform, Date.now());
-	const show = (v: string) => (useMt4 ? toPlatformPrice(platform, Number(v)) : v);
 	box.dataset["kind"] = s.side;
 	$("action").textContent = s.side === "long" ? "شراء" : "بيع";
 	$("decision-reason").textContent =
@@ -278,19 +229,13 @@ function renderDecision(d: Decision) {
 	const cell = (cls: string, label: string, value: string) =>
 		`<div class="level ${cls}"><span>${fmt.esc(label)}</span><strong class="num">${fmt.esc(value)}</strong></div>`;
 	levels.innerHTML =
-		cell("", "منطقة الدخول", `${show(lv.zone[0])} – ${show(lv.zone[1])}`) +
+		cell("", "منطقة الدخول", `${lv.zone[0]} – ${lv.zone[1]}`) +
 		cell("", "العائد / المخاطرة", `1 : ${s.rr.toFixed(2)}`) +
-		cell("stop", "وقف الخسارة", show(lv.stop)) +
-		cell("target", "الهدف", show(lv.target));
+		cell("stop", "وقف الخسارة", lv.stop) +
+		cell("target", "الهدف", lv.target);
 	levels.hidden = false;
-	if (platform.kind === "mt4") {
-		note.hidden = false;
-		note.textContent = useMt4
-			? `المستويات معدّلة إلى سعر وسيطك في MT4 (فرق ${platform.offset >= 0 ? "+" : ""}${platform.offset.toFixed(2)}).`
-			: "المستويات بأسعار Binance لأن مطابقة سعر MT4 غير مضبوطة أو قديمة. اضبطها من الإعدادات.";
-	} else {
-		note.hidden = true;
-	}
+	note.hidden = false;
+	note.textContent = "أسعار وسيطك في MT4 مباشرة.";
 	reasons.replaceChildren(
 		...s.reasons.map((t) => {
 			const li = document.createElement("li");
@@ -307,20 +252,17 @@ function renderSizing() {
 	const out = $("size-out");
 	const d = snapshot?.decision;
 	if (d?.kind !== "signal") return;
-	if (platform.kind === "binance" && rules === null) {
-		out.textContent = "جارٍ تحميل قواعد العقد من Binance…";
-		return;
-	}
 	const s = d.signal;
 	const lv = levelsOf(s);
 	try {
-		const r = sizeFor(platform, {
+		const r = sizeFor(platform(), {
 			balance: $<HTMLInputElement>("balance").value || "0",
 			riskFraction: $<HTMLSelectElement>("risk").value,
 			side: s.side,
-			entry: s.reference,
+			// The worst edge of the entry zone: the size holds wherever in the zone you enter.
+			entry: Number(s.side === "long" ? lv.zone[1] : lv.zone[0]),
 			stop: Number(lv.stop),
-			binanceStep: rules?.stepSize ?? "0.001",
+			binanceStep: "0.001",
 		});
 		const qty =
 			r.lots !== null
@@ -335,11 +277,7 @@ function renderSizing() {
 				<div class="level"><span>المسافة إلى الوقف</span><strong class="num">${fmt.esc(Math.abs(s.reference - Number(lv.stop)).toFixed(2))} USD</strong></div>
 			</div>
 			${zero ? `<p class="loss">الرصيد صغير على هذه المخاطرة: أصغر حجم ممكن (0.01 لوت) يخاطر بأكثر من المسموح. لا تزد المخاطرة لتعويض ذلك.</p>` : ""}
-			<p class="muted small">الحساب بأرقام عشرية دقيقة والحجم مقرّب للأسفل. ${
-				platform.kind === "mt4"
-					? "افترضنا أن اللوت 100 أونصة؛ تحقق من مواصفات العقد عند وسيطك."
-					: "الرافعة لا تغيّر الخسارة عند الوقف."
-			}</p>`;
+			<p class="muted small">الحساب بأرقام عشرية دقيقة والحجم مقرّب للأسفل، من أسوأ طرف في منطقة الدخول ومع السبريد الحالي. اللوت 100 أونصة؛ تحقق من مواصفات العقد عند وسيطك.</p>`;
 	} catch (err) {
 		out.textContent =
 			err instanceof RiskInputError ? `مدخلات غير صالحة: ${err.message}` : String(err);
@@ -464,7 +402,7 @@ async function requestModel() {
 	const tf = timeframe;
 	try {
 		if (modelCandles?.tf !== tf) {
-			const full = await loadSnapshot(fetchFn, clock, PARAMS, tf, SOURCES[tf].total);
+			const full = await loadSnapshot(source, clock, PARAMS, tf, SOURCES[tf].total);
 			if (gen !== generation) return;
 			modelCandles = { tf, candles: [...full.candles] };
 		}
@@ -589,7 +527,9 @@ function renderQuality(s: Snapshot) {
 		["آخر شمعة مغلقة", last ? fmt.dateTime(last.closeTime + 1) : "—"],
 		["شموع مفقودة في التاريخ", String(s.quality.missingCandles)],
 		["مشاكل مكتشفة", String(s.quality.issues.length)],
-		["فرق ساعة الهاتف عن Binance", `${fmt.seconds(s.clockOffsetMs)} ثانية`],
+		["فرق ساعة الهاتف عن الخادم", `${fmt.seconds(s.clockOffsetMs)} ثانية`],
+		["الرمز عند وسيطك", quote ? quote.symbol : "—"],
+		["السبريد الحالي", quote ? `${spreadOf(quote).toFixed(quote.digits)}$` : "—"],
 		["الحكم", s.dataStatus.ok ? "سليمة" : s.dataStatus.reason],
 	];
 	$("quality").innerHTML = `<table><tbody>${rows
@@ -638,7 +578,7 @@ function renderJournal() {
 			<thead><tr><th>الوقت</th><th>الفريم</th><th>الاتجاه</th><th>السعر</th><th>النتيجة</th><th>R</th></tr></thead>
 			<tbody>${rows}</tbody>
 		</table></div>
-		<p class="muted small">النتائج بأسعار Binance وبتكاليف منصتك المختارة في الإعدادات.</p>`;
+		<p class="muted small">النتائج بأسعار وسيطك وبسبريده وقت كل إشارة.</p>`;
 }
 
 function maybeNotify(s: Signal) {
@@ -648,7 +588,7 @@ function maybeNotify(s: Signal) {
 	if (!("Notification" in window) || Notification.permission !== "granted") return;
 	try {
 		new Notification(`سما الشام: ${s.side === "long" ? "شراء" : "بيع"} ذهب · ${TF_AR[timeframe]}`, {
-			body: `${STRATEGY_AR[s.strategy]} · السعر ${toPlatformPrice(platform, s.reference)}`,
+			body: `${STRATEGY_AR[s.strategy]} · السعر ${fmt.price(s.reference)}`,
 			icon: "./pwa-192x192.png",
 			tag: id,
 		});
@@ -697,6 +637,45 @@ const SRV_STATUS: Record<FeedSignal["status"], string> = {
 	cancelled: "أُلغيت",
 };
 
+const TREND_ICON = { up: "▲", down: "▼", range: "◆" } as const;
+const CTX_AR: Record<FeedReport["tf"], string> = {
+	"5m": "5د",
+	"15m": "15د",
+	"1h": "1س",
+	"4h": "4س",
+	"1d": "يوم",
+};
+const VOL_AR = { calm: "هادئ", normal: "طبيعي", high: "مرتفع" } as const;
+
+/** The server's market read for the chosen timeframe (15m when there is none for it). */
+function renderMarketReport(reports: Readonly<Record<string, FeedReport>>) {
+	const el = $("market");
+	const r = reports[timeframe] ?? reports["15m"] ?? reports["1h"];
+	if (!r) {
+		el.innerHTML = `<p class="muted">يظهر التحليل بعد وصول أول شمعة 15 دقيقة من وسيطك.</p>`;
+		return;
+	}
+	const lvl = (l: FeedReport["levels"]["above"][number], dir: string) =>
+		`<li><span class="num">${dir} ${fmt.esc(l.price.toFixed(2))}</span> <span class="stars">${stars(l.strength)}</span> <span class="muted small">${fmt.esc(LEVEL_SOURCE_AR[l.source])} · ${fmt.esc(Math.abs(l.price - r.price).toFixed(2))}$</span></li>`;
+	el.innerHTML = `
+		<div class="bias" data-dir="${r.bias >= 20 ? "up" : r.bias <= -20 ? "down" : "flat"}">
+			<strong>${fmt.esc(biasLabel(r.bias))}</strong>
+			<span class="num">${r.bias >= 0 ? "+" : ""}${r.bias}</span>
+		</div>
+		<div class="trends">${r.trends
+			.map(
+				(t) =>
+					`<span class="t" data-trend="${t.trend}" title="ADX ${t.adx.toFixed(0)}">${CTX_AR[t.tf]} ${TREND_ICON[t.trend]}${t.strong ? "" : "؟"}</span>`,
+			)
+			.join("")}</div>
+		<p class="small">${fmt.escNums(`الهيكل: ${r.structure.label} · التذبذب ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$)`)}</p>
+		<div class="sr">
+			<ul class="res">${r.levels.above.map((l) => lvl(l, "↑")).join("") || `<li class="muted">لا مقاومة قريبة</li>`}</ul>
+			<ul class="sup">${r.levels.below.map((l) => lvl(l, "↓")).join("") || `<li class="muted">لا دعم قريب</li>`}</ul>
+		</div>
+		<p class="muted small">${fmt.escNums(`فريم ${CTX_AR[r.tf]} · ${fmt.stamp(r.at + 1)} · ${SESSION_AR[r.session]}`)}</p>`;
+}
+
 async function loadFeed() {
 	const health = $("srv-health");
 	let feed: Feed | null = null;
@@ -709,8 +688,17 @@ async function loadFeed() {
 	if (feed === null) {
 		health.textContent = "تعذّر الاتصال";
 		health.dataset["state"] = "bad";
+		setConn("error", "غير متصل");
 		return;
 	}
+	quote = feed.quote;
+	const live = isQuoteFresh(quote, Date.now());
+	if (quote) $("price").textContent = quote.bid.toFixed(quote.digits);
+	setConn(
+		live ? "live" : "error",
+		live ? `متصل بوسيطك · ${quote?.symbol ?? ""}` : "لا بيانات من وسيطك",
+	);
+	renderMarketReport(feed.reports);
 	const h = feedHealth(feed, Date.now());
 	health.textContent = h.ok
 		? `يعمل · قبل ${Math.round(h.ageMs / 1000)} ث`
@@ -775,9 +763,8 @@ function applySnapshot(s: Snapshot) {
 
 function friendlyError(err: unknown): string {
 	const msg = err instanceof Error ? err.message : String(err);
-	if (/451/.test(msg)) return "Binance غير متاحة من موقعك الحالي.";
-	if (/429|418/.test(msg)) return "تجاوزنا حد الطلبات لدى Binance، سنعيد المحاولة بعد قليل.";
-	if (/Network|fetch/i.test(msg)) return "تعذّر الاتصال بـ Binance. تحقق من الإنترنت.";
+	if (/HTTP 5\d\d/.test(msg)) return "خادم سما لا يستجيب الآن، سنعيد المحاولة بعد قليل.";
+	if (/Network|fetch/i.test(msg)) return "تعذّر الاتصال بخادم سما. تحقق من الإنترنت.";
 	return msg;
 }
 
@@ -798,12 +785,9 @@ async function refresh() {
 	try {
 		const next =
 			snapshot && snapshot.timeframe === timeframe
-				? await refreshSnapshot(snapshot, fetchFn, clock, PARAMS)
-				: await loadSnapshot(fetchFn, clock, PARAMS, timeframe, LIVE_TOTAL);
-		if (gen === generation) {
-			applySnapshot(next);
-			setConn("live", viaRelay ? "متصل عبر الخادم" : "متصل");
-		}
+				? await refreshSnapshot(snapshot, source, clock, PARAMS)
+				: await loadSnapshot(source, clock, PARAMS, timeframe, LIVE_TOTAL);
+		if (gen === generation) applySnapshot(next);
 	} catch (err) {
 		if (gen === generation) showError(err);
 	} finally {
@@ -823,7 +807,7 @@ function switchTimeframe(tf: Timeframe) {
 	markTimeframe();
 	$("decision").dataset["kind"] = "loading";
 	$("action").textContent = "جارٍ التحليل…";
-	$("decision-reason").textContent = `تحميل شموع ${TF_AR[tf]} من Binance…`;
+	$("decision-reason").textContent = `تحميل شموع ${TF_AR[tf]} من وسيطك…`;
 	$("levels").hidden = true;
 	$("mt4-note").hidden = true;
 	$("reasons").replaceChildren();
@@ -834,33 +818,6 @@ function switchTimeframe(tf: Timeframe) {
 	renderNext();
 	setConn("loading", "جارٍ التحميل…");
 	void refresh();
-}
-
-async function loadRules() {
-	if (rules !== null) return;
-	try {
-		rules = await fetchContractRules(fetchFn);
-		store.set(RULES_KEY, JSON.stringify({ at: Date.now(), rules }));
-		if (snapshot) renderDecision(snapshot.decision);
-	} catch {
-		/* levels are then shown with two decimals */
-	}
-}
-
-let lastPricePoll = 0;
-async function pollPrice() {
-	if (document.visibilityState !== "visible") return;
-	// Through the relay, poll every 10 s instead of 3 s to stay well inside the server's quota.
-	if (viaRelay && Date.now() - lastPricePoll < 9_500) return;
-	lastPricePoll = Date.now();
-	try {
-		const p = await fetchLastPrice(fetchFn);
-		livePrice = p.price;
-		$("price").textContent = toPlatformPrice(platform, p.price);
-		$<HTMLInputElement>("bin-now").value = fmt.price(p.price);
-	} catch {
-		/* the next poll retries; decisions do not depend on this price */
-	}
 }
 
 function tick() {
@@ -884,9 +841,9 @@ async function runBacktest() {
 	let candles = snapshot.candles;
 	if ($<HTMLSelectElement>("bt-range").value === "full") {
 		const total = FULL_HISTORY[timeframe];
-		out.innerHTML = `<p>تحميل كل تاريخ فريم ${fmt.esc(TF_AR[timeframe])} من Binance…</p><p id="bt-progress" class="muted num"></p><div class="progress"><div></div></div>`;
+		out.innerHTML = `<p>تحميل كل تاريخ فريم ${fmt.esc(TF_AR[timeframe])} من وسيطك…</p><p id="bt-progress" class="muted num"></p><div class="progress"><div></div></div>`;
 		try {
-			const full = await loadSnapshot(fetchFn, clock, PARAMS, timeframe, total, (n) => {
+			const full = await loadSnapshot(source, clock, PARAMS, timeframe, total, (n) => {
 				const el = document.getElementById("bt-progress");
 				if (el) el.textContent = `${n.toLocaleString("en")} شمعة`;
 			});
@@ -980,11 +937,7 @@ function renderReport(rep: StrategyReport) {
 		}
 		<h3>مقارنة بالاحتفاظ بالذهب (الفترة خارج العينة)</h3>
 		<p><span class="num ${rep.strategyPct >= 0 ? "win" : "loss"}">${rep.strategyPct >= 0 ? "+" : ""}${rep.strategyPct.toFixed(2)}%</span> للقواعد بمخاطرة 0.5% لكل صفقة، مقابل <span class="num">${rep.buyAndHoldPct >= 0 ? "+" : ""}${rep.buyAndHoldPct.toFixed(2)}%</span> لمن اشترى الذهب واحتفظ به. للمعلومة فقط: المخاطرة مختلفة تماماً بين الطريقتين.</p>
-		<p class="muted small"><span class="num">${rep.candles.toLocaleString("en")}</span> شمعة. الفريم ${fmt.esc(TF_AR[timeframe])}. التكاليف: ${
-			platform.kind === "mt4"
-				? `سبريد ${platform.spread.toFixed(2)} دولار`
-				: `رسوم ${fmt.pct(cst.feeRate, 2)} لكل طرف وانزلاق ${cst.slippage} دولار`
-		}. التراجع بمخاطرة 0.5% لكل صفقة. إصدار القواعد ${fmt.esc(rep.paramsVersion)}.</p>`;
+		<p class="muted small"><span class="num">${rep.candles.toLocaleString("en")}</span> شمعة. الفريم ${fmt.esc(TF_AR[timeframe])}. التكاليف: سبريد وسيطك ${(cst.slippage * 2).toFixed(2)} دولار. التراجع بمخاطرة 0.5% لكل صفقة. إصدار القواعد ${fmt.esc(rep.paramsVersion)}.</p>`;
 }
 
 worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
@@ -1014,72 +967,6 @@ worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
 	}
 };
 
-// ---------------- settings ----------------
-function savePlatform(next: Platform) {
-	platform = next;
-	store.set(PLATFORM_STORAGE_KEY, JSON.stringify(platform));
-	syncSettingsForm();
-	if (livePrice !== null) $("price").textContent = toPlatformPrice(platform, livePrice);
-	if (snapshot) {
-		renderDecision(snapshot.decision);
-		// Costs changed: the verdict must be recomputed.
-		if (currentView === "tests") void requestModel();
-		else model = null;
-		$("backtest").replaceChildren();
-	}
-}
-
-function syncSettingsForm() {
-	$<HTMLSelectElement>("platform").value = platform.kind;
-	for (const el of document.querySelectorAll<HTMLElement>("[data-for]")) {
-		el.hidden = el.dataset["for"] !== platform.kind;
-	}
-	if (platform.kind === "mt4") {
-		$<HTMLInputElement>("spread").value = String(platform.spread);
-		$("offset-out").textContent =
-			platform.offsetAt === 0
-				? "لم تُضبط المطابقة بعد."
-				: `الفرق المحفوظ ${platform.offset >= 0 ? "+" : ""}${platform.offset.toFixed(2)} دولار، ضُبط ${fmt.dateTime(platform.offsetAt)}${offsetIsStale(platform, Date.now()) ? " (قديم: أعد ضبطه)" : ""}.`;
-	} else {
-		$<HTMLInputElement>("fee").value = String(Math.round(platform.feeRate * 10000) / 100);
-	}
-}
-
-$("platform").addEventListener("change", () => {
-	const kind = $<HTMLSelectElement>("platform").value;
-	savePlatform(
-		kind === "binance"
-			? { kind: "binance", feeRate: 0.0005 }
-			: { kind: "mt4", spread: 0.35, offset: 0, offsetAt: 0 },
-	);
-});
-$("spread").addEventListener("change", () => {
-	const v = Number($<HTMLInputElement>("spread").value);
-	if (platform.kind === "mt4" && Number.isFinite(v) && v >= 0 && v <= 10)
-		savePlatform({ ...platform, spread: v });
-	else syncSettingsForm();
-});
-$("fee").addEventListener("change", () => {
-	const v = Number($<HTMLInputElement>("fee").value) / 100;
-	if (platform.kind === "binance" && Number.isFinite(v) && v >= 0 && v <= 0.005)
-		savePlatform({ ...platform, feeRate: v });
-	else syncSettingsForm();
-});
-$("save-offset").addEventListener("click", () => {
-	const mt4 = Number($<HTMLInputElement>("mt4-now").value);
-	if (platform.kind !== "mt4") return;
-	if (livePrice === null || !Number.isFinite(mt4) || mt4 <= 0) {
-		$("offset-out").textContent = "اكتب سعر MT4، وانتظر ظهور سعر Binance.";
-		return;
-	}
-	const offset = Math.round((mt4 - livePrice) * 100) / 100;
-	if (Math.abs(offset) > 200) {
-		$("offset-out").textContent = "الفرق كبير جداً. تأكد أنك كتبت سعر الذهب XAUUSD.";
-		return;
-	}
-	savePlatform({ ...platform, offset, offsetAt: Date.now() });
-});
-
 $("resume").addEventListener("click", () => {
 	resumedAt = Date.now();
 	store.set(RESUME_KEY, String(resumedAt));
@@ -1097,7 +984,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tf]")) {
 	});
 }
 for (const id of ["balance", "risk"]) $(id).addEventListener("input", renderSizing);
-for (const id of ["size-form", "platform-form", "offset-form", "bt-form"]) {
+for (const id of ["size-form", "bt-form"]) {
 	$(id).addEventListener("submit", (e) => e.preventDefault());
 }
 $("run-backtest").addEventListener("click", () => void runBacktest());
@@ -1126,14 +1013,13 @@ $("notify").addEventListener("click", async () => {
 if (store.get(NOTIFY_KEY) === "on") $("notify").textContent = "التنبيهات مفعّلة";
 document.addEventListener("visibilitychange", () => {
 	if (document.visibilityState === "visible") {
-		void pollPrice();
+		void loadFeed();
 		tick();
 	}
 });
 window.addEventListener("hashchange", showView);
 
 markTimeframe();
-syncSettingsForm();
 guard = guardState(journal, Date.now(), resumedAt);
 renderGuard();
 renderEvents();
@@ -1142,10 +1028,10 @@ showView();
 renderJournal();
 renderNext();
 void refresh();
-void loadRules();
-void pollPrice();
 void loadFeed();
-setInterval(loadFeed, 60_000);
+// The feed carries the broker price: every 15 s while the page is visible.
+setInterval(() => {
+	if (document.visibilityState === "visible") void loadFeed();
+}, 15_000);
 setInterval(tick, 1000);
-setInterval(pollPrice, 3000);
 registerSW({ immediate: true });

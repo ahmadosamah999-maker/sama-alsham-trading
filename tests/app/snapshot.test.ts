@@ -4,6 +4,7 @@ import { buildSnapshot, judgeData, loadSnapshot, refreshSnapshot } from "../../s
 import { checkCandles } from "../../src/core/candles";
 import type { Candle } from "../../src/core/types";
 import type { FetchLike } from "../../src/data/binance";
+import { binanceSource } from "../../src/data/source";
 import { syntheticCandles } from "../fixtures/synthetic";
 
 const HOUR = 3_600_000;
@@ -118,7 +119,7 @@ describe("loadSnapshot / refreshSnapshot", () => {
 		const clock = { now: () => NOW - 1500 }; // phone 1.5 s behind the exchange
 		const older = candles.slice(0, -1);
 		const s1 = await loadSnapshot(
-			fakeBinance(older, NOW - HOUR),
+			binanceSource(fakeBinance(older, NOW - HOUR)),
 			{ now: () => NOW - HOUR - 1500 },
 			PARAMS_V1,
 			"1h",
@@ -127,7 +128,12 @@ describe("loadSnapshot / refreshSnapshot", () => {
 		expect(s1.clockOffsetMs).toBe(1500);
 		expect(s1.candles).toHaveLength(older.length);
 
-		const s2 = await refreshSnapshot(s1, fakeBinance(candles, NOW), clock, PARAMS_V1);
+		const s2 = await refreshSnapshot(
+			s1,
+			binanceSource(fakeBinance(candles, NOW)),
+			clock,
+			PARAMS_V1,
+		);
 		expect(s2.candles).toHaveLength(candles.length);
 		expect(s2.candles.at(-1)).toEqual(last);
 		expect(s2.clockOffsetMs).toBe(1500);
@@ -142,22 +148,31 @@ describe("short timeframes", () => {
 	});
 	const lastFive = five.at(-1) as Candle;
 
-	it("builds 10-minute candles from pairs of closed 5-minute candles", () => {
-		const now = lastFive.closeTime + 1 + 30_000;
-		const s = buildSnapshot(five, "10m", PARAMS_V1, 0, now);
-		expect(s.candles).toHaveLength(1200);
-		expect(s.candles[0]?.closeTime).toBe(Date.UTC(2026, 11, 7) + 10 * 60_000 - 1);
-		expect(s.features.stepMs).toBe(10 * 60_000);
-		expect(s.dataStatus.ok).toBe(true);
-		if (s.decision.kind === "signal") {
-			expect(s.decision.signal.expiresAt - s.decision.signal.issuedAt).toBe(10 * 60_000 + 1);
-		}
+	it("drops the forming 5-minute candle", () => {
+		const s = buildSnapshot(five, "5m", PARAMS_V1, 0, lastFive.openTime + 1000);
+		expect(s.candles).toHaveLength(five.length - 1);
+		expect(s.features.stepMs).toBe(MIN5);
 	});
 
-	it("drops a half-formed 10-minute candle", () => {
-		// Only the first 5 minutes of the last 10-minute block have closed.
-		const s = buildSnapshot(five.slice(0, -1), "10m", PARAMS_V1, 0, lastFive.openTime + 1000);
-		expect(s.candles).toHaveLength(1199);
+	it("accepts weekend and daily-break gaps in broker data, but not a gap in open hours", () => {
+		// Remove the broker's daily break (17:00-18:00 New York = 22:00-23:00 UTC in December).
+		const gapped = five.filter((c) => {
+			const h = new Date(c.openTime).getUTCHours();
+			return h !== 22;
+		});
+		const end = gapped.at(-1) as Candle;
+		const ok = buildSnapshot(gapped, "5m", PARAMS_V1, 0, end.closeTime + 1 + 30_000);
+		expect(ok.quality.issues.some((i) => i.kind === "gap")).toBe(true);
+		expect(ok.dataStatus.ok).toBe(true);
+		// Missing 10:05 and 10:10 on a trading day is a real fault.
+		const holed = five.filter(
+			(c) =>
+				!(
+					c.openTime >= Date.UTC(2026, 11, 14, 10, 5) && c.openTime < Date.UTC(2026, 11, 14, 10, 15)
+				),
+		);
+		const bad = buildSnapshot(holed, "5m", PARAMS_V1, 0, lastFive.closeTime + 1 + 30_000);
+		expect(bad.dataStatus.ok).toBe(false);
 	});
 
 	it("marks 5-minute data stale after 6 minutes without a new candle", () => {
@@ -165,7 +180,7 @@ describe("short timeframes", () => {
 		expect(s.dataStatus.ok).toBe(false);
 	});
 
-	it("loads the right Binance interval for each timeframe", async () => {
+	it("loads the timeframe's own interval from the source, with progress", async () => {
 		const seen: string[] = [];
 		const fetchFn: FetchLike = async (url) => {
 			seen.push(url);
@@ -174,11 +189,12 @@ describe("short timeframes", () => {
 				return { ok: true, status: 200, json: async () => ({ serverTime: 0 }) };
 			return { ok: true, status: 200, json: async () => [] };
 		};
-		await loadSnapshot(fetchFn, { now: () => 0 }, PARAMS_V1, "10m");
-		expect(seen.some((u) => u.includes("interval=5m"))).toBe(true);
+		await loadSnapshot(binanceSource(fetchFn), { now: () => 0 }, PARAMS_V1, "15m");
+		expect(seen.some((u) => u.includes("interval=15m"))).toBe(true);
 		const progress: number[] = [];
-		await loadSnapshot(fetchFn, { now: () => 0 }, PARAMS_V1, "1m", 10, (n) => progress.push(n));
-		expect(seen.some((u) => u.includes("interval=1m"))).toBe(true);
+		await loadSnapshot(binanceSource(fetchFn), { now: () => 0 }, PARAMS_V1, "5m", 10, (n) =>
+			progress.push(n),
+		);
 		expect(progress).toEqual([]); // the fake exchange is empty: no page, no progress
 	});
 });

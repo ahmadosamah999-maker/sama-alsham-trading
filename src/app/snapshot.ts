@@ -3,46 +3,29 @@ import { decideAt } from "../analysis/decide";
 import { computeFeatures, type Features } from "../analysis/features";
 import { blockingEvent } from "../analysis/news";
 import type { StrategyParams } from "../analysis/params";
-import { isBrokerBreak } from "../analysis/session";
-import { aggregate } from "../analysis/timeframes";
+import { gapDuringClosedMarket, isBrokerBreak } from "../analysis/session";
 import { type CandleQualityReport, checkCandles, closedCandles } from "../core/candles";
-import { type Candle, INTERVALS, type Interval, type Timeframe } from "../core/types";
-import { type FetchLike, fetchHistory, fetchKlines, fetchServerTime } from "../data/binance";
+import { type Candle, INTERVALS, type Timeframe } from "../core/types";
+import type { MarketSource } from "../data/source";
 
 /** Data problems inside this many recent bars block signals (the indicators would be wrong). */
 export const RECENT_BARS = 300;
 
-interface Source {
-	/** Interval requested from Binance. */
-	readonly fetch: Interval;
-	/** Candles of `fetch` per analysed candle (10m = two 5m candles). */
-	readonly factor: number;
-	/** How many `fetch` candles to load. */
-	readonly total: number;
-}
-
 /**
- * Where each timeframe's candles come from, and how much history is loaded.
- * Short timeframes load fewer days so a phone can process them quickly.
+ * Candles loaded per timeframe. All timeframes are native broker timeframes (M5, M15, H1),
+ * read from the user's own MT4 through our server; nothing is built or estimated.
  */
-export const SOURCES: Record<Timeframe, Source> = {
-	"1m": { fetch: "1m", factor: 1, total: 10_000 }, // about 7 days
-	"5m": { fetch: "5m", factor: 1, total: 12_000 }, // about 42 days
-	"10m": { fetch: "5m", factor: 2, total: 20_000 }, // about 69 days
-	"15m": { fetch: "15m", factor: 1, total: 12_000 }, // about 125 days
-	"1h": { fetch: "1h", factor: 1, total: 12_000 }, // all of XAUUSDT (since January 2026)
+export const SOURCES: Record<Timeframe, { readonly total: number }> = {
+	"5m": { total: 5000 }, // about 17 trading days
+	"15m": { total: 5000 }, // about 52 trading days
+	"1h": { total: 5000 }, // about 10 months
 };
 
-/**
- * History requested for a full backtest: everything Binance has for XAUUSDT (it started in
- * January 2026), except 1m, capped at about 6 weeks so a phone can process it.
- */
+/** History requested for a full backtest: everything the EA has sent. */
 export const FULL_HISTORY: Record<Timeframe, number> = {
-	"1m": 60_000,
-	"5m": 120_000,
-	"10m": 120_000,
-	"15m": 40_000,
-	"1h": 12_000,
+	"5m": 20_000,
+	"15m": 20_000,
+	"1h": 20_000,
 };
 
 export type DataStatus = { readonly ok: true } | { readonly ok: false; readonly reason: string };
@@ -51,7 +34,7 @@ export interface Snapshot {
 	readonly timeframe: Timeframe;
 	/** serverTime - localTime, measured at load. Add to Date.now() to get exchange time. */
 	readonly clockOffsetMs: number;
-	/** Candles as fetched from Binance (closed and forming), oldest first. */
+	/** Candles as received (closed and forming), oldest first. */
 	readonly source: ReadonlyArray<Candle>;
 	/** Closed candles of the analysed timeframe, oldest first. */
 	readonly candles: ReadonlyArray<Candle>;
@@ -67,10 +50,10 @@ export interface Clock {
 	now(): number;
 }
 
-/** Measures the exchange clock against the local clock (midpoint of the round trip). */
-export async function measureClockOffset(fetchFn: FetchLike, clock: Clock): Promise<number> {
+/** Measures the source clock against the local clock (midpoint of the round trip). */
+export async function measureClockOffset(source: MarketSource, clock: Clock): Promise<number> {
 	const t0 = clock.now();
-	const server = await fetchServerTime(fetchFn);
+	const server = await source.serverTime();
 	const t1 = clock.now();
 	return server - Math.round((t0 + t1) / 2);
 }
@@ -88,7 +71,15 @@ export function judgeData(
 		return { ok: false, reason: "البيانات قديمة: آخر شمعة مغلقة متأخرة عن الوقت الحالي" };
 	}
 	const firstRecent = candles.length - RECENT_BARS;
-	const first = quality.issues.find((i) => i.index >= firstRecent);
+	const first = quality.issues.find(
+		(i) =>
+			i.index >= firstRecent &&
+			// Weekend and daily-break gaps are normal on broker data.
+			!(
+				i.kind === "gap" &&
+				gapDuringClosedMarket((candles[i.index - 1] as Candle).openTime, i.openTime, stepMs)
+			),
+	);
 	if (first !== undefined) {
 		return { ok: false, reason: `خلل في البيانات الحديثة (${first.kind}): ${first.detail}` };
 	}
@@ -103,11 +94,8 @@ export function buildSnapshot(
 	localNow: number,
 ): Snapshot {
 	const serverNow = localNow + clockOffsetMs;
-	const src = SOURCES[timeframe];
 	const step = INTERVALS[timeframe];
-	const closedSource = closedCandles(source, serverNow);
-	const candles =
-		src.factor === 1 ? closedSource : aggregate(closedSource, INTERVALS[src.fetch], src.factor);
+	const candles = closedCandles(source, serverNow);
 	const quality = checkCandles(candles, timeframe);
 	const dataStatus = judgeData(candles, quality, serverNow, step);
 	const features = computeFeatures(candles, params, step);
@@ -147,22 +135,17 @@ export function buildSnapshot(
 	};
 }
 
-/** Full load: exchange clock, then the history of the chosen timeframe. */
+/** Full load: the source's clock, then the history of the chosen timeframe. */
 export async function loadSnapshot(
-	fetchFn: FetchLike,
+	source: MarketSource,
 	clock: Clock,
 	params: StrategyParams,
 	timeframe: Timeframe = "1h",
 	total?: number,
 	onProgress?: (loaded: number) => void,
 ): Promise<Snapshot> {
-	const src = SOURCES[timeframe];
-	const offset = await measureClockOffset(fetchFn, clock);
-	const raw = await fetchHistory(fetchFn, {
-		interval: src.fetch,
-		total: total ?? src.total,
-		...(onProgress ? { onProgress } : {}),
-	});
+	const offset = await measureClockOffset(source, clock);
+	const raw = await source.history(timeframe, total ?? SOURCES[timeframe].total, onProgress);
 	return buildSnapshot(raw, timeframe, params, offset, clock.now());
 }
 
@@ -172,12 +155,11 @@ export async function loadSnapshot(
  */
 export async function refreshSnapshot(
 	prev: Snapshot,
-	fetchFn: FetchLike,
+	source: MarketSource,
 	clock: Clock,
 	params: StrategyParams,
 ): Promise<Snapshot> {
-	const src = SOURCES[prev.timeframe];
-	const latest = await fetchKlines(fetchFn, { interval: src.fetch, limit: 10 });
+	const latest = await source.latest(prev.timeframe, 10);
 	const byTime = new Map<number, Candle>();
 	for (const c of prev.source) byTime.set(c.openTime, c);
 	for (const c of latest) byTime.set(c.openTime, c);

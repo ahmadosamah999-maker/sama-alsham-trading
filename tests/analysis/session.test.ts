@@ -19,3 +19,22 @@ describe("isBrokerBreak", () => {
 		expect(isWeekendWindow(Date.UTC(2026, 11, 15, 22))).toBe(false);
 	});
 });
+
+describe("gapDuringClosedMarket", () => {
+	const M5 = 5 * 60_000;
+	it("accepts the weekend and the daily break, refuses a gap in open hours", async () => {
+		const { gapDuringClosedMarket } = await import("../../src/analysis/session");
+		// Friday 20:55 UTC to Sunday 23:00 UTC.
+		expect(
+			gapDuringClosedMarket(Date.UTC(2026, 11, 11, 20, 55), Date.UTC(2026, 11, 13, 23, 0), M5),
+		).toBe(true);
+		// 21:55 to 23:05 UTC on a December Tuesday = 16:55 to 18:05 New York.
+		expect(
+			gapDuringClosedMarket(Date.UTC(2026, 11, 15, 21, 55), Date.UTC(2026, 11, 15, 23, 5), M5),
+		).toBe(true);
+		// Missing 10:05 and 10:10 on a Tuesday morning: a real fault.
+		expect(
+			gapDuringClosedMarket(Date.UTC(2026, 11, 15, 10, 0), Date.UTC(2026, 11, 15, 10, 15), M5),
+		).toBe(false);
+	});
+});

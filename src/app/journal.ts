@@ -21,6 +21,8 @@ export interface JournalEntry {
 	readonly note: string;
 	/** Simulated fill once the trade has closed: prices include half the spread each way. */
 	readonly fill?: Fill | undefined;
+	/** Costs at the moment of the signal (the broker's real spread then); settles with these. */
+	readonly costs?: Costs | undefined;
 }
 
 export interface Fill {
@@ -51,10 +53,12 @@ export function addSignal(
 	journal: ReadonlyArray<JournalEntry>,
 	signal: Signal,
 	seenAt: number,
+	costs?: Costs,
 ): JournalEntry[] {
 	const id = entryId(signal);
 	if (journal.some((e) => e.id === id)) return [...journal];
-	return [...journal, { id, signal, seenAt, status: "open", r: null, note: "" }];
+	const entry: JournalEntry = { id, signal, seenAt, status: "open", r: null, note: "" };
+	return [...journal, costs ? { ...entry, costs } : entry];
 }
 
 /**
@@ -75,7 +79,12 @@ export function settle(
 		const idx = indexByOpen.get(e.signal.issuedAt + 1 - stepMs);
 		if (idx === undefined) return e;
 		// Re-anchor the signal on the current candle array (indices shift as history grows).
-		const res = resolveSignal(candles, { ...e.signal, index: idx }, costs, params.maxBarsInTrade);
+		const res = resolveSignal(
+			candles,
+			{ ...e.signal, index: idx },
+			e.costs ?? costs,
+			params.maxBarsInTrade,
+		);
 		if (res.kind === "unresolved") return e;
 		if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
 		const t = res.trade;
@@ -126,6 +135,7 @@ const journalSchema = z.array(
 		status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
 		r: z.number().nullable(),
 		note: z.string(),
+		costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
 		fill: z
 			.object({
 				entryTime: z.number(),

@@ -1,0 +1,98 @@
+import { z } from "zod";
+import { CONTEXT_TFS, type ContextTf } from "../analysis/market-report";
+import { INTERVALS } from "../core/types";
+import type { BrokerQuote } from "../data/source";
+
+/**
+ * Validation of what the SamaFeed EA sends. Nothing is repaired: a batch with one bad candle
+ * is refused whole, with a reason the EA prints in MT4's Experts log.
+ */
+
+export const MAX_BARS_PER_BATCH = 1000;
+
+const bar = z.tuple([
+	z.number().int().positive(), // open time, UTC seconds
+	z.number().positive(),
+	z.number().positive(),
+	z.number().positive(),
+	z.number().positive(),
+	z.number().nonnegative(), // tick volume
+]);
+
+const payload = z.object({
+	symbol: z.string().min(1).max(32),
+	digits: z.number().int().min(0).max(8),
+	bid: z.number().positive(),
+	ask: z.number().positive(),
+	/** Quote time, UTC seconds. */
+	time: z.number().int().positive(),
+	tf: z.enum(CONTEXT_TFS),
+	bars: z.array(bar).max(MAX_BARS_PER_BATCH),
+});
+
+export interface CandleRow {
+	readonly tf: ContextTf;
+	readonly open_time: number;
+	readonly open: number;
+	readonly high: number;
+	readonly low: number;
+	readonly close: number;
+	readonly volume: number;
+}
+
+export interface IngestBatch {
+	readonly quote: BrokerQuote;
+	readonly tf: ContextTf;
+	readonly rows: ReadonlyArray<CandleRow>;
+}
+
+export type IngestResult =
+	| { readonly ok: true; readonly batch: IngestBatch }
+	| { readonly ok: false; readonly error: string };
+
+/**
+ * Intraday bars must sit on UTC boundaries (true when the broker's clock is a whole number of
+ * hours from UTC, which the EA ensures). 4h and daily bars follow the broker's own day, so
+ * only their spacing is checked by the analysis, not their alignment.
+ */
+const ALIGNED: ReadonlyArray<ContextTf> = ["5m", "15m", "1h"];
+
+export function parseIngest(raw: unknown, now: number): IngestResult {
+	const p = payload.safeParse(raw);
+	if (!p.success)
+		return { ok: false, error: `bad payload: ${p.error.issues[0]?.message ?? "invalid"}` };
+	const d = p.data;
+	if (d.ask < d.bid) return { ok: false, error: "ask below bid" };
+	const quoteAt = d.time * 1000;
+	if (Math.abs(quoteAt - now) > 10 * 60_000)
+		return {
+			ok: false,
+			error: "quote time is more than 10 minutes from the server clock: check the computer's clock",
+		};
+	const step = INTERVALS[d.tf];
+	const rows: CandleRow[] = [];
+	for (const [t, open, high, low, close, volume] of d.bars) {
+		const ms = t * 1000;
+		if (ALIGNED.includes(d.tf) && ms % step !== 0)
+			return {
+				ok: false,
+				error: `${d.tf} bar at ${t} is not on a UTC boundary: broker time offset not whole hours?`,
+			};
+		if (high < Math.max(open, close) || low > Math.min(open, close) || high < low)
+			return { ok: false, error: `invalid OHLC at ${t}` };
+		// A closed bar cannot end in the future.
+		if (ms + step > now + 60_000) return { ok: false, error: `bar at ${t} has not closed yet` };
+		// Same instrument as the quote: within 20% of the price.
+		if (Math.abs(close / d.bid - 1) > 0.2)
+			return { ok: false, error: `bar at ${t} is far from the current price` };
+		rows.push({ tf: d.tf, open_time: ms, open, high, low, close, volume });
+	}
+	return {
+		ok: true,
+		batch: {
+			quote: { symbol: d.symbol, bid: d.bid, ask: d.ask, digits: d.digits, at: quoteAt },
+			tf: d.tf,
+			rows,
+		},
+	};
+}

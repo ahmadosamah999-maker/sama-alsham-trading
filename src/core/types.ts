@@ -15,8 +15,11 @@ export const INTERVALS = {
 
 export type Interval = keyof typeof INTERVALS;
 
-/** Timeframes the app analyses. 10m is built from 5m candles (Binance has no 10m). */
-export const TIMEFRAMES = ["1m", "5m", "10m", "15m", "1h"] as const;
+/**
+ * Timeframes the app trades on: native MT4 timeframes from the user's broker. Shorter ones
+ * were dropped: on gold the spread is too large a share of a 1-minute move.
+ */
+export const TIMEFRAMES = ["5m", "15m", "1h"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export interface Candle {

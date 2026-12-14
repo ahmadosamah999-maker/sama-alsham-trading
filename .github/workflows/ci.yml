@@ -26,5 +26,7 @@ jobs:
         run: npm run ci
       - name: Production build (PWA)
         run: npm run build
+      - name: The MT4 feed is read-only (no trading functions)
+        run: "! grep -vE '^\\s*//' mql4/SamaFeed.mq4 | grep -E 'OrderSend|OrderClose|OrderModify|OrderDelete'"
       - name: Server bundle is up to date with the source
         run: npm run build:server && git diff --exit-code server/dist

@@ -3,7 +3,7 @@ import { STRATEGY_STATUS } from "../analysis/params";
 import * as fmt from "../app/format";
 import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
-import { type FetchLike, fetchLastPrice } from "../data/binance";
+import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -12,16 +12,7 @@ import type { BotState } from "./runner";
  * Commands change display settings only: they can never trade or change the rules.
  */
 
-export interface Command {
-	readonly updateId: number;
-	readonly chatId: string;
-	readonly text: string;
-}
-
 export interface UserSettings {
-	/** MT4 price minus Binance price, set by the user; null = unknown. */
-	readonly offset: number | null;
-	readonly offsetAt: number;
 	/** Account balance in USD as typed (exact decimal string), for lot sizes. */
 	readonly balance: string | null;
 }
@@ -29,7 +20,7 @@ export interface UserSettings {
 export interface CommandContext {
 	readonly state: BotState;
 	readonly now: number;
-	readonly fetchFn: FetchLike;
+	readonly quote: BrokerQuote | null;
 }
 
 export interface CommandResult {
@@ -40,8 +31,7 @@ export interface CommandResult {
 export const HELP = [
 	"<b>أوامر سما الشام</b>",
 	"/status — حالة السوق الآن على كل فريم، ولماذا لا توجد إشارة",
-	"/price — سعر الذهب الآن (Binance، ومعدّل لوسيطك إن ضبطت الفرق)",
-	"/offset -2.25 — فرق سعر وسيطك: سعر MT4 ناقص سعر Binance",
+	"/price — سعر الذهب الآن عند وسيطك، والسبريد",
 	"/balance 1000 — رصيدك بالدولار لحساب حجم اللوت (مخاطرة 0.5%)",
 	"/help — هذه القائمة",
 	"",
@@ -49,28 +39,14 @@ export const HELP = [
 ].join("\n");
 
 const TFS: ReadonlyArray<Timeframe> = ["5m", "15m", "1h"];
-const NUM = /^[-+]?\d+(\.\d+)?$/;
 
-export async function handleCommand(text: string, ctx: CommandContext): Promise<CommandResult> {
+export function handleCommand(text: string, ctx: CommandContext): CommandResult {
 	const s = ctx.state.settings;
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
 	const keep = (reply: string): CommandResult => ({ settings: s, reply });
 
 	switch (cmd) {
-		case "/offset": {
-			const v = arg.replace(",", ".").replace("−", "-");
-			if (!NUM.test(v) || Math.abs(Number(v)) > 100) {
-				return keep(
-					"اكتب الفرق هكذا: <code>/offset -2.25</code>\nالفرق = سعر الذهب في MT4 ناقص سعر Binance. أرسل /price لترى سعر Binance الآن.",
-				);
-			}
-			const offset = Number(v);
-			return {
-				settings: { ...s, offset, offsetAt: ctx.now },
-				reply: `✅ حُفظ فرق السعر: <b>${offset >= 0 ? "+" : ""}${offset.toFixed(2)}</b>\nستصلك الإشارات بأسعار وسيطك. أعد ضبطه كل بضعة أيام، فالفرق يتغير.`,
-			};
-		}
 		case "/balance": {
 			const v = arg.replace(",", ".");
 			if (!/^\d+(\.\d+)?$/.test(v) || Number(v) <= 0 || Number(v) > 10_000_000) {
@@ -81,27 +57,38 @@ export async function handleCommand(text: string, ctx: CommandContext): Promise<
 				reply: `✅ حُفظ الرصيد: <b>${v}$</b>\nكل إشارة ستحمل حجم اللوت بمخاطرة 0.5% من رصيدك.`,
 			};
 		}
-		case "/price": {
-			try {
-				const p = await fetchLastPrice(ctx.fetchFn);
-				const lines = [`سعر Binance الآن: <code>${p.price.toFixed(2)}</code>`];
-				if (s.offset !== null)
-					lines.push(`معدّل لوسيطك: <code>${(p.price + s.offset).toFixed(2)}</code>`);
-				lines.push("لضبط الفرق: قارن مع سعر MT4 الآن وأرسل /offset والفرق.");
-				return keep(lines.join("\n"));
-			} catch {
-				return keep("تعذّر جلب السعر الآن. حاول بعد دقيقة.");
-			}
-		}
+		case "/offset":
+			return keep("لم يعد هذا مطلوباً: الأسعار تأتي من وسيطك في MT4 مباشرة، بلا فرق.");
+		case "/price":
+			return keep(priceText(ctx.quote, ctx.now));
 		case "/status":
-			return keep(statusText(ctx.state, ctx.now));
+			return keep(statusText(ctx.state, ctx.now, ctx.quote));
 		default:
 			return keep(HELP);
 	}
 }
 
-export function statusText(state: BotState, now: number): string {
-	const lines = ["<b>📊 حالة سما الشام الآن</b>"];
+export function feedLine(quote: BrokerQuote | null, now: number): string {
+	if (quote === null) return "⚠️ لم تصل أي بيانات من وسيطك بعد: ثبّت برنامج SamaFeed في MT4.";
+	if (!isQuoteFresh(quote, now))
+		return `⚠️ آخر بيانات من وسيطك ${fmt.esc(fmt.dateTime(quote.at))}: الكمبيوتر أو MT4 مغلق.`;
+	return `🟢 بيانات وسيطك تصل (${fmt.esc(quote.symbol)})`;
+}
+
+export function priceText(quote: BrokerQuote | null, now: number): string {
+	const q = freshQuote(quote, now);
+	if (!q) return feedLine(quote, now);
+	return [
+		`<b>${fmt.esc(q.symbol)}</b> عند وسيطك`,
+		`بيع (Bid): <code>${q.bid.toFixed(q.digits)}</code>`,
+		`شراء (Ask): <code>${q.ask.toFixed(q.digits)}</code>`,
+		`السبريد: ${spreadOf(q).toFixed(q.digits)}$`,
+		`الوقت: ${fmt.esc(fmt.dateTimeSec(q.at))}`,
+	].join("\n");
+}
+
+export function statusText(state: BotState, now: number, quote: BrokerQuote | null): string {
+	const lines = ["<b>📊 حالة سما الشام الآن</b>", feedLine(quote, now), ""];
 	for (const tf of TFS) {
 		const d = state.decisions[tf];
 		if (!d) {
@@ -123,9 +110,6 @@ export function statusText(state: BotState, now: number): string {
 		events.length
 			? `خبر قوي خلال 24 ساعة: ${events.map((e) => fmt.esc(e.title)).join("، ")}`
 			: "لا أخبار قوية خلال 24 ساعة.",
-		state.settings.offset === null
-			? "فرق سعر الوسيط: غير مضبوط (/offset)"
-			: `فرق سعر الوسيط: ${state.settings.offset.toFixed(2)}`,
 		state.settings.balance === null
 			? "الرصيد: غير مضبوط (/balance)"
 			: `الرصيد: ${state.settings.balance}$`,
@@ -135,13 +119,20 @@ export function statusText(state: BotState, now: number): string {
 	return lines.join("\n");
 }
 
-/** What the page may see: no token, no chat id, no secret. */
-export function publicView(state: BotState, now: number, updatedAt: string) {
+/** What the page may see: market data, signals and reports. No token, chat id or balance. */
+export function publicView(
+	state: BotState,
+	now: number,
+	updatedAt: string,
+	quote: BrokerQuote | null,
+) {
 	return {
-		version: 2,
+		version: 3,
 		updatedAt,
 		now,
+		quote,
 		decisions: state.decisions,
+		reports: state.reports,
 		lastBar: state.lastBar,
 		journal: state.journal.slice(-100).map((e) => ({
 			id: e.id,

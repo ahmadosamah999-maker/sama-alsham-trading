@@ -2,18 +2,23 @@ import { describe, expect, it } from "vitest";
 import { PARAMS_V1 } from "../../src/analysis/params";
 import type { JournalEntry } from "../../src/app/journal";
 import { buildSnapshot } from "../../src/app/snapshot";
-import type { Candle } from "../../src/core/types";
-import type { FetchLike } from "../../src/data/binance";
+import type { Candle, Interval } from "../../src/core/types";
+import type { BrokerQuote, MarketSource } from "../../src/data/source";
 import {
 	type BotState,
+	brokerCosts,
 	dailyReport,
 	damascusDate,
 	EMPTY_STATE,
+	FALLBACK_SPREAD,
+	FEED_DOWN_MS,
 	lastClosedOpen,
+	parseSettings,
 	parseState,
 	resultText,
 	runOnce,
 	signalText,
+	sizeLine,
 	WELCOME,
 } from "../../src/server/runner";
 import { syntheticCandles } from "../fixtures/synthetic";
@@ -32,55 +37,25 @@ function findSignalEnd(): number {
 	throw new Error("no signal in fixture");
 }
 
-function toRow(c: Candle): unknown[] {
-	return [
-		c.openTime,
-		String(c.open),
-		String(c.high),
-		String(c.low),
-		String(c.close),
-		String(c.volume),
-		c.closeTime,
-	];
+/** The test's clock, shared by the fake server so both agree on the time. */
+let clockNow = 0;
+
+/** Broker candles from the database: the same 1h series for every interval asked. */
+function fakeSource(candles: () => Candle[], fail = false): MarketSource {
+	const take = async (_tf: Interval, n: number) => {
+		if (fail) throw new Error("database down");
+		return candles().slice(-n);
+	};
+	return { kind: "broker", serverTime: async () => clockNow, history: take, latest: take };
 }
 
-function fakeBinance(
-	candles: () => Candle[],
-	serverTime: () => number,
-	opts: { rulesFail?: boolean } = {},
-): FetchLike {
-	return async (url) => {
-		const u = new URL(url);
-		if (u.pathname === "/fapi/v1/time")
-			return { ok: true, status: 200, json: async () => ({ serverTime: serverTime() }) };
-		if (u.pathname === "/fapi/v1/exchangeInfo") {
-			if (opts.rulesFail) throw new Error("offline");
-			return {
-				ok: true,
-				status: 200,
-				json: async () => ({
-					symbols: [
-						{
-							symbol: "XAUUSDT",
-							status: "TRADING",
-							filters: [
-								{ filterType: "PRICE_FILTER", tickSize: "0.01" },
-								{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" },
-								{ filterType: "MIN_NOTIONAL", notional: "5" },
-							],
-						},
-					],
-				}),
-			};
-		}
-		const limit = Number(u.searchParams.get("limit"));
-		const end = u.searchParams.get("endTime");
-		const rows = candles()
-			.filter((c) => end === null || c.openTime <= Number(end))
-			.slice(-limit);
-		return { ok: true, status: 200, json: async () => rows.map(toRow) };
-	};
-}
+const quoteAt = (at: number, spread = 0.3): BrokerQuote => ({
+	symbol: "XAUUSD",
+	bid: 4000,
+	ask: 4000 + spread,
+	digits: 2,
+	at,
+});
 
 describe("helpers", () => {
 	it("knows which candle has closed, with a grace period", () => {
@@ -93,26 +68,40 @@ describe("helpers", () => {
 		expect(damascusDate(Date.UTC(2026, 0, 1, 22))).toBe("2026-01-02");
 	});
 
-	it("parses stored state defensively", () => {
+	it("uses the broker's live spread for costs, and a safe default without one", () => {
+		const t = Date.UTC(2026, 11, 15, 10);
+		expect(brokerCosts(quoteAt(t, 0.2), t).slippage).toBeCloseTo(0.1, 10);
+		expect(brokerCosts(quoteAt(t - HOUR, 0.2), t).slippage).toBe(FALLBACK_SPREAD / 2);
+		expect(brokerCosts(null, t).slippage).toBe(FALLBACK_SPREAD / 2);
+	});
+
+	it("parses stored state and settings defensively", () => {
 		expect(parseState(null)).toEqual(EMPTY_STATE);
-		expect(
-			parseState({
-				lastBar: { "1h": 5, bad: "x" },
-				sent: ["a", 3],
-				lastDaily: "d",
-				tickSize: "0.01",
-			}),
-		).toEqual({
-			journal: [],
+		const s = parseState({
+			lastBar: { "1h": 5, bad: "x" },
+			sent: ["a", 3],
+			lastDaily: "d",
+			settings: { balance: "900" },
+			decisions: {
+				"1h": { kind: "no_trade", reason: "r", at: 1, close: 2 },
+				"5m": { kind: "weird" },
+				x: null,
+			},
+			reports: { "15m": { at: 1 }, bad: { at: "x" }, nul: null },
+			feedDownSince: 7,
+		});
+		expect(s).toMatchObject({
 			lastBar: { "1h": 5 },
 			sent: ["a"],
 			lastDaily: "d",
-			tickSize: "0.01",
-			settings: EMPTY_STATE.settings,
-			updateId: 0,
-			decisions: {},
+			settings: { balance: "900" },
+			decisions: { "1h": { kind: "no_trade" } },
+			feedDownSince: 7,
 		});
+		expect(Object.keys(s.reports)).toEqual(["15m"]);
 		expect(parseState({ lastBar: null }).lastBar).toEqual({});
+		expect(parseSettings({ balance: 5 })).toEqual({ balance: null });
+		expect(parseSettings(null)).toEqual({ balance: null });
 	});
 });
 
@@ -120,19 +109,18 @@ describe("runOnce", () => {
 	const n = findSignalEnd();
 	const history = all.slice(0, n);
 	const last = history.at(-1) as Candle;
-	// 2 minutes after the signal candle closed, at 05:00 UTC-ish so no daily report.
 	const now = last.closeTime + 1 + 2 * 60_000;
 
-	it("sends a welcome once, then the signal, then its result", async () => {
+	it("sends a welcome once, then the signal with broker prices, then its result", async () => {
 		const messages: string[] = [];
 		let candles = history;
 		let t = now;
 		const deps = {
-			fetchFn: fakeBinance(
-				() => candles,
-				() => t,
-			),
-			now: () => t,
+			source: fakeSource(() => candles),
+			get quote() {
+				return quoteAt(t);
+			},
+			now: () => (clockNow = t),
 			send: async (m: string) => {
 				messages.push(m);
 				return true;
@@ -141,88 +129,199 @@ describe("runOnce", () => {
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(messages[0]).toBe(WELCOME);
-		expect(messages.some((m) => m.includes("سما الشام · ذهب"))).toBe(true);
+		const sig = messages.find((m) => m.includes("سما الشام · ذهب"));
+		expect(sig).toContain("سعر وسيطك في MT4");
+		expect(sig).toContain("0.30$");
 		expect(r1.state.journal).toHaveLength(1);
-		expect(r1.state.tickSize).toBe("0.01");
+		expect(r1.state.journal[0]?.costs?.slippage).toBeCloseTo(0.15, 10);
 		expect(r1.state.lastBar["1h"]).toBe(last.openTime);
+		expect(r1.state.decisions["1h"]?.kind).toBe("signal");
 
 		// Same minute again: nothing new is sent.
 		const count = messages.length;
 		const r2 = await runOnce(r1.state, deps);
 		expect(messages.length).toBe(count);
 
-		// Time moves on 30 hours: the signal resolves and its result is sent once.
+		// 30 hours later the signal has resolved; its result is sent once.
 		candles = all.slice(0, n + 30);
 		t = (candles.at(-1) as Candle).closeTime + 1 + 2 * 60_000;
 		const r3 = await runOnce(r2.state, deps);
 		const entry = r3.state.journal[0];
 		expect(entry?.status).not.toBe("open");
-		const resKey = `res:${entry?.id}`;
-		expect(r3.state.sent).toContain(resKey);
-		expect(messages.at(-1)).toMatch(/نتيجة|أُلغيت|تقرير/);
+		expect(r3.state.sent).toContain(`res:${entry?.id}`);
 	});
 
-	it("retries a message that failed, and never sends a result for an unseen signal", async () => {
+	it("writes a market report on new 15m/1h candles", async () => {
 		const messages: string[] = [];
+		const r = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:3"] },
+			{
+				source: fakeSource(() => history),
+				quote: quoteAt(now),
+				now: () => (clockNow = now),
+				send: async (m) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["1h"],
+			},
+		);
+		expect(r.state.reports["1h"]?.at).toBe(last.closeTime);
+		expect(messages.some((m) => m.includes("📊 تحليل الذهب · فريم ساعة"))).toBe(true);
+		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);
+	});
+
+	it("waits for the newest candle instead of re-reading an old one", async () => {
+		// The next candle closed 30 s ago but its batch has not arrived yet.
+		const later = last.closeTime + 1 + HOUR + 30_000;
+		const r = await runOnce(EMPTY_STATE, {
+			source: fakeSource(() => history),
+			quote: quoteAt(later),
+			now: () => (clockNow = later),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(r.state.lastBar["1h"]).toBeUndefined();
+		expect(r.log).toContain("1h: waiting for the newest candle");
+	});
+
+	it("reads nothing without fresh broker data, and logs data errors", async () => {
+		let reads = 0;
+		const counting: MarketSource = {
+			...fakeSource(() => history),
+			history: async (_tf, k) => {
+				reads++;
+				return history.slice(-k);
+			},
+		};
+		const idle = await runOnce(EMPTY_STATE, {
+			source: counting,
+			quote: null,
+			now: () => (clockNow = now),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(reads).toBe(0);
+		expect(idle.state.lastBar).toEqual({});
+
+		const stale = await runOnce(EMPTY_STATE, {
+			source: fakeSource(() => history),
+			quote: quoteAt(now + 5 * HOUR),
+			now: () => (clockNow = now + 5 * HOUR),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(stale.state.decisions["1h"]?.kind).toBe("bad_data");
+		const empty = await runOnce(EMPTY_STATE, {
+			source: fakeSource(() => []),
+			quote: quoteAt(now),
+			now: () => (clockNow = now),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(empty.state.decisions["1h"]?.kind).toBe("bad_data");
+		const broken = await runOnce(EMPTY_STATE, {
+			source: fakeSource(() => history, true),
+			quote: quoteAt(now),
+			now: () => (clockNow = now),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(broken.log.some((l) => l.includes("database down"))).toBe(true);
+	});
+
+	it("logs a report failure without losing the analysis", async () => {
+		let calls = 0;
+		const flaky: MarketSource = {
+			...fakeSource(() => history),
+			history: async (_tf, k) => {
+				calls++;
+				if (calls > 1) throw new Error("context down");
+				return history.slice(-k);
+			},
+		};
+		const r = await runOnce(EMPTY_STATE, {
+			source: flaky,
+			quote: quoteAt(now),
+			now: () => (clockNow = now),
+			send: async () => true,
+			timeframes: ["1h"],
+		});
+		expect(r.state.lastBar["1h"]).toBe(last.openTime);
+		expect(r.log.some((l) => l.includes("context down"))).toBe(true);
+	});
+
+	it("retries failed messages and never sends a result for an unseen signal", async () => {
 		let ok = false;
+		const sent: string[] = [];
 		const deps = {
-			fetchFn: fakeBinance(
-				() => history,
-				() => now,
-				{ rulesFail: true },
-			),
-			now: () => now,
+			source: fakeSource(() => history),
+			quote: quoteAt(now),
+			now: () => (clockNow = now),
 			send: async (m: string) => {
-				if (ok) messages.push(m);
+				if (ok) sent.push(m);
 				return ok;
 			},
 			timeframes: ["1h"] as const,
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(r1.state.sent).toEqual([]);
-		expect(r1.state.tickSize).toBeNull();
 		expect(r1.log.some((l) => l.startsWith("send failed"))).toBe(true);
-		expect(r1.log.some((l) => l.startsWith("contract rules"))).toBe(true);
 		ok = true;
 		const r2 = await runOnce(r1.state, deps);
-		expect(messages.some((m) => m.includes("سما الشام · ذهب"))).toBe(true);
+		expect(sent.some((m) => m.includes("سما الشام · ذهب"))).toBe(true);
 		expect(r2.state.sent.some((k) => k.startsWith("sig:"))).toBe(true);
 	});
 
-	it("does not mark stale data as processed, and logs fetch errors", async () => {
-		const later = now + 5 * HOUR;
-		const r = await runOnce(EMPTY_STATE, {
-			fetchFn: fakeBinance(
-				() => history,
-				() => later,
-			),
-			now: () => later,
-			send: async () => true,
-			timeframes: ["1h"],
-		});
-		expect(r.state.lastBar["1h"]).toBeUndefined();
-		expect(r.log.some((l) => l.startsWith("1h:"))).toBe(true);
-		const broken = await runOnce(EMPTY_STATE, {
-			fetchFn: async () => {
-				throw new Error("down");
+	it("says once when the broker feed stops in market hours, and once when it is back", async () => {
+		const tue = Date.UTC(2026, 11, 15, 12);
+		const msgs: string[] = [];
+		const base = {
+			source: fakeSource(() => []),
+			send: async (m: string) => {
+				msgs.push(m);
+				return true;
 			},
-			now: () => now,
-			send: async () => true,
-			timeframes: ["1h"],
+			timeframes: [] as const,
+		};
+		const start = { ...EMPTY_STATE, sent: ["welcome:3"], lastDaily: damascusDate(tue) };
+		const down = await runOnce(start, {
+			...base,
+			quote: quoteAt(tue - FEED_DOWN_MS - 1),
+			now: () => (clockNow = tue),
 		});
-		expect(broken.log.some((l) => l.includes("down"))).toBe(true);
+		expect(down.state.feedDownSince).toBe(tue - FEED_DOWN_MS - 1);
+		expect(msgs.filter((m) => m.includes("توقفت بيانات وسيطك"))).toHaveLength(1);
+		await runOnce(down.state, {
+			...base,
+			quote: quoteAt(tue - FEED_DOWN_MS - 1),
+			now: () => (clockNow = tue + 60_000),
+		});
+		expect(msgs.filter((m) => m.includes("توقفت"))).toHaveLength(1);
+		const up = await runOnce(down.state, {
+			...base,
+			quote: quoteAt(tue + 120_000),
+			now: () => (clockNow = tue + 130_000),
+		});
+		expect(up.state.feedDownSince).toBeNull();
+		expect(msgs.some((m) => m.includes("عادت بيانات وسيطك"))).toBe(true);
+		// The weekend is not an outage.
+		const sat = Date.UTC(2026, 11, 19, 12);
+		const weekend = await runOnce(
+			{ ...start, lastDaily: damascusDate(sat) },
+			{ ...base, quote: quoteAt(sat - 3 * HOUR), now: () => (clockNow = sat) },
+		);
+		expect(weekend.state.feedDownSince).toBeNull();
 	});
 
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];
-		const state: BotState = { ...EMPTY_STATE, sent: ["welcome"] };
+		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:3"] };
 		const deps = {
-			fetchFn: fakeBinance(
-				() => [],
-				() => morning,
-			),
-			now: () => morning,
+			source: fakeSource(() => []),
+			quote: null,
+			now: () => (clockNow = morning),
 			send: async (m: string) => {
 				messages.push(m);
 				return true;
@@ -241,13 +340,11 @@ describe("runOnce", () => {
 	it("caps the sent list", async () => {
 		const sent = Array.from({ length: 1200 }, (_, i) => `k${i}`);
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome", ...sent], lastDaily: damascusDate(now) },
+			{ ...EMPTY_STATE, sent: ["welcome:3", ...sent], lastDaily: damascusDate(now) },
 			{
-				fetchFn: fakeBinance(
-					() => [],
-					() => now,
-				),
-				now: () => now,
+				source: fakeSource(() => []),
+				quote: null,
+				now: () => (clockNow = now),
 				send: async () => true,
 				timeframes: [],
 			},
@@ -257,12 +354,12 @@ describe("runOnce", () => {
 });
 
 describe("dailyReport", () => {
-	it("mentions news, results and the guard", () => {
+	it("mentions the broker feed, news, results and the guard", () => {
 		const t = Date.UTC(2027, 0, 8, 6);
-		const text = dailyReport(EMPTY_STATE, t);
-		expect(text).toContain("النظام يعمل");
-		expect(text).toContain("الوظائف");
-		expect(dailyReport(EMPTY_STATE, Date.UTC(2027, 0, 20, 6))).toContain("لا أخبار قوية");
+		expect(dailyReport(EMPTY_STATE, t, quoteAt(t))).toContain("بيانات وسيطك تصل");
+		expect(dailyReport(EMPTY_STATE, t, null)).toContain("لا تصل بيانات");
+		expect(dailyReport(EMPTY_STATE, t, null)).toContain("الوظائف");
+		expect(dailyReport(EMPTY_STATE, Date.UTC(2027, 0, 20, 6), null)).toContain("لا أخبار قوية");
 	});
 });
 
@@ -293,20 +390,57 @@ describe("messages from journal entries", () => {
 		note: "",
 		...patch,
 	});
+	const fill = {
+		entryTime: t,
+		entryPrice: 3680.15,
+		exitBarOpen: t + 600_000,
+		exitTime: t + 900_000 - 1,
+		exitPrice: 3700,
+	};
 
-	it("writes results, cancellations and unknown timeframes", () => {
-		expect(resultText(entry({ status: "cancelled" }))).toContain(
-			"أُلغيت إشارة الشراء · فريم 15 دقيقة",
+	it("gives exact entry and exit, duration and dollars at the user's lot", () => {
+		const text = resultText(entry({ status: "win", r: 1.98, fill }), { balance: "10000" });
+		expect(text).toContain("✅ <b>نتيجة إشارة الشراء</b>");
+		expect(text).toContain("الدخول: <code>3680.15</code>");
+		expect(text).toContain("الخروج: <code>3700.00</code> · خلال الشمعة");
+		expect(text).toContain("المدة: 15 دقيقة");
+		expect(text).toMatch(/النتيجة بحجم 0\.\d\d لوت: <b>\+\d+\.\d\d\$<\/b>/);
+		const loss = resultText(
+			entry({ status: "loss", r: -1.05, fill: { ...fill, exitPrice: 3669.8 } }, { side: "short" }),
+			{ balance: "10000" },
 		);
-		expect(resultText(entry({ status: "cancelled" }, { side: "short" }))).toContain("البيع");
-		expect(resultText(entry({ status: "win", r: 2 }))).toContain("+2.00R");
-		expect(resultText(entry({ status: "loss", r: null }, { expiresAt: t + 7 }))).toContain(
-			"فريم \n",
-		);
-		expect(signalText(entry({}, { expiresAt: t + 7 }), null)).toContain("3679.00");
+		expect(loss).toContain("❌");
+		expect(loss).toContain("البيع");
+		const expired = resultText(entry({ status: "expired", r: 0.3, fill }));
+		expect(expired).toContain("(انتهاء المدة)");
+		expect(expired).not.toContain("لوت");
+		expect(resultText(entry({ status: "cancelled" }))).toContain("أُلغيت إشارة الشراء");
+		expect(resultText(entry({ status: "win", r: null }, { expiresAt: t + 7 }))).toContain("+0.00R");
 	});
 
-	it("reports results and the guard, and sends a guard stop once", async () => {
+	it("puts broker prices, the spread at the signal and the send time in the signal", () => {
+		const text = signalText(
+			entry({ costs: { feeRate: 0, slippage: 0.12 } }),
+			"0.01",
+			{ balance: "10000" },
+			t + 4000,
+		);
+		expect(text).toContain("0.24$");
+		expect(text).toMatch(/أُرسلت الرسالة: .*\d\d:\d\d:\d\d/);
+		expect(text).toMatch(/حجم الصفقة: 0\.\d\d لوت/);
+		expect(signalText(entry({}, { expiresAt: t + 7 }), "0.01")).toContain("أرسل /balance");
+	});
+
+	it("sizes from the worst edge of the entry zone, and refuses what the balance cannot carry", () => {
+		const e = entry({});
+		expect(sizeLine(e, { balance: "10" })).toContain("لا تدخل");
+		expect(sizeLine(entry({}, { stop: 3700 }), { balance: "10000" })).toContain("تعذّر");
+		const z = sizeLine(e, { balance: "10000" });
+		// 0.5% of 10000 = 50$; from 3681 (worst long edge) to 3670 minus spread is about 11.35$ per ounce.
+		expect(z).toContain("0.04 لوت");
+	});
+
+	it("reports the guard and sends a guard stop once", async () => {
 		const losses = Array.from({ length: 8 }, (_, k) =>
 			entry(
 				{ status: "loss", r: -1.05 },
@@ -316,107 +450,24 @@ describe("messages from journal entries", () => {
 		const state: BotState = {
 			...EMPTY_STATE,
 			journal: losses,
-			sent: ["welcome"],
+			sent: ["welcome:3"],
 			lastDaily: damascusDate(t),
 		};
-		const report = dailyReport(state, t);
-		expect(report).toContain("نتائج مغلقة: 8");
-		expect(report).toContain("⛔️");
+		expect(dailyReport(state, t, null)).toContain("نتائج مغلقة: 8");
+		expect(dailyReport(state, t, null)).toContain("⛔️");
 		const messages: string[] = [];
 		const deps = {
-			fetchFn: (async () => {
-				throw new Error("x");
-			}) as FetchLike,
-			now: () => t,
+			source: fakeSource(() => []),
+			quote: null,
+			now: () => (clockNow = t),
 			send: async (m: string) => {
 				messages.push(m);
 				return true;
 			},
 			timeframes: [] as const,
 		};
-		const r = await runOnce({ ...state, tickSize: "0.01" }, deps);
-		expect(messages.filter((m) => m.includes("توقف الحماية"))).toHaveLength(1);
+		const r = await runOnce(state, deps);
 		await runOnce(r.state, deps);
 		expect(messages.filter((m) => m.includes("توقف الحماية"))).toHaveLength(1);
-	});
-});
-
-describe("commands and decisions inside a run", () => {
-	it("obeys only the user's chat, remembers settings and moves the update offset", async () => {
-		const t = Date.UTC(2026, 11, 15, 12);
-		const replies: string[] = [];
-		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome"], lastDaily: damascusDate(t), tickSize: "0.01" },
-			{
-				fetchFn: async () => {
-					throw new Error("offline");
-				},
-				now: () => t,
-				send: async (m) => {
-					replies.push(m);
-					return !m.includes("رصيد");
-				},
-				timeframes: [],
-				chatId: "42",
-				getUpdates: async (offset) => {
-					expect(offset).toBe(0);
-					return [
-						{ updateId: 10, chatId: "42", text: "/offset -1.5" },
-						{ updateId: 11, chatId: "999", text: "/offset 50" },
-						{ updateId: 12, chatId: "42", text: "/balance 2000" },
-					];
-				},
-			},
-		);
-		expect(r.state.settings).toEqual({ offset: -1.5, offsetAt: t, balance: "2000" });
-		expect(r.state.updateId).toBe(13);
-		expect(replies).toHaveLength(2);
-		expect(r.log).toContain("send failed: command reply");
-		const broken = await runOnce(r.state, {
-			fetchFn: async () => ({ ok: true, status: 200, json: async () => ({}) }),
-			now: () => t,
-			send: async () => true,
-			timeframes: [],
-			chatId: "42",
-			getUpdates: async () => {
-				throw new Error("telegram down");
-			},
-		});
-		expect(broken.log.some((l) => l.includes("telegram down"))).toBe(true);
-		expect(broken.state.settings).toEqual(r.state.settings);
-	});
-
-	it("records the latest decision per timeframe and reads it back", async () => {
-		const n = findSignalEnd();
-		const history = all.slice(0, n + 3);
-		const now = (history.at(-1) as Candle).closeTime + 1 + 2 * 60_000;
-		const r = await runOnce(EMPTY_STATE, {
-			fetchFn: fakeBinance(
-				() => history,
-				() => now,
-			),
-			now: () => now,
-			send: async () => true,
-			timeframes: ["1h"],
-		});
-		expect(r.state.decisions["1h"]?.at).toBe((history.at(-1) as Candle).closeTime);
-		const back = parseState(JSON.parse(JSON.stringify(r.state)));
-		expect(back.decisions).toEqual(r.state.decisions);
-		const stale = await runOnce(EMPTY_STATE, {
-			fetchFn: fakeBinance(
-				() => history,
-				() => now + 9 * 3_600_000,
-			),
-			now: () => now + 9 * 3_600_000,
-			send: async () => true,
-			timeframes: ["1h"],
-		});
-		expect(stale.state.decisions["1h"]?.kind).toBe("bad_data");
-		expect(
-			parseState({ decisions: { "1h": { kind: "weird" }, "5m": null }, settings: { offset: "x" } }),
-		).toMatchObject({
-			decisions: {},
-			settings: { offset: null, offsetAt: 0, balance: null },
-		});
 	});
 });
