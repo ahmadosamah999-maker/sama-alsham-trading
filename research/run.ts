@@ -1,11 +1,11 @@
 /** Runs the pre-registered research on the development period (or the holdout with HOLDOUT=1). */
 import type { Candle } from "../src/core/types";
 import { bucket, evaluate, loadCsv, type Strategy } from "./harness";
-import { t6, t7, t8, t9, t10, v1Params } from "./strategies";
+import { t6, t7, t8, t9, t10, t11, t13, v1Params } from "./strategies";
 
 const HOUR = 3_600_000;
 const DEV_END = Date.UTC(2023, 0, 1);
-const TRIALS = 10;
+const TRIALS = 13;
 const HOLDOUT = process.env["HOLDOUT"] === "1";
 const ONLY = process.env["ONLY"]?.split(",");
 const costs = { feeRate: 0, slippage: 0.175 };
@@ -63,6 +63,33 @@ const jobs: Array<
 		{ lookback: 20, stopAtr: 2, targetAtr: 4, maxBars: 20 },
 		["lookback", "maxBars"],
 		24 * HOUR,
+		60,
+	],
+	[
+		"T11",
+		h4,
+		t11(h4, d1),
+		{ n: 20, stopAtr: 2, targetAtr: 4, maxBars: 30, dailyEma: 50 },
+		["n", "maxBars", "dailyEma"],
+		4 * HOUR,
+		90,
+	],
+	[
+		"T12",
+		d1,
+		t10(d1),
+		{ lookback: 60, stopAtr: 2, targetAtr: 4, maxBars: 40 },
+		["lookback", "maxBars"],
+		24 * HOUR,
+		90,
+	],
+	[
+		"T13",
+		h4,
+		t13(h4),
+		{ fast: 20, slow: 50, stopAtr: 2, targetAtr: 4, maxBars: 60 },
+		["fast", "slow", "maxBars"],
+		4 * HOUR,
 		60,
 	],
 ];

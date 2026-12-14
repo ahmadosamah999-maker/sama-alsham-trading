@@ -218,3 +218,77 @@ export function t10(d1: ReadonlyArray<Candle>) {
 		};
 	};
 }
+
+/** T11: T8 breakout, only in the direction of the daily EMA50 (last closed day). */
+export function t11(h4: ReadonlyArray<Candle>, d1: ReadonlyArray<Candle>) {
+	const base = t8(h4);
+	const idx = closedIndex(h4, d1);
+	return (p: Record<string, number>): Strategy => {
+		const { dailyEma = 50, ...rest } = p;
+		const s = base(rest);
+		const e = ema(
+			d1.map((c) => c.close),
+			Math.round(dailyEma),
+		);
+		return {
+			name: "T11 Donchian 4h + daily EMA50 filter",
+			maxBars: s.maxBars,
+			decide: (i) => {
+				const sig = s.decide(i);
+				if (!sig) return null;
+				const j = idx[i] as number;
+				const ev = j >= 0 ? e[j] : null;
+				if (ev == null) return null;
+				return (sig.side === "long") === (d1[j] as Candle).close > ev ? sig : null;
+			},
+		};
+	};
+}
+
+/** T13: EMA20/EMA50 cross on 4h candles. */
+export function t13(h4: ReadonlyArray<Candle>) {
+	const a = atr(h4, 14);
+	const closes = h4.map((c) => c.close);
+	return (p: Record<string, number>): Strategy => {
+		const fast = ema(closes, Math.round(p["fast"] ?? 20));
+		const slow = ema(closes, Math.round(p["slow"] ?? 50));
+		const stopAtr = p["stopAtr"] ?? 2;
+		const targetAtr = p["targetAtr"] ?? 4;
+		return {
+			name: "T13 EMA20/50 cross (4h)",
+			maxBars: Math.round(p["maxBars"] ?? 60),
+			decide: (i) => {
+				const at = a[i];
+				const f0 = fast[i - 1];
+				const s0 = slow[i - 1];
+				const f1 = fast[i];
+				const s1 = slow[i];
+				if (at == null || f0 == null || s0 == null || f1 == null || s1 == null) return null;
+				const c = h4[i] as Candle;
+				if (f0 <= s0 && f1 > s1)
+					return makeSignal(
+						h4,
+						i,
+						"long",
+						c.close - stopAtr * at,
+						c.close + targetAtr * at,
+						at,
+						4 * HOUR,
+						"T13",
+					);
+				if (f0 >= s0 && f1 < s1)
+					return makeSignal(
+						h4,
+						i,
+						"short",
+						c.close + stopAtr * at,
+						c.close - targetAtr * at,
+						at,
+						4 * HOUR,
+						"T13",
+					);
+				return null;
+			},
+		};
+	};
+}
