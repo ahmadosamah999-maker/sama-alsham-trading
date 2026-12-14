@@ -21,6 +21,7 @@
 	},
 	"dependencies": {
 		"decimal.js": "10.6.0",
+		"lightweight-charts": "5.4.0",
 		"zod": "4.6.7"
 	},
 	"devDependencies": {
@@ -30,6 +31,9 @@
 		"trading-signals": "8.4.1",
 		"typescript": "7.0.2",
 		"vite": "8.4.3",
-		"vitest": "5.1.2"
+		"vite-plugin-pwa": "2.0.0",
+		"vitest": "5.1.2",
+		"workbox-build": "7.4.1",
+		"workbox-window": "7.4.1"
 	}
 }

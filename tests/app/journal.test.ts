@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import type { Signal } from "../../src/analysis/decide";
+import { PARAMS_V1 } from "../../src/analysis/params";
+import { addSignal, entryId, journalToCsv, parseJournal, settle } from "../../src/app/journal";
+import type { Candle } from "../../src/core/types";
+
+const HOUR = 3_600_000;
+const T0 = Date.UTC(2026, 11, 9, 0);
+const costs = { feeRate: 0, slippage: 0 };
+
+function bars(rows: Array<[number, number, number, number]>, start = T0): Candle[] {
+	return rows.map(([open, high, low, close], k) => ({
+		openTime: start + k * HOUR,
+		closeTime: start + (k + 1) * HOUR - 1,
+		open,
+		high,
+		low,
+		close,
+		volume: 1,
+	}));
+}
+
+const SIG: Signal = {
+	strategy: "trend_pullback",
+	strategyVersion: "1.0.0",
+	side: "long",
+	index: 0,
+	issuedAt: T0 + HOUR - 1,
+	reference: 100,
+	entryZone: [95, 105],
+	stop: 90,
+	target: 120,
+	rr: 2,
+	atr: 10,
+	regime: "strong_uptrend",
+	reasons: ["a", "b", "c"],
+	expiresAt: T0 + 2 * HOUR,
+};
+
+describe("journal", () => {
+	it("adds each signal once", () => {
+		const j1 = addSignal([], SIG, 5);
+		const j2 = addSignal(j1, SIG, 6);
+		expect(j2).toHaveLength(1);
+		expect(j2[0]).toMatchObject({ id: entryId(SIG), status: "open", seenAt: 5, r: null });
+	});
+
+	it("settles outcomes from closed candles, even after the history grew", () => {
+		// The history now starts 3 hours earlier, so the signal's index has moved.
+		const earlier = bars(
+			[
+				[100, 100, 100, 100],
+				[100, 100, 100, 100],
+				[100, 100, 100, 100],
+			],
+			T0 - 3 * HOUR,
+		);
+		const after = bars([
+			[99, 101, 98, 100],
+			[100, 121, 99, 119],
+		]);
+		const j = settle(addSignal([], SIG, 0), [...earlier, ...after], PARAMS_V1, costs);
+		expect(j[0]).toMatchObject({ status: "win", r: 2 });
+		// Settled entries never change again.
+		expect(settle(j, [...earlier, ...after], PARAMS_V1, costs)).toEqual(j);
+	});
+
+	it("keeps an entry open while its outcome is unknown", () => {
+		const j = addSignal([], SIG, 0);
+		expect(settle(j, bars([[99, 101, 98, 100]]), PARAMS_V1, costs)[0]?.status).toBe("open");
+		expect(settle(j, [], PARAMS_V1, costs)[0]?.status).toBe("open");
+	});
+
+	it("records cancellations with the reason", () => {
+		const j = settle(
+			addSignal([], SIG, 0),
+			bars([
+				[99, 101, 98, 100],
+				[110, 112, 108, 111],
+			]),
+			PARAMS_V1,
+			costs,
+		);
+		expect(j[0]).toMatchObject({ status: "cancelled", note: expect.stringMatching(/entry zone/) });
+	});
+
+	it("round-trips through storage and survives corrupt data", () => {
+		const j = addSignal([], SIG, 1);
+		expect(parseJournal(JSON.stringify(j))).toEqual(j);
+		expect(parseJournal(null)).toEqual([]);
+		expect(parseJournal("{not json")).toEqual([]);
+		expect(parseJournal(JSON.stringify([{ id: 1 }]))).toEqual([]);
+	});
+
+	it("exports CSV with quoting", () => {
+		const j = addSignal([], SIG, 0).map((e) => ({ ...e, note: 'said "hi", ok' }));
+		const csv = journalToCsv(j).split("\n");
+		expect(csv[0]).toBe(
+			"id,issued_utc,strategy,version,side,reference,stop,target,rr,status,r,note",
+		);
+		expect(csv[1]).toBe(
+			`${entryId(SIG)},2026-12-09T01:00:00.000Z,trend_pullback,1.0.0,long,100,90,120,2.00,open,,"said ""hi"", ok"`,
+		);
+	});
+});

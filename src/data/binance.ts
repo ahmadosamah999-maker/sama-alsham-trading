@@ -147,3 +147,80 @@ export async function fetchHistory(
 	}
 	return [...byOpenTime.values()].sort((a, b) => a.openTime - b.openTime).slice(-req.total);
 }
+
+const tickerResponse = z.object({ symbol: z.string(), price: decimalString, time: timestamp });
+
+export interface LivePrice {
+	readonly price: number;
+	/** Exchange time of the price (UTC ms). */
+	readonly time: number;
+}
+
+/** Latest traded price. Display only: decisions use closed candles, never this. */
+export async function fetchLastPrice(
+	fetchFn: FetchLike,
+	symbol = GOLD_SYMBOL,
+	base = BINANCE_FUTURES_BASE,
+): Promise<LivePrice> {
+	const raw = await getJson(
+		fetchFn,
+		`${base}/fapi/v1/ticker/price?symbol=${encodeURIComponent(symbol)}`,
+	);
+	const parsed = tickerResponse.safeParse(raw);
+	if (!parsed.success || parsed.data.symbol !== symbol) {
+		throw new BinanceDataError("Unexpected ticker response");
+	}
+	return { price: parsed.data.price, time: parsed.data.time };
+}
+
+export interface ContractRules {
+	readonly symbol: string;
+	/** Smallest price step, as the exchange writes it (e.g. "0.01"). */
+	readonly tickSize: string;
+	/** Smallest quantity step for orders (e.g. "0.001"). */
+	readonly stepSize: string;
+	readonly minQty: string;
+	/** Smallest order value in USDT, if the exchange states one. */
+	readonly minNotional: string | null;
+}
+
+const filter = z.looseObject({ filterType: z.string() });
+const exchangeInfoResponse = z.object({
+	symbols: z.array(
+		z.looseObject({
+			symbol: z.string(),
+			status: z.string(),
+			filters: z.array(filter),
+		}),
+	),
+});
+const decimalText = z.string().regex(/^\d+(\.\d+)?$/);
+
+/** Price and quantity rules of one contract, read from the exchange (never assumed). */
+export function parseContractRules(raw: unknown, symbol = GOLD_SYMBOL): ContractRules {
+	const parsed = exchangeInfoResponse.safeParse(raw);
+	if (!parsed.success) throw new BinanceDataError("Unexpected exchangeInfo response");
+	const s = parsed.data.symbols.find((x) => x.symbol === symbol);
+	if (s === undefined) throw new BinanceDataError(`${symbol} is not listed on this market`);
+	const get = (type: string, key: string): string | null => {
+		const f = s.filters.find((x) => x.filterType === type);
+		const v = f?.[key];
+		const ok = decimalText.safeParse(v);
+		return ok.success ? ok.data : null;
+	};
+	const tickSize = get("PRICE_FILTER", "tickSize");
+	const stepSize = get("LOT_SIZE", "stepSize");
+	const minQty = get("LOT_SIZE", "minQty");
+	if (tickSize === null || stepSize === null || minQty === null) {
+		throw new BinanceDataError(`${symbol}: price or quantity rules missing`);
+	}
+	return { symbol, tickSize, stepSize, minQty, minNotional: get("MIN_NOTIONAL", "notional") };
+}
+
+export async function fetchContractRules(
+	fetchFn: FetchLike,
+	symbol = GOLD_SYMBOL,
+	base = BINANCE_FUTURES_BASE,
+): Promise<ContractRules> {
+	return parseContractRules(await getJson(fetchFn, `${base}/fapi/v1/exchangeInfo`), symbol);
+}

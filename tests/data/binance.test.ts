@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
 	BinanceDataError,
 	type FetchLike,
+	fetchContractRules,
 	fetchHistory,
 	fetchKlines,
+	fetchLastPrice,
 	fetchServerTime,
+	parseContractRules,
 	parseKlines,
 } from "../../src/data/binance";
 
@@ -171,5 +174,77 @@ describe("fetchHistory", () => {
 	it("validates total", async () => {
 		const { fetchFn } = fakeExchange(10);
 		await expect(fetchHistory(fetchFn, { interval: "1h", total: 0 })).rejects.toThrow(RangeError);
+	});
+});
+
+describe("fetchLastPrice", () => {
+	it("reads the ticker", async () => {
+		const fetchFn: FetchLike = async (url) => {
+			expect(url).toBe("https://fapi.binance.com/fapi/v1/ticker/price?symbol=XAUUSDT");
+			return okJson({ symbol: "XAUUSDT", price: "4182.35", time: T0 });
+		};
+		await expect(fetchLastPrice(fetchFn)).resolves.toEqual({ price: 4182.35, time: T0 });
+	});
+	it("rejects a ticker for another symbol or a bad body", async () => {
+		const other: FetchLike = async () => okJson({ symbol: "BTCUSDT", price: "1", time: T0 });
+		await expect(fetchLastPrice(other)).rejects.toThrow(BinanceDataError);
+		const bad: FetchLike = async () => okJson({ price: 1 });
+		await expect(fetchLastPrice(bad)).rejects.toThrow(BinanceDataError);
+	});
+});
+
+describe("contract rules", () => {
+	const info = {
+		symbols: [
+			{ symbol: "BTCUSDT", status: "TRADING", filters: [] },
+			{
+				symbol: "XAUUSDT",
+				status: "TRADING",
+				filters: [
+					{ filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "1" },
+					{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001", maxQty: "100" },
+					{ filterType: "MIN_NOTIONAL", notional: "5" },
+				],
+			},
+		],
+	};
+	it("reads tick size, step size, minimum quantity and notional", async () => {
+		const fetchFn: FetchLike = async () => okJson(info);
+		await expect(fetchContractRules(fetchFn)).resolves.toEqual({
+			symbol: "XAUUSDT",
+			tickSize: "0.01",
+			stepSize: "0.001",
+			minQty: "0.001",
+			minNotional: "5",
+		});
+	});
+	it("refuses to guess when rules are missing", () => {
+		expect(() => parseContractRules({ nope: 1 })).toThrow(BinanceDataError);
+		expect(() => parseContractRules(info, "PAXGUSDT")).toThrow(/not listed/);
+		const noLot = {
+			symbols: [
+				{
+					symbol: "XAUUSDT",
+					status: "TRADING",
+					filters: [{ filterType: "PRICE_FILTER", tickSize: "0.01" }],
+				},
+			],
+		};
+		expect(() => parseContractRules(noLot)).toThrow(/rules missing/);
+	});
+	it("treats a missing notional filter as unknown, not zero", () => {
+		const noNotional = {
+			symbols: [
+				{
+					symbol: "XAUUSDT",
+					status: "TRADING",
+					filters: [
+						{ filterType: "PRICE_FILTER", tickSize: "0.01" },
+						{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" },
+					],
+				},
+			],
+		};
+		expect(parseContractRules(noNotional).minNotional).toBeNull();
 	});
 });

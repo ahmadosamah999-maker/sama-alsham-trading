@@ -23,6 +23,9 @@
 			"style": {
 				"noNonNullAssertion": "error",
 				"useConst": "error"
+			},
+			"complexity": {
+				"useLiteralKeys": "off"
 			}
 		}
 	},
@@ -38,5 +41,20 @@
 				"organizeImports": "on"
 			}
 		}
-	}
+	},
+	"overrides": [
+		{
+			"includes": ["**/*.css"],
+			"linter": {
+				"rules": {
+					"complexity": {
+						"noImportantStyles": "off"
+					},
+					"style": {
+						"noDescendingSpecificity": "off"
+					}
+				}
+			}
+		}
+	]
 }

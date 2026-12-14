@@ -24,3 +24,5 @@ jobs:
       - run: npm ci
       - name: Lint, type-check, tests with coverage gates
         run: npm run ci
+      - name: Production build (PWA)
+        run: npm run build

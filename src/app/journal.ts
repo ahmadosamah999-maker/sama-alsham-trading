@@ -1,0 +1,147 @@
+import { z } from "zod";
+import type { Signal } from "../analysis/decide";
+import type { StrategyParams } from "../analysis/params";
+import { type Costs, resolveSignal } from "../backtest/outcome";
+import type { Candle } from "../core/types";
+
+/**
+ * Journal of every signal the app has shown, with its outcome once known.
+ * Entries are never deleted or edited by hand (constitution: the record is complete).
+ */
+
+export type JournalStatus = "open" | "win" | "loss" | "expired" | "cancelled";
+
+export interface JournalEntry {
+	readonly id: string;
+	readonly signal: Signal;
+	/** Local time the app first showed the signal (UTC ms). */
+	readonly seenAt: number;
+	readonly status: JournalStatus;
+	readonly r: number | null;
+	readonly note: string;
+}
+
+export const JOURNAL_STORAGE_KEY = "sama.journal.v1";
+
+export function entryId(s: Signal): string {
+	return `${s.issuedAt}:${s.strategy}:${s.side}`;
+}
+
+export function addSignal(
+	journal: ReadonlyArray<JournalEntry>,
+	signal: Signal,
+	seenAt: number,
+): JournalEntry[] {
+	const id = entryId(signal);
+	if (journal.some((e) => e.id === id)) return [...journal];
+	return [...journal, { id, signal, seenAt, status: "open", r: null, note: "" }];
+}
+
+/** Settles open entries whose outcome can now be read from closed candles. */
+export function settle(
+	journal: ReadonlyArray<JournalEntry>,
+	candles: ReadonlyArray<Candle>,
+	params: StrategyParams,
+	costs: Costs,
+): JournalEntry[] {
+	const indexByOpen = new Map<number, number>();
+	for (const [i, c] of candles.entries()) indexByOpen.set(c.openTime, i);
+	return journal.map((e) => {
+		if (e.status !== "open") return e;
+		const idx = indexByOpen.get(e.signal.issuedAt + 1 - 3_600_000);
+		if (idx === undefined) return e;
+		// Re-anchor the signal on the current candle array (indices shift as history grows).
+		const res = resolveSignal(candles, { ...e.signal, index: idx }, costs, params.maxBarsInTrade);
+		if (res.kind === "unresolved") return e;
+		if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
+		return { ...e, status: res.trade.outcome, r: res.trade.r };
+	});
+}
+
+const signalSchema = z.object({
+	strategy: z.enum(["trend_pullback", "mean_reversion"]),
+	strategyVersion: z.string(),
+	side: z.enum(["long", "short"]),
+	index: z.number().int(),
+	issuedAt: z.number().int(),
+	reference: z.number(),
+	entryZone: z.tuple([z.number(), z.number()]),
+	stop: z.number(),
+	target: z.number(),
+	rr: z.number(),
+	atr: z.number(),
+	regime: z.enum([
+		"strong_uptrend",
+		"strong_downtrend",
+		"ranging",
+		"high_volatility",
+		"unclear",
+		"warming_up",
+	]),
+	reasons: z.array(z.string()),
+	expiresAt: z.number().int(),
+});
+
+const journalSchema = z.array(
+	z.object({
+		id: z.string(),
+		signal: signalSchema,
+		seenAt: z.number(),
+		status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
+		r: z.number().nullable(),
+		note: z.string(),
+	}),
+);
+
+/** Reads a stored journal. Anything unreadable gives an empty journal, never a crash. */
+export function parseJournal(text: string | null): JournalEntry[] {
+	if (text === null) return [];
+	try {
+		const parsed = journalSchema.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : [];
+	} catch {
+		return [];
+	}
+}
+
+const HEADER = [
+	"id",
+	"issued_utc",
+	"strategy",
+	"version",
+	"side",
+	"reference",
+	"stop",
+	"target",
+	"rr",
+	"status",
+	"r",
+	"note",
+];
+
+function csvCell(v: string | number | null): string {
+	const s = v === null ? "" : String(v);
+	return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+}
+
+export function journalToCsv(journal: ReadonlyArray<JournalEntry>): string {
+	const rows = journal.map((e) =>
+		[
+			e.id,
+			new Date(e.signal.issuedAt + 1).toISOString(),
+			e.signal.strategy,
+			e.signal.strategyVersion,
+			e.signal.side,
+			e.signal.reference,
+			e.signal.stop,
+			e.signal.target,
+			e.signal.rr.toFixed(2),
+			e.status,
+			e.r,
+			e.note,
+		]
+			.map(csvCell)
+			.join(","),
+	);
+	return [HEADER.join(","), ...rows].join("\n");
+}
