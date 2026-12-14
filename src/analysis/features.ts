@@ -1,13 +1,15 @@
 import type { Candle } from "../core/types";
 import { atr, bollinger, dmi, ema, macd, rsi } from "../indicators";
 import type { StrategyParams } from "./params";
-import { aggregateH1ToH4, mapToClosedHigher } from "./timeframes";
+import { aggregate, mapToClosedHigher } from "./timeframes";
 
 export type Direction = "up" | "down" | "flat";
 
 /** Every value at index i is computed from H1 candles 0..i only. */
 export interface Features {
 	readonly candles: ReadonlyArray<Candle>;
+	/** Length of one candle in ms (1 hour by default). */
+	readonly stepMs: number;
 	readonly ema21: ReadonlyArray<number | null>;
 	readonly ema50: ReadonlyArray<number | null>;
 	readonly ema200: ReadonlyArray<number | null>;
@@ -22,7 +24,7 @@ export interface Features {
 	readonly macdHist: ReadonlyArray<number | null>;
 	/** Share of the last N ATR values that are <= the current one (0..1). */
 	readonly atrPercentile: ReadonlyArray<number | null>;
-	/** Direction of H4 EMA50 from the latest closed H4 candle. */
+	/** Direction of the higher timeframe's EMA50 (4x the candle length), latest closed candle. */
 	readonly h4Trend: ReadonlyArray<Direction | null>;
 }
 
@@ -57,13 +59,20 @@ function slopeDirection(
 	return "flat";
 }
 
-export function computeFeatures(candles: ReadonlyArray<Candle>, params: StrategyParams): Features {
+/** The higher timeframe used for confirmation is 4 times the candle length (H1 -> H4). */
+export const HIGHER_TF_FACTOR = 4;
+
+export function computeFeatures(
+	candles: ReadonlyArray<Candle>,
+	params: StrategyParams,
+	stepMs = 3_600_000,
+): Features {
 	const closes = candles.map((c) => c.close);
 	const d = dmi(candles, 14, 14);
 	const bb = bollinger(closes, 20, 2);
 	const atr14 = atr(candles, 14);
 
-	const h4 = aggregateH1ToH4(candles);
+	const h4 = aggregate(candles, stepMs, HIGHER_TF_FACTOR);
 	const h4Ema50 = ema(
 		h4.map((c) => c.close),
 		50,
@@ -73,6 +82,7 @@ export function computeFeatures(candles: ReadonlyArray<Candle>, params: Strategy
 
 	return {
 		candles,
+		stepMs,
 		ema21: ema(closes, 21),
 		ema50: ema(closes, 50),
 		ema200: ema(closes, 200),

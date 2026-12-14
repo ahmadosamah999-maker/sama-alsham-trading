@@ -23,8 +23,16 @@ export interface JournalEntry {
 
 export const JOURNAL_STORAGE_KEY = "sama.journal.v1";
 
+/** Candle length of a signal: the time from its close to its expiry. */
+export function signalStep(s: Signal): number {
+	return s.expiresAt - s.issuedAt - 1;
+}
+
 export function entryId(s: Signal): string {
-	return `${s.issuedAt}:${s.strategy}:${s.side}`;
+	const step = signalStep(s);
+	// Hourly ids keep their original form so journals saved before timeframes still match.
+	const tf = step === 3_600_000 ? "" : `:${step / 60_000}m`;
+	return `${s.issuedAt}:${s.strategy}:${s.side}${tf}`;
 }
 
 export function addSignal(
@@ -37,18 +45,22 @@ export function addSignal(
 	return [...journal, { id, signal, seenAt, status: "open", r: null, note: "" }];
 }
 
-/** Settles open entries whose outcome can now be read from closed candles. */
+/**
+ * Settles open entries whose outcome can now be read from closed candles.
+ * Only entries of the same timeframe as `candles` (stepMs) are touched.
+ */
 export function settle(
 	journal: ReadonlyArray<JournalEntry>,
 	candles: ReadonlyArray<Candle>,
 	params: StrategyParams,
 	costs: Costs,
+	stepMs = 3_600_000,
 ): JournalEntry[] {
 	const indexByOpen = new Map<number, number>();
 	for (const [i, c] of candles.entries()) indexByOpen.set(c.openTime, i);
 	return journal.map((e) => {
-		if (e.status !== "open") return e;
-		const idx = indexByOpen.get(e.signal.issuedAt + 1 - 3_600_000);
+		if (e.status !== "open" || signalStep(e.signal) !== stepMs) return e;
+		const idx = indexByOpen.get(e.signal.issuedAt + 1 - stepMs);
 		if (idx === undefined) return e;
 		// Re-anchor the signal on the current candle array (indices shift as history grows).
 		const res = resolveSignal(candles, { ...e.signal, index: idx }, costs, params.maxBarsInTrade);

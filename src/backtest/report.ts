@@ -48,8 +48,9 @@ export function evaluateStrategy(
 	params: StrategyParams,
 	costs: Costs,
 	riskFraction = 0.005,
+	stepMs = 3_600_000,
 ): StrategyReport {
-	const f = computeFeatures(candles, params);
+	const f = computeFeatures(candles, params, stepMs);
 	const split = splitByTime(candles.length, params.maxBarsInTrade);
 	const part = (range: SplitRange): PartReport => {
 		const result = runBacktest(candles, params, costs, range, f);

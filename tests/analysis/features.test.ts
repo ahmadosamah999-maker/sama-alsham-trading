@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeFeatures, slopeDirection, trailingPercentile } from "../../src/analysis/features";
 import { PARAMS_V1 } from "../../src/analysis/params";
-import { aggregateH1ToH4, mapToClosedHigher } from "../../src/analysis/timeframes";
+import { aggregate, aggregateH1ToH4, mapToClosedHigher } from "../../src/analysis/timeframes";
 import type { Candle } from "../../src/core/types";
 import { syntheticCandles } from "../fixtures/synthetic";
 
@@ -39,6 +39,20 @@ describe("aggregateH1ToH4", () => {
 		const h4 = aggregateH1ToH4(h1);
 		const map = mapToClosedHigher(h1, h4);
 		expect(map).toEqual([-1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, 2]);
+	});
+});
+
+describe("aggregate", () => {
+	it("works for any factor and rejects bad arguments", () => {
+		const h1 = syntheticCandles(6, 1, Date.UTC(2026, 11, 7, 0));
+		expect(aggregate(h1, HOUR, 2).map((c) => c.close)).toEqual([
+			h1[1]?.close,
+			h1[3]?.close,
+			h1[5]?.close,
+		]);
+		expect(aggregate(h1, HOUR, 1)).toEqual(h1);
+		expect(() => aggregate(h1, HOUR, 0)).toThrow(RangeError);
+		expect(() => aggregate(h1, 0, 2)).toThrow(RangeError);
 	});
 });
 

@@ -84,6 +84,21 @@ describe("journal", () => {
 		expect(j[0]).toMatchObject({ status: "cancelled", note: expect.stringMatching(/entry zone/) });
 	});
 
+	it("keeps timeframes apart", () => {
+		const fiveMin = { ...SIG, expiresAt: SIG.issuedAt + 1 + 300_000 };
+		expect(entryId(SIG)).toBe(`${SIG.issuedAt}:trend_pullback:long`);
+		expect(entryId(fiveMin)).toBe(`${SIG.issuedAt}:trend_pullback:long:5m`);
+		const j = addSignal(addSignal([], SIG, 0), fiveMin, 0);
+		expect(j).toHaveLength(2);
+		// Hourly candles settle only the hourly entry.
+		const after = bars([
+			[99, 101, 98, 100],
+			[100, 121, 99, 119],
+		]);
+		const settled = settle(j, after, PARAMS_V1, costs);
+		expect(settled.map((e) => e.status)).toEqual(["win", "open"]);
+	});
+
 	it("round-trips through storage and survives corrupt data", () => {
 		const j = addSignal([], SIG, 1);
 		expect(parseJournal(JSON.stringify(j))).toEqual(j);

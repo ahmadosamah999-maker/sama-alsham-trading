@@ -95,6 +95,7 @@ export function scene(s: Scene): Features {
 	});
 	return {
 		candles,
+		stepMs: HOUR,
 		ema21: fill<number | null>(s.ema21),
 		ema50: fill<number | null>(s.ema50, s.ema50Before),
 		ema200: fill<number | null>(s.ema200),

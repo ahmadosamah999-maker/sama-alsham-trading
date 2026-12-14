@@ -111,7 +111,7 @@ export function randomEntryBenchmark(args: {
 				atr,
 				regime: "unclear",
 				reasons: [],
-				expiresAt: c.closeTime + 1 + 3_600_000,
+				expiresAt: c.closeTime + 1 + features.stepMs,
 			};
 			const res = resolveSignal(visible, signal, costs, params.maxBarsInTrade);
 			if (res.kind === "trade") rs.push(res.trade.r);

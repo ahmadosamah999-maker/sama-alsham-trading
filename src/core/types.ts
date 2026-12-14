@@ -4,6 +4,9 @@
 
 /** Candle intervals used by the system. Values are Binance interval codes. */
 export const INTERVALS = {
+	"1m": 60_000,
+	"5m": 5 * 60_000,
+	"10m": 10 * 60_000,
 	"15m": 15 * 60_000,
 	"1h": 60 * 60_000,
 	"4h": 4 * 60 * 60_000,
@@ -11,6 +14,10 @@ export const INTERVALS = {
 } as const;
 
 export type Interval = keyof typeof INTERVALS;
+
+/** Timeframes the app analyses. 10m is built from 5m candles (Binance has no 10m). */
+export const TIMEFRAMES = ["1m", "5m", "10m", "15m", "1h"] as const;
+export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export interface Candle {
 	/** Start of the candle, UTC ms. Unique key of a candle. */

@@ -21,6 +21,7 @@ export default defineConfig({
 				"src/analysis/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/backtest/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/data/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
+				"src/ml/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/app/**.ts": { lines: 100, branches: 90, functions: 100, statements: 100 },
 			},
 		},

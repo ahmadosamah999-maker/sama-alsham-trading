@@ -75,7 +75,7 @@ export function decideAt(f: Features, i: number, p: StrategyParams): Decision {
 		entryZone: [c.close - p.entryZoneAtr * atr, c.close + p.entryZoneAtr * atr] as const,
 		atr,
 		regime,
-		expiresAt: c.closeTime + 1 + 3_600_000,
+		expiresAt: c.closeTime + 1 + f.stepMs,
 	};
 
 	if (regime === "strong_uptrend" || regime === "strong_downtrend") {
