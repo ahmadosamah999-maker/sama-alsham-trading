@@ -1,0 +1,31 @@
+name: Gold history (research data)
+
+# Manual only. Downloads long spot-gold history for offline research; nothing is deployed.
+on:
+  workflow_dispatch:
+    inputs:
+      end_date:
+        description: "Last date (YYYY-MM-DD)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm i --no-save --no-package-lock -E dukascopy-node@1.52.0
+      - run: node scripts/fetch-gold.mjs
+        env:
+          END_DATE: ${{ inputs.end_date }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gold-history
+          path: data/*.csv.gz
+          retention-days: 30
