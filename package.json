@@ -17,7 +17,8 @@
 		"coverage": "vitest run --coverage",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
-		"ci": "biome ci . && tsc --noEmit && vitest run --coverage"
+		"ci": "biome ci . && tsc --noEmit && vitest run --coverage",
+		"build:server": "node scripts/build-server.mjs"
 	},
 	"dependencies": {
 		"decimal.js": "10.6.0",
@@ -28,6 +29,7 @@
 		"@biomejs/biome": "2.6.11",
 		"@types/node": "24.19.5",
 		"@vitest/coverage-v8": "5.1.2",
+		"esbuild": "0.28.2",
 		"trading-signals": "8.4.1",
 		"typescript": "7.0.2",
 		"vite": "8.4.3",

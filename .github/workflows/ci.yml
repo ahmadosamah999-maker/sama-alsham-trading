@@ -26,3 +26,5 @@ jobs:
         run: npm run ci
       - name: Production build (PWA)
         run: npm run build
+      - name: Server bundle is up to date with the source
+        run: npm run build:server && git diff --exit-code server/dist

@@ -23,6 +23,7 @@ export default defineConfig({
 				"src/data/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/ml/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
 				"src/learning/**.ts": { lines: 100, branches: 95, functions: 100, statements: 100 },
+				"src/server/**.ts": { lines: 100, branches: 90, functions: 100, statements: 100 },
 				"src/app/**.ts": { lines: 100, branches: 90, functions: 100, statements: 100 },
 			},
 		},
