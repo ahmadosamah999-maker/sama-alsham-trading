@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { upcomingEvents } from "../analysis/news";
 import { STRATEGY_STATUS } from "../analysis/params";
 import * as fmt from "../app/format";
@@ -128,7 +129,15 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 					: "لا يوجد تحليل لليوم بعد: يظهر بعد أول نصف ساعة من بيانات وسيطك.",
 			);
 		case "/calc":
-			return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance));
+			return keep(
+				calcText(
+					text.trim().split(/\s+/).slice(1),
+					s.balance,
+					ctx.quote && isQuoteFresh(ctx.quote, ctx.now)
+						? Number(spreadOf(ctx.quote).toFixed(2))
+						: 0.35,
+				),
+			);
 		case "/offset":
 			return keep("لم يعد هذا مطلوباً: الأسعار تأتي من وسيطك في MT4 مباشرة، بلا فرق.");
 		case "/price":
@@ -144,40 +153,61 @@ const CALC_HELP = [
 	"🧮 <b>حاسبة اللوت والخسارة</b>",
 	"اكتب: <code>/calc الدخول الوقف الرصيد المخاطرة%</code>",
 	"مثال: <code>/calc 3697 3712 10000 1</code>",
-	"الرصيد اختياري إذا حفظته بـ /balance، والمخاطرة 1% إذا لم تكتبها.",
+	"الرصيد اختياري إذا حفظته بـ /balance. المخاطرة 1% إذا لم تكتبها، ولا تتجاوز 1%.",
 ].join("\n");
 
+/** The calculator never sizes a trade above this share of the balance. */
+export const CALC_MAX_RISK_PCT = 1;
+/** Ounces per MT4 gold lot. */
+const OZ_PER_LOT = 100;
+
 /**
- * Lot size and money at risk for a trade the user plans: the stop distance in dollars per
- * ounce × 100 ounces per lot (MT4 gold), rounded DOWN to 0.01 lot so the risk is never more
- * than asked. The spread is not included: keep a little margin.
+ * Lot size and money at risk for a trade the user plans, in exact decimals: the loss per
+ * ounce is the stop distance PLUS the broker's spread (paid on the way in and out) and any
+ * commission per lot, × 100 ounces per lot; the lot is rounded DOWN to 0.01 so the risk is
+ * never more than asked, and the risk is capped at 1% of the balance.
  */
-export function calcText(args: ReadonlyArray<string>, savedBalance: string | null): string {
-	const num = (x: string | undefined) =>
-		x === undefined ? Number.NaN : Number(x.replace(",", "."));
-	const entry = num(args[0]);
-	const stop = num(args[1]);
-	const balance = num(args[2] ?? savedBalance ?? undefined);
-	const riskPct = args[3] === undefined ? 1 : num(args[3]);
-	if (![entry, stop, balance, riskPct].every((x) => Number.isFinite(x) && x > 0) || entry === stop)
-		return CALC_HELP;
-	if (riskPct > 10)
-		return "⚠️ المخاطرة أكبر من 10% في صفقة واحدة تمحو الحساب بسرعة. اختر 0.5% إلى 2%.";
-	const dist = Math.abs(entry - stop);
-	const riskUsd = (balance * riskPct) / 100;
-	const lots = Math.floor((riskUsd / (dist * 100)) * 100 + 1e-9) / 100;
-	const long = stop < entry;
-	const at = (r: number) => (long ? entry + r * dist : entry - r * dist).toFixed(2);
-	if (lots < 0.01)
-		return `⚠️ الرصيد ${balance}$ بمخاطرة ${riskPct}% (${riskUsd.toFixed(2)}$) لا يكفي لأصغر حجم 0.01 لوت مع وقف يبعد ${dist.toFixed(2)}$. قرّب الوقف أو لا تدخل.`;
-	const loss = lots * 100 * dist;
+export function calcText(
+	args: ReadonlyArray<string>,
+	savedBalance: string | null,
+	spread = 0.35,
+	commissionPerLot = 0,
+): string {
+	const dec = (x: string | undefined) => {
+		if (x === undefined) return null;
+		try {
+			const d = new Decimal(x.replace(",", "."));
+			return d.isFinite() && d.gt(0) ? d : null;
+		} catch {
+			return null;
+		}
+	};
+	const entry = dec(args[0]);
+	const stop = dec(args[1]);
+	const balance = dec(args[2] ?? savedBalance ?? undefined);
+	const riskPct = args[3] === undefined ? new Decimal(CALC_MAX_RISK_PCT) : dec(args[3]);
+	if (!entry || !stop || !balance || !riskPct || entry.eq(stop)) return CALC_HELP;
+	if (riskPct.gt(CALC_MAX_RISK_PCT))
+		return `⚠️ الحاسبة لا تتجاوز ${CALC_MAX_RISK_PCT}% من الرصيد في الصفقة الواحدة: صفقات متتالية بمخاطرة أكبر تمحو الحساب. اكتب مخاطرة بين 0.25 و${CALC_MAX_RISK_PCT}.`;
+	const dist = entry.minus(stop).abs();
+	const perLot = dist.plus(spread).times(OZ_PER_LOT).plus(commissionPerLot);
+	const riskUsd = balance.times(riskPct).div(100);
+	const lots = riskUsd.div(perLot).times(100).floor().div(100);
+	const long = stop.lt(entry);
+	const at = (r: number) =>
+		(long ? entry.plus(dist.times(r)) : entry.minus(dist.times(r))).toFixed(2);
+	if (lots.lt(0.01))
+		return `⚠️ الرصيد ${balance.toString()}$ بمخاطرة ${riskPct.toString()}% (${riskUsd.toFixed(2)}$) لا يكفي لأصغر حجم 0.01 لوت مع وقف يبعد ${dist.toFixed(2)}$ والسبريد. قرّب الوقف أو لا تدخل.`;
+	const loss = lots.times(perLot);
+	const gain = (r: number) =>
+		lots.times(dist.times(r).minus(spread).times(OZ_PER_LOT)).minus(lots.times(commissionPerLot));
 	return [
-		`🧮 <b>${long ? "شراء" : "بيع"} · الدخول ${entry.toFixed(2)} · الوقف ${stop.toFixed(2)}</b>`,
-		`الحجم: <b>${lots.toFixed(2)} لوت</b> (مخاطرة ${riskPct}% من ${balance}$)`,
-		`الخسارة عند الوقف: <b>${loss.toFixed(2)}$</b>`,
-		`الربح عند 1R (${at(1)}): +${loss.toFixed(2)}$`,
-		`الربح عند 2R (${at(2)}): +${(2 * loss).toFixed(2)}$`,
-		"<i>بدون السبريد: اترك هامشاً صغيراً.</i>",
+		`🧮 <b>${long ? "🟢 شراء" : "🔴 بيع"} · الدخول ${entry.toFixed(2)} · الوقف ${stop.toFixed(2)}</b>`,
+		`الحجم: <b>${lots.toFixed(2)} لوت</b> (مخاطرة ${riskPct.toString()}% من ${balance.toString()}$)`,
+		`الخسارة عند الوقف: <b>${loss.toFixed(2)}$</b> (مع السبريد ${spread.toFixed(2)}$)`,
+		`الربح عند 1R (${at(1)}): +${gain(1).toFixed(2)}$`,
+		`الربح عند 2R (${at(2)}): +${gain(2).toFixed(2)}$`,
+		`<i>السبريد من وسيطك الآن${commissionPerLot ? ` والعمولة ${commissionPerLot}$ للوت` : ""}. الحد الأقصى للمخاطرة ${CALC_MAX_RISK_PCT}%.</i>`,
 	].join("\n");
 }
 

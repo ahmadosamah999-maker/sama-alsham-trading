@@ -69,14 +69,16 @@ export interface SignalMessageInput {
 	readonly size?: string;
 	/** When the message actually left the server, to the second. */
 	readonly sent?: string;
+	/** Reward/risk from the worst entry after the spread (analysis/quality). */
+	readonly effectiveRR?: number;
 	/** Market context at the signal (bias, session, volatility, levels), one line each. */
 	readonly context?: ReadonlyArray<string>;
 }
 
 const TIER_AR = {
-	green: "⭐ رئيسية",
-	yellow: "🔸 متوسطة الثقة",
-	hot: "🔥 فرصة ذهبية (تجريبية)",
+	green: "⭐ القواعد الأصلية",
+	yellow: "🔸 نمط فني",
+	hot: "🔥 من مستويات اليوم (لم يُختبر)",
 } as const;
 const GRADE_AR = { A: "A قوية", B: "B جيدة", C: "C ضعيفة" } as const;
 
@@ -91,15 +93,20 @@ export const breakEven = (rr: number) => 1 / (1 + rr);
 export function signalMessage(m: SignalMessageInput): string {
 	const s = m.signal;
 	const buy = s.side === "long";
+	// The breakout rules failed 3 of their tests: said plainly where its family is named.
+	const family =
+		s.strategy === "breakout" ? "🔸 اختراق (سقط في 3 فحوص)" : s.tier ? TIER_AR[s.tier] : "";
 	const pros = (s.factors ?? []).filter((f) => f.weight > 0);
 	const cons = (s.factors ?? []).filter((f) => f.weight < 0);
 	const notes = (s.factors ?? []).filter((f) => f.weight === 0);
+	// What the signal is really worth: from the worst entry, after the spread.
+	const rr = m.effectiveRR ?? s.rr;
 	const odds = s.odds
-		? `🤖 احتمال النجاح المقدّر: <b>${Math.round(s.odds.p * 100)}%</b> (من ${s.odds.n} صفقة سابقة؛ التعادل يحتاج ${Math.round(breakEven(s.rr) * 100)}%)`
-		: `🤖 احتمال النجاح: غير محسوب بعد (التعادل يحتاج ${Math.round(breakEven(s.rr) * 100)}%)`;
+		? `📊 سجل هذا النوع: <b>${Math.round(s.odds.p * 100)}%</b> صفقات رابحة من ${s.odds.n} (نسبة ماضية، لا احتمال مضمون؛ التعادل يحتاج ${Math.round(breakEven(rr) * 100)}%)`
+		: `📊 سجل هذا النوع: لا يوجد بعد (التعادل يحتاج ${Math.round(breakEven(rr) * 100)}%)`;
 	const details = [
 		`${escapeHtml(s.pattern ?? m.strategy)} · فريم ${escapeHtml(m.timeframe)}`,
-		`العائد/المخاطرة 1:${s.rr.toFixed(2)}`,
+		`العائد/المخاطرة 1:${s.rr.toFixed(2)} من سعر الإشارة · 1:${rr.toFixed(2)} من أسوأ دخول بعد السبريد`,
 		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
 		...notes.map((f) => `• ${escapeHtml(f.text)}`),
 		...(m.context ?? []).map((c) => escapeHtml(c)),
@@ -109,7 +116,8 @@ export function signalMessage(m: SignalMessageInput): string {
 		"تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.",
 	];
 	return [
-		`${s.tier === "hot" ? "🔥 <b>فرصة ذهبية" : "🚨 <b>إشارة دخول"}: ${buy ? "🟢 شراء" : "🔴 بيع"} الذهب</b>`,
+		// Calm, honest wording: every family is experimental until it passes the tests.
+		`🧪 <b>إشارة تجريبية: ${buy ? "🟢 شراء" : "🔴 بيع"} الذهب</b>`,
 		[
 			s.tier ? TIER_AR[s.tier] : "",
 			s.grade ? `الدرجة ${GRADE_AR[s.grade]}` : "",
@@ -118,7 +126,7 @@ export function signalMessage(m: SignalMessageInput): string {
 			.filter(Boolean)
 			.join(" · "),
 		"",
-		`▶️ ادخل الآن بين <code>${escapeHtml(m.zone[0])}</code> و <code>${escapeHtml(m.zone[1])}</code>`,
+		`منطقة الدخول: <code>${escapeHtml(m.zone[0])}</code> – <code>${escapeHtml(m.zone[1])}</code>`,
 		`🛑 وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
 		`🎯 الهدف: <code>${escapeHtml(m.target)}</code>${s.manage ? " (بعيد: غالباً تُغلق بالوقف المتحرك)" : ""}`,
 		...(s.manage
@@ -136,7 +144,11 @@ export function signalMessage(m: SignalMessageInput): string {
 		...(pros.length + cons.length ? [] : [`• ${escapeHtml(s.reasons[0] ?? m.strategy)}`]),
 		"",
 		`<blockquote expandable>${details.join("\n")}</blockquote>`,
-		...(STRATEGY_STATUS.accepted ? [] : [`<i>${escapeHtml(STRATEGY_STATUS.warning)}</i>`]),
+		...(STRATEGY_STATUS.accepted
+			? []
+			: [
+					"<i>تجريبية، ليست توصية: لم تثبت أي من قواعد الإشارات ربحاً بعد. القرار لك، وللحساب التجريبي.</i>",
+				]),
 	].join("\n");
 }
 

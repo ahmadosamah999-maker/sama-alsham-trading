@@ -11,7 +11,7 @@ export const STRATEGY_AR = {
 	mean_reversion: "ارتداد من حد Bollinger",
 	pattern: "نمط فني",
 	breakout: "اختراق مع وقف متحرك",
-	day_setup: "فرصة ذهبية من مستويات اليوم",
+	day_setup: "تنبيه من مستويات اليوم",
 } as const;
 
 export const STATUS_AR = {

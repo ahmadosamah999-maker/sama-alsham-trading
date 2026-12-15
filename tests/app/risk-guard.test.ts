@@ -119,16 +119,30 @@ describe("guardState", () => {
 });
 
 describe("exposureBlock", () => {
-	it("caps total open risk across timeframes and refuses opposite trades", async () => {
-		const { exposureBlock, EXPOSURE } = await import("../../src/app/risk-guard");
+	it("caps the total open risk at 1% across timeframes and families, and refuses opposite trades", async () => {
+		const { exposureBlock, riskOfSignal, stillOpen } = await import("../../src/app/risk-guard");
 		const now = WED + 2 * HOUR;
 		const open = entry(WED + HOUR, null);
-		expect(exposureBlock([], "long", now)).toBeNull();
-		expect(exposureBlock([open], "long", now)).toBeNull();
-		expect(exposureBlock([open, entry(WED + HOUR + 1, null)], "long", now)).toContain("الحد");
-		expect(exposureBlock([open], "short", now)).toContain("المعاكس");
-		// Closed and stale entries do not count.
-		expect(exposureBlock([entry(WED, -1), entry(WED, -1)], "short", now)).toBeNull();
-		expect(exposureBlock([open], "short", WED + HOUR + EXPOSURE.staleMs)).toBeNull();
+		const sig = (side: "long" | "short", strategy: Signal["strategy"] = "trend_pullback") =>
+			({ ...open.signal, side, strategy }) as Signal;
+		expect(exposureBlock([], sig("long"), now)).toBeNull();
+		// 0.5% open + 0.5% new = 1%: allowed. A third one is not.
+		expect(exposureBlock([open], sig("long"), now)).toBeNull();
+		expect(exposureBlock([open, entry(WED + HOUR + 1, null)], sig("long"), now)).toContain(
+			"تتجاوز الحد 1%",
+		);
+		// The experimental breakout carries half the risk: 0.5% + 0.25% + 0.25% fits.
+		const b = { ...open, signal: sig("long", "breakout") };
+		expect(riskOfSignal(b.signal)).toBe(0.0025);
+		expect(exposureBlock([open, b], sig("long", "breakout"), now)).toBeNull();
+		expect(exposureBlock([open], sig("short"), now)).toContain("المعاكس");
+		// Settled entries do not count; an old open one counts until its time limit passes.
+		expect(exposureBlock([entry(WED, -1), entry(WED, -1)], sig("short"), now)).toBeNull();
+		const life = (24 + 1) * HOUR;
+		expect(stillOpen(open, WED + HOUR + life - 1)).toBe(true);
+		expect(stillOpen(open, WED + HOUR + life)).toBe(false);
+		expect(stillOpen({ ...open, signal: { ...open.signal, maxBars: 48 } }, WED + HOUR + life)).toBe(
+			true,
+		);
 	});
 });

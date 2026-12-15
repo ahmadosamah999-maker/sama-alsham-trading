@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { breakoutAt } from "../../src/analysis/breakout";
+import type { Signal } from "../../src/analysis/decide";
 import { marketReport } from "../../src/analysis/market-report";
 import { PARAMS_V1 } from "../../src/analysis/params";
 import { readPatterns } from "../../src/analysis/setups";
@@ -21,11 +22,13 @@ import {
 	FEED_DOWN_MS,
 	KEYS_TEXT,
 	lastClosedOpen,
+	MAX_JOURNAL,
 	parseSettings,
 	parseState,
 	perLotLine,
 	resultText,
 	runOnce,
+	sendBlock,
 	shockText,
 	signalText,
 	stopText,
@@ -138,11 +141,12 @@ describe("runOnce", () => {
 				return true;
 			},
 			timeframes: ["1h"] as const,
+			greenTimeframes: ["1h"] as const,
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(messages[0]).toBe(WELCOME);
 		expect(messages[1]).toBe(KEYS_TEXT);
-		const sig = messages.find((m) => m.includes("إشارة دخول"));
+		const sig = messages.find((m) => m.includes("إشارة تجريبية"));
 		expect(sig).toContain("سعر وسيطك في MT4");
 		expect(sig).toContain("0.30$");
 		expect(r1.state.journal).toHaveLength(1);
@@ -177,6 +181,7 @@ describe("runOnce", () => {
 					return true;
 				},
 				timeframes: ["1h"],
+				greenTimeframes: ["1h"],
 			},
 		);
 		// The market report is kept for the page; Telegram gets the "gold today" report instead.
@@ -193,6 +198,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = later),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(r.state.lastBar["1h"]).toBeUndefined();
 		expect(r.log).toContain("1h: waiting for the newest candle");
@@ -213,6 +219,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = now),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(reads).toBe(0);
 		expect(idle.state.lastBar).toEqual({});
@@ -223,6 +230,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = now + 5 * HOUR),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(stale.state.decisions["1h"]?.kind).toBe("bad_data");
 		const empty = await runOnce(EMPTY_STATE, {
@@ -231,6 +239,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = now),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(empty.state.decisions["1h"]?.kind).toBe("bad_data");
 		const broken = await runOnce(EMPTY_STATE, {
@@ -239,6 +248,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = now),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(broken.log.some((l) => l.includes("database down"))).toBe(true);
 	});
@@ -259,6 +269,7 @@ describe("runOnce", () => {
 			now: () => (clockNow = now),
 			send: async () => true,
 			timeframes: ["1h"],
+			greenTimeframes: ["1h"],
 		});
 		expect(r.state.lastBar["1h"]).toBe(last.openTime);
 		expect(r.log.some((l) => l.includes("context down"))).toBe(true);
@@ -276,13 +287,14 @@ describe("runOnce", () => {
 				return ok;
 			},
 			timeframes: ["1h"] as const,
+			greenTimeframes: ["1h"] as const,
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(r1.state.sent).toEqual([]);
 		expect(r1.log.some((l) => l.startsWith("send failed"))).toBe(true);
 		ok = true;
 		const r2 = await runOnce(r1.state, deps);
-		expect(sent.some((m) => m.includes("إشارة دخول"))).toBe(true);
+		expect(sent.some((m) => m.includes("إشارة تجريبية"))).toBe(true);
 		expect(r2.state.sent.some((k) => k.startsWith("sig:"))).toBe(true);
 	});
 
@@ -499,6 +511,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 					return true;
 				},
 				timeframes: ["1h"],
+				greenTimeframes: ["1h"],
 				...patch,
 			},
 		).then((r) => ({ ...r, messages }));
@@ -509,8 +522,8 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const e = r.state.journal[0] as JournalEntry;
 		expect(e.signal.tier).toBe("green");
 		expect(e.signal.grade).toMatch(/[ABC]/);
-		const text = r.messages.find((m) => m.includes("⭐ رئيسية")) as string;
-		expect(text).toContain("احتمال النجاح المقدّر");
+		const text = r.messages.find((m) => m.includes("⭐ القواعد الأصلية")) as string;
+		expect(text).toContain("سجل هذا النوع");
 		expect(text).toContain("الميل العام");
 		// The page's report carries the patterns of the candle.
 		expect(Array.isArray(r.state.reports["1h"]?.patterns)).toBe(true);
@@ -586,6 +599,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				quote: quoteAt(now),
 				now: () => (clockNow = now),
 				timeframes: ["1h"],
+				greenTimeframes: ["1h"],
 				claim: async (k) => {
 					claimed.push(k);
 					return !k.startsWith("welcome");
@@ -593,7 +607,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				release: async (k) => {
 					released.push(k);
 				},
-				send: async (m) => !m.includes("⭐ رئيسية"),
+				send: async (m) => !m.includes("⭐ القواعد الأصلية"),
 			},
 		);
 		// A message someone else already claimed is marked sent without sending it again.
@@ -721,30 +735,9 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	});
 
 	it("can send a 🟡 pattern signal when one is graded A or B", async () => {
-		// In the fixture (seed 5), the candle ending the first 1881 sends a graded 🟡 setup on
-		// 1h. Checked here directly, so the test fails loudly if the fixture or rules change.
-		const found = 1881;
-		const at = all.slice(0, found);
-		const t0 = (at.at(-1) as Candle).closeTime + 1;
-		const rd = readPatterns({
-			candles: at.slice(-1500),
-			tf: "1h",
-			stepMs: HOUR,
-			costs: brokerCosts(quoteAt(t0), t0),
-			maxBars: 24,
-			report: marketReport(
-				"1h",
-				{
-					"5m": at.slice(-300),
-					"15m": at.slice(-300),
-					"1h": at.slice(-600),
-					"4h": at.slice(-300),
-					"1d": at.slice(-120),
-				},
-				t0,
-			),
-		});
-		expect(rd.setups.some((s) => s.send)).toBe(true);
+		// In the fixture (seed 5), the candle ending the first 1623 sends a graded 🟡 setup on
+		// 1h that also passes every live gate (news, exposure, R:R after the spread).
+		const found = 1623;
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
@@ -755,6 +748,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				now: () => (clockNow = t),
 				send: async () => true,
 				timeframes: ["1h"],
+				greenTimeframes: ["1h"],
 			},
 		);
 		const yellow = r.state.journal.find((e) => e.signal.tier === "yellow");
@@ -824,6 +818,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 					return true;
 				},
 				timeframes: ["1h"],
+				greenTimeframes: ["1h"],
 			},
 		);
 		const b = r.state.journal.find((e) => e.signal.strategy === "breakout");
@@ -976,13 +971,104 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		const day = messages.find((m) => m.startsWith("📊 <b>الذهب اليوم")) as string;
 		expect(day).toContain("📖 <b>قصة اليوم:</b>");
 		expect(r.state.day?.report.open).toBe((c5[300] as Candle).open);
-		const hot = r.state.journal.find((e) => e.signal.tier === "hot");
-		expect(hot?.signal).toMatchObject({ strategy: "day_setup", side: "long", maxBars: 24 });
-		expect(messages.some((m) => m.startsWith("🔥 <b>فرصة ذهبية: 🟢 شراء الذهب</b>"))).toBe(true);
+		// The rejection is found, but graded C: like every family it must pass the same gate
+		// (audit phase 3), so it is logged and not sent.
+		expect(r.log.some((l) => /🔥 long C held back: grade/.test(l))).toBe(true);
+		expect(r.state.journal.some((e) => e.signal.tier === "hot")).toBe(false);
+		expect(messages.some((m) => m.includes("إشارة تجريبية"))).toBe(false);
 		// The day report is kept: parsed back from storage, it serves /scan.
 		expect(parseState(JSON.parse(JSON.stringify(r.state))).day?.report.at).toBe(
 			r.state.day?.report.at,
 		);
 		expect(parseState({ day: { report: 1 } }).day).toBeNull();
+	});
+});
+
+describe("journal integrity on the server", () => {
+	it("reports damaged entries and archives old settled ones instead of deleting them", async () => {
+		const t = Date.UTC(2026, 11, 14, 12);
+		const settled = (k: number): JournalEntry => ({
+			id: `s${k}`,
+			signal: openSignal("long", k) as JournalEntry["signal"],
+			seenAt: 0,
+			status: "win",
+			r: 1,
+			note: "",
+		});
+		const raw = {
+			journal: [...Array.from({ length: MAX_JOURNAL + 3 }, (_, k) => settled(k)), { id: "broken" }],
+		};
+		const state = parseState(JSON.parse(JSON.stringify(raw)));
+		expect(state.journal).toHaveLength(MAX_JOURNAL + 3);
+		const r = await runOnce(
+			{ ...state, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
+			{
+				source: fakeSource(() => []),
+				quote: null,
+				now: () => (clockNow = t),
+				send: async () => true,
+				timeframes: [],
+			},
+		);
+		expect(r.log[0]).toContain("1 damaged");
+		expect(r.archived.map((e) => e.id)).toEqual(["s0", "s1", "s2"]);
+		expect(r.state.journal).toHaveLength(MAX_JOURNAL);
+		expect(r.state.journalDropped).toBe(0);
+	});
+});
+
+describe("one send gate for every family (review phase 3)", () => {
+	// Wednesday 10:00 UTC: market open, away from the daily break.
+	const at = Date.UTC(2026, 11, 16, 10);
+	const sig = (over: Partial<Signal> = {}): Signal =>
+		({
+			strategy: "pattern",
+			strategyVersion: "1.0.0",
+			side: "long",
+			index: 0,
+			issuedAt: at - 1,
+			reference: 4000,
+			entryZone: [3999, 4001],
+			stop: 3990,
+			target: 4030,
+			atr: 10,
+			factors: [],
+			tier: "yellow",
+			grade: "B",
+			...over,
+		}) as Signal;
+	const setup = (s: Signal, send = true, grade: "A" | "B" | null = "B") => ({
+		signal: s,
+		send,
+		graded: { score: 3, grade, factors: [] },
+	});
+	const ctx = { journal: [], now: at + 60_000, shockUntil: 0, spread: 0.3, events: [] };
+
+	it("sends a good signal of each family, and holds each for the same reasons", () => {
+		for (const over of [
+			{ tier: "green" as const, strategy: "trend_pullback" as const },
+			{ tier: "yellow" as const },
+			{ tier: "hot" as const, strategy: "day_setup" as const },
+			{ tier: "yellow" as const, strategy: "breakout" as const },
+		]) {
+			const s = sig(over);
+			expect(sendBlock(setup(s), "15m", ctx)).toBeNull();
+			expect(sendBlock(setup(s, false), "15m", ctx)).toContain("grade");
+			expect(sendBlock(setup(s, true, null), "15m", ctx)).toContain("grade");
+			const news = [{ at: at + 10 * 60_000, kind: "cpi" as const, title: "CPI" }];
+			expect(sendBlock(setup(s), "15m", { ...ctx, events: news })).toBe("news CPI");
+			expect(sendBlock(setup(s), "15m", { ...ctx, shockUntil: at + HOUR })).toBe("shock");
+			expect(sendBlock(setup({ ...s, target: 4005 }), "15m", ctx)).toContain("العائد بعد السبريد");
+		}
+	});
+
+	it("holds signals when the market is closed or at its daily break", () => {
+		const saturday = Date.UTC(2026, 11, 19, 10);
+		expect(sendBlock(setup(sig({ issuedAt: saturday })), "15m", ctx)).toBe(
+			"market closing or closed",
+		);
+		// 17:00 New York is the broker's daily break.
+		const brk = Date.UTC(2026, 11, 16, 22);
+		expect(sendBlock(setup(sig({ issuedAt: brk })), "15m", ctx)).toBe("market closing or closed");
 	});
 });

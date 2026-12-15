@@ -33,9 +33,11 @@ import {
 import * as fmt from "./format";
 import {
 	addSignal,
+	capJournal,
 	JOURNAL_STORAGE_KEY,
 	type JournalEntry,
 	journalToCsv,
+	PAGE_JOURNAL_MAX,
 	parseJournal,
 	settle,
 	signalStep,
@@ -181,7 +183,7 @@ const STRATEGY_AR: Record<Signal["strategy"], string> = {
 	mean_reversion: "ارتداد من حدود Bollinger",
 	pattern: "نمط فني",
 	breakout: "اختراق مع وقف متحرك",
-	day_setup: "فرصة ذهبية من مستويات اليوم",
+	day_setup: "تنبيه من مستويات اليوم",
 };
 
 function levelsOf(s: Signal) {
@@ -760,7 +762,7 @@ async function loadFeed() {
 	$("srv-summary").innerHTML =
 		shock +
 		(s.signals
-			? `${fmt.escNums(`إشارات الخادم: ${s.signals} · مغلقة: ${s.closed} · رابحة: ${s.wins} · المجموع ${fmt.r(s.totalR)}`)}<br>${fmt.escNums(`🟢 الرئيسية: ${tierSum("green")}`)}<br>${fmt.escNums(`🟡 متوسطة الثقة: ${tierSum("yellow")}`)}<br>${fmt.escNums(`🔥 الفرص الذهبية: ${tierSum("hot")}`)}`
+			? `${fmt.escNums(`إشارات الخادم: ${s.signals} · مغلقة: ${s.closed} · رابحة: ${s.wins} · المجموع ${fmt.r(s.totalR)}`)}<br>${fmt.escNums(`⭐ القواعد الأصلية: ${tierSum("green")}`)}<br>${fmt.escNums(`🔸 الأنماط والاختراق: ${tierSum("yellow")}`)}<br>${fmt.escNums(`🔥 تنبيهات مستويات اليوم: ${tierSum("hot")}`)}`
 			: "لم يرسل الخادم أي إشارة بعد. يرسل فقط حين تجتمع كل الشروط.");
 	const rows = [...feed.journal]
 		.reverse()
@@ -789,6 +791,7 @@ function applySnapshot(s: Snapshot) {
 		journal = addSignal(journal, sig, Date.now());
 		if (journal.length > sizeBefore) maybeNotify(sig);
 	}
+	journal = capJournal(journal, PAGE_JOURNAL_MAX).kept;
 	store.set(JOURNAL_STORAGE_KEY, JSON.stringify(journal));
 	renderGuard();
 	renderEvents();

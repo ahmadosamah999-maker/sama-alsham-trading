@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Signal } from "../../src/analysis/decide";
 import { PARAMS_V1 } from "../../src/analysis/params";
-import { addSignal, entryId, journalToCsv, parseJournal, settle } from "../../src/app/journal";
+import {
+	addSignal,
+	capJournal,
+	entryId,
+	journalToCsv,
+	PAGE_JOURNAL_MAX,
+	parseJournal,
+	parseJournalReport,
+	settle,
+} from "../../src/app/journal";
 import type { Candle } from "../../src/core/types";
 
 const HOUR = 3_600_000;
@@ -125,5 +134,81 @@ describe("journal", () => {
 		expect(csv[1]).toBe(
 			`${entryId(SIG)},2026-12-09T01:00:00.000Z,trend_pullback,1.0.0,long,100,90,120,2.00,open,,"said ""hi"", ok"`,
 		);
+	});
+});
+
+describe("journal integrity (review phase 1)", () => {
+	const families: Signal[] = [
+		{ ...SIG, tier: "green", grade: "B", odds: { p: 0.38, n: 512 } },
+		{
+			...SIG,
+			strategy: "pattern",
+			tier: "yellow",
+			grade: "A",
+			pattern: "قمة مزدوجة",
+			factors: [{ key: "bias", text: "معك", weight: 1 }],
+		},
+		{
+			...SIG,
+			strategy: "breakout",
+			tier: "yellow",
+			manage: { breakevenR: 1, trailAtr: 2 },
+			maxBars: 48,
+			odds: { p: 0.26, n: 1515 },
+			pattern: "اختراق مع وقف متحرك",
+		},
+		{ ...SIG, strategy: "day_setup", tier: "hot", maxBars: 24, pattern: "رفض ثانٍ عند قاع اليوم" },
+	];
+
+	it("saves and reloads every family without changing a field", () => {
+		let j: ReturnType<typeof parseJournal> = [];
+		for (const s of families) j = addSignal(j, s, 1, { feeRate: 0, slippage: 0.2 });
+		const withExtras = j.map((e, k) =>
+			k === 2
+				? { ...e, lastStop: 101.5 }
+				: k === 3
+					? { ...e, why: [{ key: "news", text: "CPI" }] }
+					: e,
+		);
+		expect(parseJournal(JSON.stringify(withExtras))).toEqual(withExtras);
+	});
+
+	it("keeps two setups of the same family on one candle apart", () => {
+		const a = { ...families[1], pattern: "قمة مزدوجة", stop: 110 } as Signal;
+		const b = { ...families[1], pattern: "رأس وكتفان", stop: 112 } as Signal;
+		const j = addSignal(addSignal([], a, 1), b, 1);
+		expect(j).toHaveLength(2);
+		expect(entryId(a)).not.toBe(entryId(b));
+		// The tested 🟢 ids keep their original form.
+		expect(entryId(SIG)).toBe(`${SIG.issuedAt}:trend_pullback:long`);
+	});
+
+	it("sets aside a damaged entry instead of losing the whole history", () => {
+		const j = addSignal([], families[0] as Signal, 1);
+		const text = JSON.stringify([
+			...j,
+			{ id: "broken" },
+			...addSignal([], families[1] as Signal, 1),
+		]);
+		expect(parseJournalReport(text)).toMatchObject({ dropped: 1 });
+		expect(parseJournal(text)).toHaveLength(2);
+		expect(parseJournalReport("{")).toEqual({ entries: [], dropped: 1 });
+		expect(parseJournalReport('{"a":1}')).toEqual({ entries: [], dropped: 1 });
+		expect(parseJournalReport(null)).toEqual({ entries: [], dropped: 0 });
+	});
+
+	it("caps a journal without ever dropping an open entry", () => {
+		const open = (id: string) => ({
+			...(addSignal([], SIG, 1)[0] as ReturnType<typeof parseJournal>[number]),
+			id,
+		});
+		const done = (id: string) => ({ ...open(id), status: "win" as const, r: 1 });
+		const j = [done("a"), open("b"), done("c"), done("d")];
+		const r = capJournal(j, 2);
+		expect(r.removed.map((e) => e.id)).toEqual(["a", "c"]);
+		expect(r.kept.map((e) => e.id)).toEqual(["b", "d"]);
+		expect(capJournal(j, 10).removed).toEqual([]);
+		expect(capJournal([open("x"), open("y")], 1).kept).toHaveLength(2);
+		expect(PAGE_JOURNAL_MAX).toBeGreaterThan(100);
 	});
 });

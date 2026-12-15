@@ -151,27 +151,43 @@ export function guardState(
 }
 
 /**
- * Total risk across timeframes. Each signal risks 0.5%; the 5m, 15m and 1h analysts work
- * independently, so without a cap they could stack several trades on the same gold move.
- * At most two signals may be open at once (1% total risk), and never one against another.
+ * Total risk across timeframes and families. Each signal carries its own risk (0.5%, the
+ * experimental breakout 0.25%); the analysts work independently, so without a cap they
+ * could stack several trades on the same gold move. The open risk plus the new signal's may
+ * not exceed 1%, and never two trades against each other.
+ *
+ * "Open" means open in fact: not settled and still inside its time limit (maxBars candles
+ * after the signal), however old the signal is.
  */
 export const EXPOSURE = {
-	maxOpen: 2,
-	/** An entry still "open" after this long is stale data, not a live trade. */
-	staleMs: 2 * DAY,
+	maxRisk: 0.01,
+	defaultRisk: 0.005,
+	breakoutRisk: 0.0025,
+	/** Candles in a trade when a signal does not say (the strategy parameters' limit). */
+	defaultMaxBars: 24,
 } as const;
+
+export const riskOfSignal = (s: JournalEntry["signal"]) =>
+	s.strategy === "breakout" ? EXPOSURE.breakoutRisk : EXPOSURE.defaultRisk;
+
+/** Whether an entry can still be a live trade at `now`. */
+export function stillOpen(e: JournalEntry, now: number): boolean {
+	if (e.status !== "open") return false;
+	const step = e.signal.expiresAt - (e.signal.issuedAt + 1);
+	const life = ((e.signal.maxBars ?? EXPOSURE.defaultMaxBars) + 1) * step;
+	return now < e.signal.issuedAt + 1 + life;
+}
 
 export function exposureBlock(
 	journal: ReadonlyArray<JournalEntry>,
-	side: "long" | "short",
+	signal: JournalEntry["signal"],
 	now: number,
 ): string | null {
-	const open = journal.filter(
-		(e) => e.status === "open" && now - (e.signal.issuedAt + 1) < EXPOSURE.staleMs,
-	);
-	if (open.some((e) => e.signal.side !== side))
+	const open = journal.filter((e) => stillOpen(e, now));
+	if (open.some((e) => e.signal.side !== signal.side))
 		return "توجد إشارة مفتوحة في الاتجاه المعاكس: لا تُفتح صفقتان متعاكستان";
-	if (open.length >= EXPOSURE.maxOpen)
-		return `${open.length} إشارات مفتوحة الآن (الحد ${EXPOSURE.maxOpen}، أي مخاطرة 1% إجمالاً)`;
+	const used = open.reduce((s, e) => s + riskOfSignal(e.signal), 0);
+	if (used + riskOfSignal(signal) > EXPOSURE.maxRisk + 1e-9)
+		return `المخاطرة المفتوحة ${(used * 100).toFixed(2)}% + ${(riskOfSignal(signal) * 100).toFixed(2)}% تتجاوز الحد 1%`;
 	return null;
 }

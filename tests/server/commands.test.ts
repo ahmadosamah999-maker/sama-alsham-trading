@@ -3,6 +3,7 @@ import type { JournalEntry } from "../../src/app/journal";
 import type { BrokerQuote } from "../../src/data/source";
 import {
 	BUTTONS,
+	calcText,
 	feedLine,
 	HELP,
 	handleCommand,
@@ -153,11 +154,18 @@ describe("publicView", () => {
 describe("/calc and /scan", () => {
 	it("sizes a planned trade from the entry, stop, balance and risk, rounding the lot down", () => {
 		const r = handleCommand("/calc 3697 3712 10000 1", ctx()).reply;
-		// 1% of 10000 = 100$; 15$ per ounce x 100 = 1500$ per lot -> 0.066 -> 0.06 lot, 90$ at the stop.
+		// 1% of 10000 = 100$; (15$ stop + 0.28$ live spread) x 100 oz = 1528$ per lot -> 0.065 -> 0.06 lot.
 		expect(r).toContain("بيع · الدخول 3697.00 · الوقف 3712.00");
 		expect(r).toContain("الحجم: <b>0.06 لوت</b> (مخاطرة 1% من 10000$)");
-		expect(r).toContain("الخسارة عند الوقف: <b>90.00$</b>");
-		expect(r).toContain("الربح عند 2R (3667.00): +180.00$");
+		expect(r).toContain("الخسارة عند الوقف: <b>91.68$</b> (مع السبريد 0.28$)");
+		expect(r).toContain("الربح عند 1R (3682.00): +88.32$");
+		expect(r).toContain("الربح عند 2R (3667.00): +178.32$");
+		// No live quote: a typical 0.35$ spread; a commission per lot adds to the loss.
+		expect(handleCommand("/calc 3697 3712 10000 1", ctx(EMPTY_STATE, null)).reply).toContain(
+			"0.35$",
+		);
+		expect(calcText(["3700", "3690", "10000", "1"], null, 0.3, 7)).toContain("<b>0.09 لوت</b>");
+		expect(calcText(["3700", "3690", "10000", "1"], null, 0.3, 7)).toContain("والعمولة 7$ للوت");
 		// The saved balance and the default 1% risk.
 		const saved = { ...EMPTY_STATE, settings: { balance: "5000" } };
 		expect(handleCommand("/calc 3700 3690", ctx(saved)).reply).toContain("شراء");
@@ -168,7 +176,9 @@ describe("/calc and /scan", () => {
 		expect(handleCommand("/calc", ctx()).reply).toContain("حاسبة اللوت");
 		expect(handleCommand("/calc 3700 3700 1000", ctx()).reply).toContain("حاسبة اللوت");
 		expect(handleCommand("/calc 3700 3690", ctx()).reply).toContain("حاسبة اللوت");
-		expect(handleCommand("/calc 3700 3690 1000 25", ctx()).reply).toContain("أكبر من 10%");
+		expect(handleCommand("/calc 3700 3690 1000 25", ctx()).reply).toContain("لا تتجاوز 1%");
+		expect(handleCommand("/calc 3700 3690 1000 1.5", ctx()).reply).toContain("لا تتجاوز 1%");
+		expect(handleCommand("/calc 3700 abc 1000", ctx()).reply).toContain("حاسبة اللوت");
 		expect(handleCommand("/calc 3700 3600 100 1", ctx()).reply).toContain("لا يكفي لأصغر حجم");
 	});
 

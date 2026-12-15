@@ -19,8 +19,9 @@ import {
 	marketReport,
 	SESSION_AR,
 } from "../analysis/market-report";
-import { blockingEvent, upcomingEvents } from "../analysis/news";
+import { blockingEvent, type EconEvent, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
+import { effectiveRR, qualityBlock } from "../analysis/quality";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
 import {
 	breakoutSetup,
@@ -32,7 +33,14 @@ import {
 import { SHOCK_AR, SHOCK_PAUSE_MS, type Shock, shockAt } from "../analysis/shock";
 import { knownAt, zigzag } from "../analysis/zigzag";
 import * as fmt from "../app/format";
-import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "../app/journal";
+import {
+	addSignal,
+	capJournal,
+	type JournalEntry,
+	parseJournalReport,
+	settle,
+	signalStep,
+} from "../app/journal";
 import { costsFor, type Platform } from "../app/platform";
 import { exposureBlock, guardState } from "../app/risk-guard";
 import { loadSnapshot, type Snapshot } from "../app/snapshot";
@@ -87,7 +95,14 @@ export const CLOSE_GRACE_MS = 5_000;
 export const FEED_DOWN_MS = 10 * 60_000;
 /** Used only when no fresh broker quote is known. */
 export const FALLBACK_SPREAD = 0.35;
-const MAX_JOURNAL = 400;
+/**
+ * Timeframes where the 🟢 rules are still sent. 2019-2022: 5m −0.22R and 1h −0.31R per
+ * trade (clear losers, stopped); 15m −0.05R (near break-even, kept as experimental).
+ */
+export const GREEN_TFS: ReadonlyArray<Timeframe> = ["15m"];
+
+/** Entries kept in the state; older settled ones move to the archive table, never deleted. */
+export const MAX_JOURNAL = 1000;
 const MAX_SENT = 1000;
 /** Daily report hour, Damascus time (UTC+3). */
 const DAILY_HOUR_UTC = 6;
@@ -95,7 +110,7 @@ const DAILY_HOUR_UTC = 6;
 export const WELCOME = [
 	"<b>✅ سما الشام 4.0 · محلل الذهب الدائم</b>",
 	"يحلل شموع وسيطك في MT4 لحظة إغلاقها، على 5 دقائق و15 دقيقة وساعة، مع سياق 4 ساعات واليوم.",
-	"الجديد: أنماط الشموع والرسم (تتكوّن / مكتملة) مع سجلها التاريخي، إشارات 🟢 رئيسية و🟡 متوسطة الثقة بدرجة A/B/C وأسباب معها وضدها، تحليل سبب كل خسارة، وتنبيه فوري ⚡️ عند الحركات المفاجئة.",
+	"الجديد: أنماط الشموع والرسم (تتكوّن / مكتملة) مع سجلها التاريخي، إشارات تجريبية بدرجة A/B/C وأسباب معها وضدها، تحليل سبب كل خسارة، وتنبيه فوري ⚡️ عند الحركات المفاجئة.",
 	"يرسل هنا: كل إشارة ونتيجتها بالتفصيل، وتقرير تحليل عند كل شمعة 15 دقيقة وساعة، وتقريراً صباحياً.",
 	"",
 	"الأوامر: /status حالة السوق الآن · /price سعر وسيطك · /balance رصيدك لحساب اللوت · /help",
@@ -136,6 +151,8 @@ export interface BotState {
 	readonly feedDownSince: number | null;
 	/** No new signal before this time (UTC ms): a sudden move was just detected. */
 	readonly shockUntil: number;
+	/** Damaged journal entries set aside when the state was read (reported in the log). */
+	readonly journalDropped?: number | undefined;
 	/** The latest "gold today" report and its extra readings, for /scan. */
 	readonly day: { readonly report: DayReport; readonly notes: ReadonlyArray<string> } | null;
 }
@@ -189,7 +206,8 @@ export function parseState(raw: unknown): BotState {
 			if (isObject(r) && typeof r["at"] === "number") reports[k] = r as unknown as MarketReport;
 	}
 	return {
-		journal: parseJournal(JSON.stringify(raw["journal"] ?? [])),
+		journal: journalOf(raw["journal"]).entries,
+		journalDropped: journalOf(raw["journal"]).dropped,
 		lastBar,
 		sent: Array.isArray(raw["sent"]) ? raw["sent"].filter((x) => typeof x === "string") : [],
 		lastDaily: typeof raw["lastDaily"] === "string" ? raw["lastDaily"] : "",
@@ -218,6 +236,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** Timeframes where 🟢 signals are sent (default GREEN_TFS). */
+	readonly greenTimeframes?: ReadonlyArray<Timeframe>;
 	readonly params?: StrategyParams;
 	/**
 	 * Claims a message key in the database before sending (atomic: true only for the first
@@ -233,9 +253,42 @@ export interface RunDeps {
 
 export type FxSymbol = "EURUSD" | "USDJPY";
 
+const journalOf = (raw: unknown) => parseJournalReport(JSON.stringify(raw ?? []));
+
 export interface RunResult {
+	/** Settled entries moved out of the state (to be stored in the archive). */
+	readonly archived: ReadonlyArray<JournalEntry>;
 	readonly state: BotState;
 	readonly log: ReadonlyArray<string>;
+}
+
+/**
+ * The one gate every signal family passes before it is sent (review phase 3), in order:
+ * a usable grade, an open market, no high-impact news, the loss guard, no shock pause, the
+ * 1% open-risk cap, and a reward that still pays after the spread from the worst entry.
+ * Returns why the signal is held back, or null to send it.
+ */
+export function sendBlock(
+	setup: Setup,
+	tf: Timeframe,
+	ctx: {
+		readonly journal: ReadonlyArray<JournalEntry>;
+		readonly now: number;
+		readonly shockUntil: number;
+		readonly spread: number;
+		readonly events?: ReadonlyArray<EconEvent>;
+	},
+): string | null {
+	const sig = setup.signal;
+	if (!setup.send || setup.graded.grade === null) return `grade (score ${setup.graded.score})`;
+	const at = sig.issuedAt + 1;
+	if (isWeekendWindow(at) || isBrokerBreak(at)) return "market closing or closed";
+	const ev = blockingEvent(at, INTERVALS[tf], ctx.events);
+	if (ev) return `news ${ev.title}`;
+	const guard = guardState(ctx.journal, ctx.now);
+	if (guard.active) return guard.rule;
+	if (at < ctx.shockUntil) return "shock";
+	return exposureBlock(ctx.journal, sig, ctx.now) ?? qualityBlock(sig, ctx.spread);
 }
 
 /** Open time of the newest candle that has closed (with the grace period) at `now`. */
@@ -301,6 +354,7 @@ export function signalText(
 		issued: fmt.dateTimeSec(s.issuedAt + 1),
 		expires: fmt.dateTimeSec(s.expiresAt),
 		size: perLotLine(e),
+		effectiveRR: effectiveRR(e.signal, spreadAt(e) / 2),
 		sent: fmt.dateTimeSec(now),
 		context,
 	});
@@ -441,6 +495,8 @@ export function shockText(sh: Shock, open: ReadonlyArray<JournalEntry>): string 
 export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult> {
 	const params = deps.params ?? PARAMS_V1;
 	const log: string[] = [];
+	if (input.journalDropped)
+		log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
 	const now = deps.now();
 	const quote = deps.quote;
 	const costs = brokerCosts(quote, now);
@@ -535,23 +591,24 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				log.push(`fx: ${String(err)}`);
 			}
 		}
+		/**
+		 * The ONE gate every family passes before a signal is sent: its grade, the live filters
+		 * (weekend, daily break, news), the guard, a recent shock, the total open risk and the
+		 * signal's real worth after costs. No family skips any of them.
+		 */
 		const tryAdd = (tf: Timeframe, setup: Setup) => {
 			const sig: Signal = setup.signal;
 			const icon = sig.tier === "yellow" ? "🟡" : sig.tier === "hot" ? "🔥" : "🟢";
 			const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
-			if (!setup.send) return void log.push(`${tag} held back (score ${setup.graded.score})`);
-			const guard = guardState(journal, now);
-			if (guard.active) return void log.push(`${tag} held back: ${guard.rule}`);
-			if (sig.issuedAt + 1 < shockUntil) return void log.push(`${tag} held back: shock`);
-			const block = exposureBlock(journal, sig.side, now);
-			if (block) return void log.push(`${tag} held back: ${block}`);
+			const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
+			if (why) return void log.push(`${tag} held back: ${why}`);
 			journal = addSignal(journal, sig, now, costs);
 			log.push(`${tag} signal`);
-			if (sig.tier === "yellow")
+			if (sig.tier !== "green")
 				decisions[tf] = {
 					...(decisions[tf] as DecisionView),
 					kind: "signal",
-					reason: `🟡 ${sig.side === "long" ? "شراء" : "بيع"} · ${sig.pattern ?? ""}`,
+					reason: `${icon} ${sig.side === "long" ? "شراء" : "بيع"} · ${sig.pattern ?? ""}`,
 				};
 		};
 		for (const tf of newBars) {
@@ -559,7 +616,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const step = INTERVALS[tf];
 			const report = marketReport(tf, set, now);
 			const d = snap.decision;
-			if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
+			// The 🟢 rules lose clearly on 5m and 1h (docs/RESEARCH.md): sent on 15m only.
+			if (d.kind === "signal" && (deps.greenTimeframes ?? GREEN_TFS).includes(tf))
+				tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
 			const last = snap.candles.at(-1) as (typeof snap.candles)[number];
 			// The live filters that apply to every signal: weekend, daily break, news.
 			const quiet =
@@ -740,10 +799,13 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	}
 
 	if (sent.length > MAX_SENT) sent = sent.slice(-MAX_SENT);
+	const capped = capJournal(journal, MAX_JOURNAL);
 	return {
+		archived: capped.removed,
 		state: {
 			...state,
-			journal: journal.slice(-MAX_JOURNAL),
+			journalDropped: 0,
+			journal: capped.kept,
 			lastBar,
 			sent,
 			lastDaily,

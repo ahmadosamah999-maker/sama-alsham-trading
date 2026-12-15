@@ -50,7 +50,13 @@ export function entryId(s: Signal): string {
 	const step = signalStep(s);
 	// Hourly ids keep their original form so journals saved before timeframes still match.
 	const tf = step === 3_600_000 ? "" : `:${step / 60_000}m`;
-	return `${s.issuedAt}:${s.strategy}:${s.side}${tf}`;
+	// Families that can fire twice on one candle (two patterns the same way) also carry their
+	// setup and stop, so neither is silently lost.
+	const setup =
+		s.strategy === "pattern" || s.strategy === "day_setup" || s.strategy === "breakout"
+			? `:${s.pattern ?? ""}@${s.stop.toFixed(2)}`
+			: "";
+	return `${s.issuedAt}:${s.strategy}:${s.side}${tf}${setup}`;
 }
 
 export function addSignal(
@@ -133,40 +139,79 @@ const signalSchema = z.object({
 	tier: z.enum(["green", "yellow", "hot"]).optional(),
 	grade: z.enum(["A", "B", "C"]).optional(),
 	factors: z.array(z.object({ key: z.string(), text: z.string(), weight: z.number() })).optional(),
+	odds: z.object({ p: z.number(), n: z.number() }).optional(),
+	manage: z.object({ breakevenR: z.number(), trailAtr: z.number() }).optional(),
+	maxBars: z.number().int().positive().optional(),
 });
 
-const journalSchema = z.array(
-	z.object({
-		id: z.string(),
-		signal: signalSchema,
-		seenAt: z.number(),
-		status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
-		r: z.number().nullable(),
-		note: z.string(),
-		costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
-		why: z.array(z.object({ key: z.string(), text: z.string() })).optional(),
-		lastStop: z.number().optional(),
-		fill: z
-			.object({
-				entryTime: z.number(),
-				entryPrice: z.number(),
-				exitBarOpen: z.number(),
-				exitTime: z.number(),
-				exitPrice: z.number(),
-			})
-			.optional(),
-	}),
-);
+const entrySchema = z.object({
+	id: z.string(),
+	signal: signalSchema,
+	seenAt: z.number(),
+	status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
+	r: z.number().nullable(),
+	note: z.string(),
+	costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
+	why: z.array(z.object({ key: z.string(), text: z.string() })).optional(),
+	lastStop: z.number().optional(),
+	fill: z
+		.object({
+			entryTime: z.number(),
+			entryPrice: z.number(),
+			exitBarOpen: z.number(),
+			exitTime: z.number(),
+			exitPrice: z.number(),
+		})
+		.optional(),
+});
 
-/** Reads a stored journal. Anything unreadable gives an empty journal, never a crash. */
-export function parseJournal(text: string | null): JournalEntry[] {
-	if (text === null) return [];
+/**
+ * Reads a stored journal entry by entry: one damaged entry is set aside (and counted), never
+ * the whole history. Unreadable text gives an empty journal, never a crash.
+ */
+export function parseJournalReport(text: string | null): {
+	readonly entries: JournalEntry[];
+	readonly dropped: number;
+} {
+	if (text === null) return { entries: [], dropped: 0 };
+	let raw: unknown;
 	try {
-		const parsed = journalSchema.safeParse(JSON.parse(text));
-		return parsed.success ? parsed.data : [];
+		raw = JSON.parse(text);
 	} catch {
-		return [];
+		return { entries: [], dropped: 1 };
 	}
+	if (!Array.isArray(raw)) return { entries: [], dropped: 1 };
+	const entries: JournalEntry[] = [];
+	let dropped = 0;
+	for (const item of raw) {
+		const r = entrySchema.safeParse(item);
+		if (r.success) entries.push(r.data as JournalEntry);
+		else dropped++;
+	}
+	return { entries, dropped };
+}
+
+export function parseJournal(text: string | null): JournalEntry[] {
+	return parseJournalReport(text).entries;
+}
+
+/** The page keeps at most this many entries: all open ones, then the newest settled ones. */
+export const PAGE_JOURNAL_MAX = 500;
+
+/** Trims a journal to `max` entries without ever dropping an open one. */
+export function capJournal(
+	journal: ReadonlyArray<JournalEntry>,
+	max: number,
+): { readonly kept: JournalEntry[]; readonly removed: JournalEntry[] } {
+	const over = journal.length - max;
+	if (over <= 0) return { kept: [...journal], removed: [] };
+	const removed: JournalEntry[] = [];
+	const kept: JournalEntry[] = [];
+	for (const e of journal) {
+		if (removed.length < over && e.status !== "open") removed.push(e);
+		else kept.push(e);
+	}
+	return { kept, removed };
 }
 
 const HEADER = [

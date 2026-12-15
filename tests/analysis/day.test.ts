@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dayLevels, dayReport, dayStartOf, dirOf, goldenAt, to30m } from "../../src/analysis/day";
 import type { Candle } from "../../src/core/types";
-import { DAY_OPEN, dayFixture, fiveMin, ramp } from "../fixtures/day";
+import { bucketOf, DAY_OPEN, dayFixture, fiveMin, ramp } from "../fixtures/day";
 
 const M5 = 5 * 60_000;
 
@@ -122,8 +122,8 @@ describe("dayReport", () => {
 			now: (up.at(-1) as Candle).closeTime + 1,
 			daily: f.daily,
 			c5: up,
-			c15: up,
-			c1h: up,
+			c15: bucketOf(up, (15 * M5) / 5),
+			c1h: bucketOf(up, 12 * M5),
 		});
 		expect(r?.bias).toBe("up");
 		const flat = fiveMin(

@@ -23,6 +23,7 @@ import {
 	parseQuote,
 	rowsToCandles,
 } from "../src/data/source";
+import { secretMatches } from "../src/server/auth";
 import { candleAnalysis } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
 import { parseIngest } from "../src/server/ingest";
@@ -151,9 +152,13 @@ Deno.serve(async (req) => {
 	).json()) as Row[];
 	const row = rows[0];
 	if (!row) return json({ error: "state row missing" }, 500);
-	const fromEa = u.searchParams.has("ingest") && req.headers.get("x-sama-key") === row.ingest_key;
-	const fromTelegram = req.headers.get("x-telegram-bot-api-secret-token") === row.cron_secret;
-	const fromCron = req.headers.get("x-cron-secret") === row.cron_secret;
+	const fromEa =
+		u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row.ingest_key);
+	const fromTelegram = secretMatches(
+		req.headers.get("x-telegram-bot-api-secret-token"),
+		row.cron_secret,
+	);
+	const fromCron = secretMatches(req.headers.get("x-cron-secret"), row.cron_secret);
 	if (!fromEa && !fromTelegram && !fromCron) return json({ error: "unauthorized" }, 401);
 
 	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
@@ -303,10 +308,24 @@ Deno.serve(async (req) => {
 			await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
 		};
 
-		const result = await runOnce(
+		let result = await runOnce(
 			{ ...parseState(current.state), settings: parseSettings(current.settings) },
 			{ source, quote, now: () => Date.now(), send, claim, release, fx: readFx },
 		);
+		// Settled entries leaving the live state are kept in the archive, never deleted.
+		if (result.archived.length) {
+			const res = await rest("sama_journal_archive?on_conflict=id", {
+				method: "POST",
+				headers: { prefer: "resolution=ignore-duplicates,return=minimal" },
+				body: JSON.stringify(result.archived.map((e) => ({ id: e.id, entry: e }))),
+			});
+			// Without the archive saved, keep them in the state rather than lose them.
+			if (!res.ok)
+				result = {
+					...result,
+					state: { ...result.state, journal: [...result.archived, ...result.state.journal] },
+				};
+		}
 		// Keep the claims table small: keys older than 30 days can never be sent again anyway.
 		if (Math.random() < 0.02)
 			await rest(

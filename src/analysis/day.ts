@@ -63,14 +63,18 @@ export function dayStartOf(daily: ReadonlyArray<Candle>, now: number): number {
 	return now - (now % DAY_MS);
 }
 
-/** 30-minute candles from 15-minute ones (the broker's own M30 on whole-hour offsets). */
+/**
+ * 30-minute candles from 15-minute ones (the broker's own M30 on whole-hour offsets). Only
+ * COMPLETE ones: a half-hour with one 15-minute candle so far is not a closed 30m candle.
+ */
 export function to30m(c15: ReadonlyArray<Candle>): Candle[] {
 	const out: Candle[] = [];
+	const parts: number[] = [];
 	const step = 30 * 60_000;
 	for (const c of c15) {
 		const start = c.openTime - (c.openTime % step);
 		const cur = out.at(-1);
-		if (cur && cur.openTime === start)
+		if (cur && cur.openTime === start) {
 			out[out.length - 1] = {
 				...cur,
 				high: Math.max(cur.high, c.high),
@@ -79,9 +83,13 @@ export function to30m(c15: ReadonlyArray<Candle>): Candle[] {
 				closeTime: start + step - 1,
 				volume: cur.volume + c.volume,
 			};
-		else out.push({ ...c, openTime: start, closeTime: start + step - 1 });
+			parts[parts.length - 1] = (parts.at(-1) as number) + 1;
+		} else {
+			out.push({ ...c, openTime: start, closeTime: start + step - 1 });
+			parts.push(1);
+		}
 	}
-	return out;
+	return out.filter((_, k) => parts[k] === 2);
 }
 
 /** Direction of today's candles: least-squares slope of the closes over the last 12 of them. */
