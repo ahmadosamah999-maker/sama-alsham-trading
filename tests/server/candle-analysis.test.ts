@@ -32,26 +32,55 @@ describe("candleAnalysis", () => {
 
 	it("reads the last closed candle with its indicators, levels and a conclusion", () => {
 		const text = candleAnalysis("15m", up);
-		expect(text.split("\n")[0]).toContain("🕯 <b>تحليل آخر شمعة 15 دقيقة مغلقة</b>");
+		expect(text.split("\n")[0]).toContain("🕯 <b>آخر شمعة 15 دقيقة مغلقة</b>");
 		expect(text).toContain("🟢 خضراء");
 		expect(text).toContain("الاتجاه 🟢 صاعد");
 		expect(text).toContain("RSI");
 		expect(text).toContain("MACD");
 		expect(text).toContain("🟥 أقرب مقاومة: لا قمة أعلى");
 		expect(text).toContain("💡 <b>الخلاصة:</b> الشمعة مع الاتجاه");
-		expect(text).not.toContain("الشمعة المفتوحة الآن");
+		expect(text).not.toContain("الحالية");
 		const d = candleAnalysis("1h", down);
 		expect(d).toContain("الاتجاه 🔴 هابط");
 		expect(d).toMatch(/MACD 🟢|MACD 🔴/);
 		expect(d).toContain("🟩 أقرب دعم: لا قاع أدنى");
 	});
 
-	it("adds the candle open now: its real open from SamaFeed, or ≈ the last close", () => {
+	it("starts with the candle open now: open, price, high and low so far, time passed and left", () => {
 		const last = up.at(-1) as Candle;
-		const exact = candleAnalysis("15m", up, { forming: [last.closeTime + 1, 130.2], price: 129.9 });
-		expect(exact).toContain("⏳ <b>الشمعة المفتوحة الآن</b>");
-		expect(exact).toContain("الافتتاح 130.20 · السعر الآن <code>129.90</code>");
-		expect(exact).toContain("🔴 هابطة حتى الآن (−0.30$)");
+		const start = last.closeTime + 1;
+		// The hour opened at the last close; two 5-minute candles have closed since.
+		const sub = [
+			{
+				...last,
+				openTime: start,
+				closeTime: start + 300_000 - 1,
+				open: 130.1,
+				high: 131.4,
+				low: 129.6,
+				close: 130.9,
+			},
+			{
+				...last,
+				openTime: start + 300_000,
+				closeTime: start + 600_000 - 1,
+				open: 130.9,
+				high: 131,
+				low: 129.2,
+				close: 129.5,
+			},
+		];
+		const text = candleAnalysis("15m", up, { price: 129.8, now: start + 11 * 60_000, sub });
+		const lines = text.split("\n");
+		expect(lines[0]).toContain("⏳ <b>شمعة 15 دقيقة الحالية</b>");
+		expect(lines[0]).toContain("مضى 11 د وبقي 4 د");
+		expect(lines[1]).toBe("الافتتاح 130.10 · السعر الآن <code>129.80</code>");
+		expect(lines[2]).toBe("الأعلى حتى الآن 131.40 · الأقل حتى الآن 129.20");
+		expect(lines[3]).toBe("🔴 هابطة حتى الآن (−0.30$)");
+		// SamaFeed's open wins; without any, ≈ the last close.
+		expect(candleAnalysis("15m", up, { forming: [start, 130.2], price: 131 })).toContain(
+			"الافتتاح 130.20",
+		);
 		const approx = candleAnalysis("15m", up, { forming: [1, 1], price: 131 });
 		expect(approx).toContain("الافتتاح ≈ 130.00");
 		expect(approx).toContain("🟢 صاعدة حتى الآن (+1.00$)");

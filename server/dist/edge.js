@@ -1598,6 +1598,24 @@ function readCandle(c, atr2) {
     text: strong ? "\u0634\u0645\u0639\u0629 \u0647\u0628\u0648\u0637 \u0642\u0648\u064A\u0629: \u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646 \u0645\u0646 \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D \u0625\u0644\u0649 \u0627\u0644\u0625\u063A\u0644\u0627\u0642." : "\u0634\u0645\u0639\u0629 \u0647\u0628\u0648\u0637 \u0639\u0627\u062F\u064A\u0629: \u0623\u0641\u0636\u0644\u064A\u0629 \u0644\u0644\u0628\u0627\u0626\u0639\u064A\u0646."
   };
 }
+function openCandle(last, live) {
+  if (live.price === void 0) return null;
+  const start = last.closeTime + 1;
+  const step = last.closeTime + 1 - last.openTime;
+  const sub = (live.sub ?? []).filter((c) => c.openTime >= start && c.closeTime < start + step);
+  const first = sub[0];
+  const fromFeed = live.forming && live.forming[0] === start ? live.forming[1] : null;
+  const open = fromFeed ?? (first ? first.open : last.close);
+  return {
+    start,
+    end: start + step,
+    open,
+    exact: fromFeed !== null || first !== void 0,
+    high: Math.max(live.price, open, ...sub.map((c) => c.high)),
+    low: Math.min(live.price, open, ...sub.map((c) => c.low)),
+    price: live.price
+  };
+}
 function candleAnalysis(tf, candles, live = {}) {
   const n = candles.length;
   const c = candles[n - 1];
@@ -1627,22 +1645,25 @@ function candleAnalysis(tf, candles, live = {}) {
   const trend = dir === "up" ? "\u{1F7E2} \u0635\u0627\u0639\u062F: \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 EMA21 \u0648EMA50" : dir === "down" ? "\u{1F534} \u0647\u0627\u0628\u0637: \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A EMA21 \u0648EMA50" : "\u26AA \u0639\u0631\u0636\u064A: \u0627\u0644\u0633\u0639\u0631 \u0628\u064A\u0646 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0627\u062A";
   const withTrend = read.side === "buyers" && dir === "up" || read.side === "sellers" && dir === "down";
   const against = read.side === "buyers" && dir === "down" || read.side === "sellers" && dir === "up";
-  const openNow = live.forming && live.forming[0] === c.closeTime + 1 ? live.forming[1] : null;
+  const verdict = withTrend ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0645\u0639 \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0623\u0631\u062C\u062D." : against ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0636\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0625\u0634\u0627\u0631\u0629 \u0627\u0646\u0639\u0643\u0627\u0633 \u0645\u062D\u062A\u0645\u0644\u0629\u060C \u062A\u062D\u062A\u0627\u062C \u062A\u0623\u0643\u064A\u062F\u0627\u064B \u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629." : "\u0644\u0627 \u0623\u0641\u0636\u0644\u064A\u0629 \u0648\u0627\u0636\u062D\u0629: \u0627\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629.";
+  const oc = openCandle(c, live);
   const nowLines = [];
-  if (live.price !== void 0) {
-    const ref = openNow ?? c.close;
-    const delta = live.price - ref;
+  if (oc) {
+    const delta = oc.price - oc.open;
+    const minutes = (ms) => Math.max(0, Math.round(ms / 6e4));
+    const t = live.now ?? oc.start;
     nowLines.push(
-      "",
-      `\u23F3 <b>\u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0645\u0641\u062A\u0648\u062D\u0629 \u0627\u0644\u0622\u0646</b> (\u0628\u062F\u0623\u062A ${esc(clock(c.closeTime + 1).slice(0, 5))})`,
-      `\u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D ${openNow === null ? "\u2248 " : ""}${p2(ref)} \xB7 \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0622\u0646 <code>${p2(live.price)}</code>`,
-      `${delta > 0 ? "\u{1F7E2} \u0635\u0627\u0639\u062F\u0629" : delta < 0 ? "\u{1F534} \u0647\u0627\u0628\u0637\u0629" : "\u26AA \u0628\u0644\u0627 \u062A\u063A\u064A\u064A\u0631"} \u062D\u062A\u0649 \u0627\u0644\u0622\u0646 (${delta >= 0 ? "+" : "\u2212"}${p2(Math.abs(delta))}$)`
+      `\u23F3 <b>\u0634\u0645\u0639\u0629 ${ASK_TF_AR[tf]} \u0627\u0644\u062D\u0627\u0644\u064A\u0629</b> \xB7 \u0628\u062F\u0623\u062A ${esc(clock(oc.start).slice(0, 5))} \xB7 \u0645\u0636\u0649 ${minutes(t - oc.start)} \u062F \u0648\u0628\u0642\u064A ${minutes(oc.end - t)} \u062F`,
+      `\u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D ${oc.exact ? "" : "\u2248 "}${p2(oc.open)} \xB7 \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0622\u0646 <code>${p2(oc.price)}</code>`,
+      `\u0627\u0644\u0623\u0639\u0644\u0649 \u062D\u062A\u0649 \u0627\u0644\u0622\u0646 ${p2(oc.high)} \xB7 \u0627\u0644\u0623\u0642\u0644 \u062D\u062A\u0649 \u0627\u0644\u0622\u0646 ${p2(oc.low)}`,
+      `${delta > 0 ? "\u{1F7E2} \u0635\u0627\u0639\u062F\u0629" : delta < 0 ? "\u{1F534} \u0647\u0627\u0628\u0637\u0629" : "\u26AA \u0628\u0644\u0627 \u062A\u063A\u064A\u064A\u0631"} \u062D\u062A\u0649 \u0627\u0644\u0622\u0646 (${delta >= 0 ? "+" : "\u2212"}${p2(Math.abs(delta))}$)`,
+      ""
     );
   }
-  const verdict = withTrend ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0645\u0639 \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0623\u0631\u062C\u062D." : against ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0636\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0625\u0634\u0627\u0631\u0629 \u0627\u0646\u0639\u0643\u0627\u0633 \u0645\u062D\u062A\u0645\u0644\u0629\u060C \u062A\u062D\u062A\u0627\u062C \u062A\u0623\u0643\u064A\u062F\u0627\u064B \u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629." : "\u0644\u0627 \u0623\u0641\u0636\u0644\u064A\u0629 \u0648\u0627\u0636\u062D\u0629: \u0627\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629.";
   const bbText = up === null || lo === null ? null : c.close >= up ? "\u0641\u0648\u0642 \u0627\u0644\u062D\u062F \u0627\u0644\u0639\u0644\u0648\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : c.close <= lo ? "\u062A\u062D\u062A \u0627\u0644\u062D\u062F \u0627\u0644\u0633\u0641\u0644\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : "\u062F\u0627\u062E\u0644 \u0627\u0644\u0646\u0637\u0627\u0642";
   return [
-    `\u{1F56F} <b>\u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 ${ASK_TF_AR[tf]} \u0645\u063A\u0644\u0642\u0629</b> \xB7 ${esc(dateTimeSec(c.closeTime + 1))}`,
+    ...nowLines,
+    `\u{1F56F} <b>\u0622\u062E\u0631 \u0634\u0645\u0639\u0629 ${ASK_TF_AR[tf]} \u0645\u063A\u0644\u0642\u0629</b> \xB7 ${esc(dateTimeSec(c.closeTime + 1))}`,
     `\u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D ${p2(c.open)} \xB7 \u0627\u0644\u0623\u0639\u0644\u0649 ${p2(c.high)} \xB7 \u0627\u0644\u0623\u0642\u0644 ${p2(c.low)} \xB7 \u0627\u0644\u0625\u063A\u0644\u0627\u0642 <code>${p2(c.close)}</code>`,
     `${c.close >= c.open ? "\u{1F7E2} \u062E\u0636\u0631\u0627\u0621" : "\u{1F534} \u062D\u0645\u0631\u0627\u0621"} \xB7 ${size} (${p2(range2)}$\u060C ${(range2 / a).toFixed(1)} ATR)`,
     "",
@@ -1659,7 +1680,6 @@ function candleAnalysis(tf, candles, live = {}) {
     `\u{1F7E5} \u0623\u0642\u0631\u0628 \u0645\u0642\u0627\u0648\u0645\u0629: ${highAbove ? p2(highAbove.price) : "\u0644\u0627 \u0642\u0645\u0629 \u0623\u0639\u0644\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629)"}`,
     `\u{1F7E9} \u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${lowBelow ? p2(lowBelow.price) : "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629)"}`,
     `\u0642\u0645\u0629 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0633\u0627\u0628\u0642\u0629 ${p2(candles[n - 2].high)} \xB7 \u0642\u0627\u0639\u0647\u0627 ${p2(candles[n - 2].low)}`,
-    ...nowLines,
     "",
     `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict)}`
   ].join("\n");
@@ -3968,9 +3988,13 @@ Deno.serve(async (req) => {
       const raw = tf === "30m" ? to30m(await readCandles("15m", 1e3)) : await readCandles(tf, 500);
       const forming = row2.broker?.forming?.[tf];
       const live = freshQuote(quote, Date.now());
-      reply = candleAnalysis(tf, closedCandles(raw, Date.now()), {
+      const now = Date.now();
+      reply = candleAnalysis(tf, closedCandles(raw, now), {
         forming,
-        price: live ? live.bid : void 0
+        price: live ? live.bid : void 0,
+        now,
+        // The open candle so far is built from the 5-minute candles since it opened.
+        sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now)
       });
     }
     await send(reply, KEYBOARD);

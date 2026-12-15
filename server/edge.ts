@@ -207,9 +207,13 @@ Deno.serve(async (req) => {
 			const forming = (row.broker as { forming?: Record<string, [number, number]> } | null)
 				?.forming?.[tf];
 			const live = freshQuote(quote, Date.now());
-			reply = candleAnalysis(tf, closedCandles(raw, Date.now()), {
+			const now = Date.now();
+			reply = candleAnalysis(tf, closedCandles(raw, now), {
 				forming,
 				price: live ? live.bid : undefined,
+				now,
+				// The open candle so far is built from the 5-minute candles since it opened.
+				sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now),
 			});
 		}
 		// The buttons go with every reply, so they never disappear.

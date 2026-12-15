@@ -70,6 +70,44 @@ export interface LiveCandle {
 	readonly forming?: readonly [number, number] | undefined;
 	/** The broker's current bid, if fresh. */
 	readonly price?: number | undefined;
+	/** Now (UTC ms), for the time passed and left in the open candle. */
+	readonly now?: number | undefined;
+	/** Closed 5-minute candles: the open candle so far is built from those since it opened. */
+	readonly sub?: ReadonlyArray<Candle> | undefined;
+}
+
+export interface OpenCandle {
+	readonly start: number;
+	readonly end: number;
+	readonly open: number;
+	/** True when the open is known exactly (a 5-minute candle or SamaFeed), not ≈ last close. */
+	readonly exact: boolean;
+	readonly high: number;
+	readonly low: number;
+	readonly price: number;
+}
+
+/**
+ * The candle open right now, so far: from the closed 5-minute candles since it opened plus
+ * the current price (exact high/low up to the last 5 minutes, and the price now).
+ */
+export function openCandle(last: Candle, live: LiveCandle): OpenCandle | null {
+	if (live.price === undefined) return null;
+	const start = last.closeTime + 1;
+	const step = last.closeTime + 1 - last.openTime;
+	const sub = (live.sub ?? []).filter((c) => c.openTime >= start && c.closeTime < start + step);
+	const first = sub[0];
+	const fromFeed = live.forming && live.forming[0] === start ? live.forming[1] : null;
+	const open = fromFeed ?? (first ? first.open : last.close);
+	return {
+		start,
+		end: start + step,
+		open,
+		exact: fromFeed !== null || first !== undefined,
+		high: Math.max(live.price, open, ...sub.map((c) => c.high)),
+		low: Math.min(live.price, open, ...sub.map((c) => c.low)),
+		price: live.price,
+	};
 }
 
 /**
@@ -118,24 +156,26 @@ export function candleAnalysis(
 		(read.side === "buyers" && dir === "up") || (read.side === "sellers" && dir === "down");
 	const against =
 		(read.side === "buyers" && dir === "down") || (read.side === "sellers" && dir === "up");
-	// The candle open now: its open from SamaFeed when it matches, else the last close (≈).
-	const openNow = live.forming && live.forming[0] === c.closeTime + 1 ? live.forming[1] : null;
-	const nowLines: string[] = [];
-	if (live.price !== undefined) {
-		const ref = openNow ?? c.close;
-		const delta = live.price - ref;
-		nowLines.push(
-			"",
-			`⏳ <b>الشمعة المفتوحة الآن</b> (بدأت ${fmt.esc(fmt.clock(c.closeTime + 1).slice(0, 5))})`,
-			`الافتتاح ${openNow === null ? "≈ " : ""}${p2(ref)} · السعر الآن <code>${p2(live.price)}</code>`,
-			`${delta > 0 ? "🟢 صاعدة" : delta < 0 ? "🔴 هابطة" : "⚪ بلا تغيير"} حتى الآن (${delta >= 0 ? "+" : "−"}${p2(Math.abs(delta))}$)`,
-		);
-	}
 	const verdict = withTrend
 		? "الشمعة مع الاتجاه: استمرار الحركة أرجح."
 		: against
 			? "الشمعة ضد الاتجاه: إشارة انعكاس محتملة، تحتاج تأكيداً من الشمعة التالية."
 			: "لا أفضلية واضحة: انتظر الشمعة التالية.";
+	// The candle open right now comes FIRST: that is what the user asks about mid-candle.
+	const oc = openCandle(c, live);
+	const nowLines: string[] = [];
+	if (oc) {
+		const delta = oc.price - oc.open;
+		const minutes = (ms: number) => Math.max(0, Math.round(ms / 60_000));
+		const t = live.now ?? oc.start;
+		nowLines.push(
+			`⏳ <b>شمعة ${ASK_TF_AR[tf]} الحالية</b> · بدأت ${fmt.esc(fmt.clock(oc.start).slice(0, 5))} · مضى ${minutes(t - oc.start)} د وبقي ${minutes(oc.end - t)} د`,
+			`الافتتاح ${oc.exact ? "" : "≈ "}${p2(oc.open)} · السعر الآن <code>${p2(oc.price)}</code>`,
+			`الأعلى حتى الآن ${p2(oc.high)} · الأقل حتى الآن ${p2(oc.low)}`,
+			`${delta > 0 ? "🟢 صاعدة" : delta < 0 ? "🔴 هابطة" : "⚪ بلا تغيير"} حتى الآن (${delta >= 0 ? "+" : "−"}${p2(Math.abs(delta))}$)`,
+			"",
+		);
+	}
 	const bbText =
 		up === null || lo === null
 			? null
@@ -145,7 +185,8 @@ export function candleAnalysis(
 					? "تحت الحد السفلي (اندفاع قوي أو تشبع)"
 					: "داخل النطاق";
 	return [
-		`🕯 <b>تحليل آخر شمعة ${ASK_TF_AR[tf]} مغلقة</b> · ${fmt.esc(fmt.dateTimeSec(c.closeTime + 1))}`,
+		...nowLines,
+		`🕯 <b>آخر شمعة ${ASK_TF_AR[tf]} مغلقة</b> · ${fmt.esc(fmt.dateTimeSec(c.closeTime + 1))}`,
 		`الافتتاح ${p2(c.open)} · الأعلى ${p2(c.high)} · الأقل ${p2(c.low)} · الإغلاق <code>${p2(c.close)}</code>`,
 		`${c.close >= c.open ? "🟢 خضراء" : "🔴 حمراء"} · ${size} (${p2(range)}$، ${(range / a).toFixed(1)} ATR)`,
 		"",
@@ -164,7 +205,6 @@ export function candleAnalysis(
 		`🟥 أقرب مقاومة: ${highAbove ? p2(highAbove.price) : "لا قمة أعلى (السعر عند قمم جديدة)"}`,
 		`🟩 أقرب دعم: ${lowBelow ? p2(lowBelow.price) : "لا قاع أدنى (السعر عند قيعان جديدة)"}`,
 		`قمة الشمعة السابقة ${p2((candles[n - 2] as Candle).high)} · قاعها ${p2((candles[n - 2] as Candle).low)}`,
-		...nowLines,
 		"",
 		`💡 <b>الخلاصة:</b> ${fmt.esc(verdict)}`,
 	].join("\n");
