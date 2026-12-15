@@ -2,27 +2,37 @@
 
 برنامج **SamaFeed** يقرأ شموع الذهب وسعره من وسيطك، ويرسلها إلى خادم سما الشام. هو **للقراءة فقط**: لا يحتوي أي أمر تداول (لا OrderSend ولا OrderClose)، فلا يستطيع فتح صفقة أو إغلاقها.
 
-## 1. تثبيت Wine
+## 1. تحقق من نوع لينكس
 
-MT4 برنامج ويندوز، ويعمل على لينكس عبر Wine. في الطرفية (Terminal):
+افتح الطرفية بالضغط على **Ctrl + Alt + T**، ثم اكتب:
 
 ```bash
-sudo dpkg --add-architecture i386
-sudo apt update
-sudo apt install wine64 wine32
+cat /etc/os-release
+```
+الطريقة التالية لـ **Ubuntu** و**Debian** حسب [صفحة MetaQuotes الرسمية](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux).
+
+## 2. تثبيت MT4 بأمر رسمي واحد
+
+هذا السكربت من MetaQuotes نفسها. يثبّت Wine، ثم يحمّل MT4 ويشغّل برنامج تثبيته.
+
+**على Ubuntu:**
+
+```bash
+wget https://download.terminal.free/cdn/web/metaquotes.software.corp/mt4/mt4ubuntu.sh ; chmod +x mt4ubuntu.sh ; ./mt4ubuntu.sh
 ```
 
-إذا كانت توزيعتك غير Ubuntu أو Debian، فثبّت حزمة `wine` من مدير الحزم عندك.
+**على Debian:**
 
-## 2. تثبيت MT4 من وسيطك
+```bash
+wget https://download.terminal.free/cdn/web/metaquotes.software.corp/mt4/mt4debian.sh ; chmod +x mt4debian.sh ; ./mt4debian.sh
+```
 
-1. حمّل ملف تثبيت MT4 من موقع وسيطك، مثلاً `mt4setup.exe`.
-2. شغّله بالأمر:
+- عندما تُطلب كلمة السر، اكتب كلمة سر الكمبيوتر. لن تظهر الأحرف أثناء الكتابة، وهذا طبيعي.
+- إذا سُئلت عن تثبيت **Mono** أو **Gecko**، فاضغط **Install**.
+- أكمل برنامج التثبيت بالضغط على **Next** ثم **Finish**.
+- عند فتح MT4 يمكنك فتح حساب تجريبي (Demo) مباشرة.
 
-   ```bash
-   wine ~/Downloads/mt4setup.exe
-   ```
-3. أكمل التثبيت، ثم سجّل الدخول بحسابك. الحساب التجريبي (Demo) يكفي.
+**مجلد البيانات:** `~/.mt4/drive_c/Program Files/MetaTrader 4`
 
 ## 3. وضع البرنامج في MT4
 
