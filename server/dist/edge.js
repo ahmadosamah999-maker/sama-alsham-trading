@@ -1406,18 +1406,24 @@ function resolveSignal(candles, signal, costs, maxBars) {
     return { kind: "cancelled", reason: "fill already beyond stop or target" };
   }
   const last = entryIndex + maxBars - 1;
+  const risk0 = Math.abs(entryPrice - signal.stop);
+  const m = signal.manage;
+  let stop = signal.stop;
+  let peak = long ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  let armed = false;
   for (let k = entryIndex; k <= last; k++) {
     const bar2 = candles[k];
     if (bar2 === void 0) return { kind: "unresolved" };
-    const hitStop = long ? bar2.low <= signal.stop : bar2.high >= signal.stop;
+    const hitStop = long ? bar2.low <= stop : bar2.high >= stop;
     const hitTarget = long ? bar2.high >= signal.target : bar2.low <= signal.target;
     let outcome = null;
     let exitPrice = 0;
     if (hitStop) {
-      outcome = "loss";
-      const gapped = long ? bar2.open < signal.stop : bar2.open > signal.stop;
-      const fill = gapped ? bar2.open : signal.stop;
+      const gapped = long ? bar2.open < stop : bar2.open > stop;
+      const fill = gapped ? bar2.open : stop;
       exitPrice = long ? fill - costs.slippage : fill + costs.slippage;
+      const gain = long ? exitPrice - entryPrice : entryPrice - exitPrice;
+      outcome = stop === signal.stop || gain <= 0 ? "loss" : "win";
     } else if (hitTarget) {
       outcome = "win";
       exitPrice = signal.target;
@@ -1449,6 +1455,15 @@ function resolveSignal(candles, signal, costs, maxBars) {
           r: r2
         }
       };
+    }
+    if (m) {
+      peak = long ? Math.max(peak, bar2.high) : Math.min(peak, bar2.low);
+      const gain = long ? peak - entryPrice : entryPrice - peak;
+      if (!armed && gain >= m.breakevenR * risk0) armed = true;
+      if (armed) {
+        const trail = long ? peak - m.trailAtr * signal.atr : peak + m.trailAtr * signal.atr;
+        stop = long ? Math.max(stop, entryPrice, trail) : Math.min(stop, entryPrice, trail);
+      }
     }
   }
   return { kind: "unresolved" };

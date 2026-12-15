@@ -74,6 +74,8 @@ export interface Strategy {
 	readonly name: string;
 	readonly maxBars: number;
 	readonly decide: Decide;
+	/** Trade management shared by every signal (and by the random benchmark, for fairness). */
+	readonly manage?: Signal["manage"];
 }
 
 export interface Trade {
@@ -159,6 +161,7 @@ export function randomBenchmark(
 	from: number,
 	to: number,
 	runs = 200,
+	manage: Signal["manage"] = undefined,
 ): number {
 	if (trades.length === 0) return 1;
 	const median = (xs: number[]) => {
@@ -195,7 +198,7 @@ export function randomBenchmark(
 				stepMs,
 				"random",
 			);
-			const res = resolveSignal(visible, sig, costs, maxBars);
+			const res = resolveSignal(visible, manage ? { ...sig, manage } : sig, costs, maxBars);
 			if (res.kind === "trade") rs.push(res.trade.r);
 		}
 		const e = rs.length ? rs.reduce((s, r) => s + r, 0) / rs.length : 0;
@@ -249,7 +252,17 @@ export function evaluate(args: {
 	const test = part(tFrom, to);
 	const oosTrades = trades.filter((t) => t.index >= vFrom);
 	const oos = computeStats(oosTrades.map((t) => t.r));
-	const pValue = randomBenchmark(candles, oosTrades, costs, s.maxBars, args.stepMs, vFrom, to);
+	const pValue = randomBenchmark(
+		candles,
+		oosTrades,
+		costs,
+		s.maxBars,
+		args.stepMs,
+		vFrom,
+		to,
+		200,
+		s.manage,
+	);
 	const adjP = Math.min(1, pValue * args.trials);
 
 	const folds = 6;

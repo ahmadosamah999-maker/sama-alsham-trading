@@ -325,3 +325,99 @@ export function sessionTiming(h1: ReadonlyArray<Candle>, side: "long" | "short",
 		};
 	};
 }
+
+/**
+ * T16/T17 (batch 4): a portfolio of three breakout rules on 1h candles, in the direction of
+ * the daily EMA50. T16 manages the trade (break-even at +1R, then a 2 ATR trailing stop,
+ * target 6R); T17 has the same entries with a fixed 2R target. See docs/RESEARCH.md.
+ */
+export function breakoutPortfolio(
+	h1: ReadonlyArray<Candle>,
+	d1: ReadonlyArray<Candle>,
+	managed: boolean,
+) {
+	const a = atr(h1, 14);
+	const idx = closedIndex(h1, d1);
+	return (p: Record<string, number>): Strategy => {
+		const n = Math.round(p["n"] ?? 20);
+		const stopAtr = p["stopAtr"] ?? 1.5;
+		const trailAtr = p["trailAtr"] ?? 2;
+		const dailyE = ema(
+			d1.map((c) => c.close),
+			Math.round(p["dailyEma"] ?? 50),
+		);
+		const decide = (i: number) => {
+			const c = h1[i] as Candle;
+			const prev = h1[i - 1];
+			const at = a[i];
+			const j = idx[i] as number;
+			const ev = j >= 0 ? dailyE[j] : null;
+			if (!prev || at == null || ev == null || i < n) return null;
+			const upOnly = (d1[j] as Candle).close > ev;
+			const sideOk = (long: boolean) => long === upOnly;
+			const make = (long: boolean) => {
+				const risk = stopAtr * at;
+				const stop = long ? c.close - risk : c.close + risk;
+				const target = long
+					? c.close + (managed ? 6 : 2) * risk
+					: c.close - (managed ? 6 : 2) * risk;
+				return makeSignal(
+					h1,
+					i,
+					long ? "long" : "short",
+					stop,
+					target,
+					at,
+					HOUR,
+					managed ? "T16" : "T17",
+				);
+			};
+			// A: 20-bar Donchian close.
+			let hi = Number.NEGATIVE_INFINITY;
+			let lo = Number.POSITIVE_INFINITY;
+			for (let k = i - n; k < i; k++) {
+				hi = Math.max(hi, (h1[k] as Candle).high);
+				lo = Math.min(lo, (h1[k] as Candle).low);
+			}
+			if (c.close > hi && sideOk(true)) return make(true);
+			if (c.close < lo && sideOk(false)) return make(false);
+			// B: London breakout of the Asia range (bars opening 00:00-06:00 UTC today).
+			const closeHour = new Date(c.closeTime + 1).getUTCHours();
+			if (closeHour >= 7 && closeHour <= 12) {
+				const dayStart = c.openTime - (c.openTime % DAY);
+				let rh = Number.NEGATIVE_INFINITY;
+				let rl = Number.POSITIVE_INFINITY;
+				let count = 0;
+				for (let k = i; k >= 0 && (h1[k] as Candle).openTime >= dayStart; k--) {
+					const b = h1[k] as Candle;
+					const h = new Date(b.openTime).getUTCHours();
+					if (h <= 6) {
+						rh = Math.max(rh, b.high);
+						rl = Math.min(rl, b.low);
+						count++;
+					}
+				}
+				const width = rh - rl;
+				if (count >= 5 && width >= 0.5 * at && width <= 3 * at) {
+					if (c.close > rh && prev.close <= rh && sideOk(true)) return make(true);
+					if (c.close < rl && prev.close >= rl && sideOk(false)) return make(false);
+				}
+			}
+			// C: previous day's high / low.
+			const pd = j >= 0 ? (d1[j] as Candle) : null;
+			if (pd) {
+				if (c.close > pd.high && prev.close <= pd.high && sideOk(true)) return make(true);
+				if (c.close < pd.low && prev.close >= pd.low && sideOk(false)) return make(false);
+			}
+			return null;
+		};
+		return {
+			name: managed
+				? "T16 breakout portfolio, managed (BE +1R, 2 ATR trail)"
+				: "T17 breakout portfolio, fixed 2R",
+			maxBars: 48,
+			decide,
+			...(managed ? { manage: { breakevenR: 1, trailAtr } } : {}),
+		};
+	};
+}

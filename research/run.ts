@@ -1,11 +1,22 @@
 /** Runs the pre-registered research on the development period (or the holdout with HOLDOUT=1). */
 import type { Candle } from "../src/core/types";
 import { bucket, evaluate, loadCsv, type Strategy } from "./harness";
-import { sessionTiming, t6, t7, t8, t9, t10, t11, t13, v1Params } from "./strategies";
+import {
+	breakoutPortfolio,
+	sessionTiming,
+	t6,
+	t7,
+	t8,
+	t9,
+	t10,
+	t11,
+	t13,
+	v1Params,
+} from "./strategies";
 
 const HOUR = 3_600_000;
 const DEV_END = Date.UTC(2023, 0, 1);
-const TRIALS = 15;
+const TRIALS = 17;
 const HOLDOUT = process.env["HOLDOUT"] === "1";
 const ONLY = process.env["ONLY"]?.split(",");
 const costs = { feeRate: 0, slippage: 0.175 };
@@ -109,6 +120,24 @@ const jobs: Array<
 		["entryHour", "bars"],
 		HOUR,
 		30,
+	],
+	[
+		"T16",
+		h1,
+		breakoutPortfolio(h1, d1, true),
+		{ n: 20, stopAtr: 1.5, trailAtr: 2, dailyEma: 50 },
+		["n", "dailyEma"],
+		HOUR,
+		90,
+	],
+	[
+		"T17",
+		h1,
+		breakoutPortfolio(h1, d1, false),
+		{ n: 20, stopAtr: 1.5, trailAtr: 2, dailyEma: 50 },
+		["n", "dailyEma"],
+		HOUR,
+		90,
 	],
 ];
 

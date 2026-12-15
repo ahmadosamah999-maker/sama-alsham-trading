@@ -63,20 +63,28 @@ export function resolveSignal(
 	}
 
 	const last = entryIndex + maxBars - 1;
+	const risk0 = Math.abs(entryPrice - signal.stop);
+	const m = signal.manage;
+	let stop = signal.stop;
+	let peak = long ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+	let armed = false;
 	for (let k = entryIndex; k <= last; k++) {
 		const bar = candles[k];
 		if (bar === undefined) return { kind: "unresolved" };
-		const hitStop = long ? bar.low <= signal.stop : bar.high >= signal.stop;
+		// The stop in force at the start of this candle (a managed stop moves only after a
+		// candle has closed: the conservative reading of what happened inside it).
+		const hitStop = long ? bar.low <= stop : bar.high >= stop;
 		const hitTarget = long ? bar.high >= signal.target : bar.low <= signal.target;
 		let outcome: Outcome | null = null;
 		let exitPrice = 0;
 		if (hitStop) {
-			outcome = "loss";
 			// A bar that opens beyond the stop (a gap: news, weekend) fills the stop at that worse
 			// open, not at the stop price: a stop order becomes a market order once touched.
-			const gapped = long ? bar.open < signal.stop : bar.open > signal.stop;
-			const fill = gapped ? bar.open : signal.stop;
+			const gapped = long ? bar.open < stop : bar.open > stop;
+			const fill = gapped ? bar.open : stop;
 			exitPrice = long ? fill - costs.slippage : fill + costs.slippage;
+			const gain = long ? exitPrice - entryPrice : entryPrice - exitPrice;
+			outcome = stop === signal.stop || gain <= 0 ? "loss" : "win";
 		} else if (hitTarget) {
 			outcome = "win";
 			exitPrice = signal.target; // resting limit order: no slippage
@@ -108,6 +116,15 @@ export function resolveSignal(
 					r,
 				},
 			};
+		}
+		if (m) {
+			peak = long ? Math.max(peak, bar.high) : Math.min(peak, bar.low);
+			const gain = long ? peak - entryPrice : entryPrice - peak;
+			if (!armed && gain >= m.breakevenR * risk0) armed = true;
+			if (armed) {
+				const trail = long ? peak - m.trailAtr * signal.atr : peak + m.trailAtr * signal.atr;
+				stop = long ? Math.max(stop, entryPrice, trail) : Math.min(stop, entryPrice, trail);
+			}
 		}
 	}
 	/* v8 ignore next */

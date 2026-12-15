@@ -44,6 +44,11 @@ export interface Signal {
 	readonly grade?: Grade | undefined;
 	/** Reasons for and against, with their weights (see analysis/grade). */
 	readonly factors?: ReadonlyArray<Factor> | undefined;
+	/**
+	 * Trade management after entry: at +breakevenR the stop moves to the entry price, then it
+	 * trails the best price since entry by trailAtr × ATR (ATR at the signal).
+	 */
+	readonly manage?: { readonly breakevenR: number; readonly trailAtr: number } | undefined;
 	/** Estimated chance of reaching the target first, and how many past trades it rests on. */
 	readonly odds?: { readonly p: number; readonly n: number } | undefined;
 }
