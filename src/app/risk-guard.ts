@@ -56,13 +56,18 @@ interface Closed {
 	readonly r: number;
 }
 
-/** Finished signals with a result, oldest first. The result's time is when the signal was issued. */
+/**
+ * Finished signals with a result, in the order they closed. A result counts on the day the
+ * trade CLOSED (that is when the money is lost): a trade issued on Monday evening and stopped
+ * on Tuesday morning belongs to Tuesday's daily limit. Entries settled before exits were
+ * recorded fall back to the signal's expiry.
+ */
 function closedResults(journal: ReadonlyArray<JournalEntry>): Closed[] {
 	return journal
 		.filter(
 			(e) => e.r !== null && (e.status === "win" || e.status === "loss" || e.status === "expired"),
 		)
-		.map((e) => ({ at: e.signal.issuedAt + 1, r: e.r as number }))
+		.map((e) => ({ at: e.fill ? e.fill.exitTime + 1 : e.signal.expiresAt, r: e.r as number }))
 		.sort((a, b) => a.at - b.at);
 }
 
@@ -143,4 +148,30 @@ export function guardState(
 		}
 	}
 	return { active: false };
+}
+
+/**
+ * Total risk across timeframes. Each signal risks 0.5%; the 5m, 15m and 1h analysts work
+ * independently, so without a cap they could stack several trades on the same gold move.
+ * At most two signals may be open at once (1% total risk), and never one against another.
+ */
+export const EXPOSURE = {
+	maxOpen: 2,
+	/** An entry still "open" after this long is stale data, not a live trade. */
+	staleMs: 2 * DAY,
+} as const;
+
+export function exposureBlock(
+	journal: ReadonlyArray<JournalEntry>,
+	side: "long" | "short",
+	now: number,
+): string | null {
+	const open = journal.filter(
+		(e) => e.status === "open" && now - (e.signal.issuedAt + 1) < EXPOSURE.staleMs,
+	);
+	if (open.some((e) => e.signal.side !== side))
+		return "توجد إشارة مفتوحة في الاتجاه المعاكس: لا تُفتح صفقتان متعاكستان";
+	if (open.length >= EXPOSURE.maxOpen)
+		return `${open.length} إشارات مفتوحة الآن (الحد ${EXPOSURE.maxOpen}، أي مخاطرة 1% إجمالاً)`;
+	return null;
 }

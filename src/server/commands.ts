@@ -127,7 +127,8 @@ export function publicView(
 	quote: BrokerQuote | null,
 ) {
 	return {
-		version: 3,
+		version: 4,
+		shockUntil: state.shockUntil,
 		updatedAt,
 		now,
 		quote,
@@ -145,6 +146,10 @@ export function publicView(
 			target: e.signal.target,
 			status: e.status,
 			r: e.r,
+			tier: e.signal.tier ?? "green",
+			grade: e.signal.grade ?? null,
+			pattern: e.signal.pattern ?? null,
+			why: (e.why ?? []).map((w) => w.text),
 		})),
 	};
 }

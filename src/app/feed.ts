@@ -25,6 +25,21 @@ const signal = z.object({
 	target: z.number(),
 	status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
 	r: z.number().nullable(),
+	tier: z.enum(["green", "yellow"]).default("green"),
+	grade: z.enum(["A", "B", "C"]).nullable().default(null),
+	pattern: z.string().nullable().default(null),
+	why: z.array(z.string()).default([]),
+});
+
+const patternView = z.object({
+	label: z.string(),
+	family: z.enum(["candle", "chart"]),
+	side: z.enum(["long", "short", "neutral"]),
+	stage: z.enum(["forming", "completed"]),
+	trigger: z.number().nullable(),
+	target: z.number().nullable(),
+	invalidation: z.number(),
+	prior: z.tuple([z.number(), z.number(), z.number()]).nullable(),
 });
 
 const level = z.object({
@@ -55,6 +70,7 @@ const report = z.object({
 	atrPercentile: z.number(),
 	session: z.enum(["asia", "london", "overlap", "newyork", "late"]),
 	events: z.array(z.object({ at: z.number(), title: z.string() })),
+	patterns: z.array(patternView).default([]),
 });
 
 const quote = z.object({
@@ -70,6 +86,7 @@ const feedSchema = z.object({
 	updatedAt: z.string(),
 	now: z.number(),
 	quote: quote.nullable().default(null),
+	shockUntil: z.number().default(0),
 	decisions: z.record(z.string(), decision),
 	reports: z.record(z.string(), report).default({}),
 	journal: z.array(signal),
@@ -78,6 +95,7 @@ const feedSchema = z.object({
 export type Feed = z.infer<typeof feedSchema>;
 export type FeedSignal = z.infer<typeof signal>;
 export type FeedReport = z.infer<typeof report>;
+export type FeedPattern = z.infer<typeof patternView>;
 
 export function parseFeed(raw: unknown): Feed | null {
 	const p = feedSchema.safeParse(raw);

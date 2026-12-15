@@ -111,11 +111,20 @@ export function evaluateStrategy(
 		toIndex: split.test.toIndex,
 	});
 
-	const wf = walkForward(candles, params, costs, f);
+	// Robustness is measured before the final test only: re-running the test part under many
+	// variants would turn the held-out data into tuning data (holdout leakage).
+	const wf = walkForward(
+		candles,
+		params,
+		costs,
+		f,
+		WALK_FORWARD.folds,
+		split.validation.toIndex + 1,
+	);
 	const sens =
 		options.sensitivity === false
 			? null
-			: sensitivity(candles, params, costs, f, [split.validation, split.test]);
+			: sensitivity(candles, params, costs, f, [split.validation]);
 	const adjustedPValue = bonferroni(bench.pValue, trials);
 	const oosRange = { fromIndex: split.validation.fromIndex, toIndex: split.test.toIndex };
 	const strategyPct = oosR.reduce((eq, r) => eq * (1 + riskFraction * r), 1) * 100 - 100;

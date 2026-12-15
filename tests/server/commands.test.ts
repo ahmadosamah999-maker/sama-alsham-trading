@@ -115,11 +115,34 @@ describe("publicView", () => {
 			"now",
 			quote,
 		);
-		expect(v.version).toBe(3);
+		expect(v.version).toBe(4);
 		expect(v.quote).toBe(quote);
 		expect(v.journal[0]).toMatchObject({ id: "x", side: "long", status: "open" });
 		const text = JSON.stringify(v);
 		expect(text).not.toContain("987654");
 		expect(text).not.toContain("token");
+		expect(v.journal[0]).toMatchObject({ tier: "green", grade: null, pattern: null, why: [] });
+		const lost = publicView(
+			{
+				...EMPTY_STATE,
+				journal: [
+					{
+						...entry,
+						status: "loss",
+						why: [{ key: "news", text: "خبر" }],
+						signal: { ...entry.signal, tier: "yellow", grade: "B", pattern: "علم" },
+					},
+				],
+			},
+			T,
+			"now",
+			null,
+		);
+		expect(lost.journal[0]).toMatchObject({
+			tier: "yellow",
+			grade: "B",
+			pattern: "علم",
+			why: ["خبر"],
+		});
 	});
 });

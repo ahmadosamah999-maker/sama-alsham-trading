@@ -207,13 +207,38 @@ Deno.serve(async (req) => {
 		{ lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
 		`&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`,
 	);
-	if (((await lease.json()) as unknown[]).length === 0)
-		return json({ ok: true, stored, busy: true });
+	const held = (await lease.json()) as Row[];
+	if (held.length === 0) return json({ ok: true, stored, busy: true });
+	// The state as it is NOW, under the lease: the copy read at the start of this request may
+	// be older than the state a run saved meanwhile (that would resend its messages).
+	const current = held[0] as Row;
+
+	// Each message key is claimed in its own table before sending: the primary key makes the
+	// claim atomic, so a message cannot go out twice even across overlapping or crashed runs.
+	const claim = async (k: string): Promise<boolean> => {
+		const res = await rest("sama_sent", {
+			method: "POST",
+			headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+			body: JSON.stringify({ key: k }),
+		});
+		// If the claim cannot be recorded, fall back to the state list rather than stay silent.
+		if (!res.ok) return true;
+		return ((await res.json()) as unknown[]).length > 0;
+	};
+	const release = async (k: string): Promise<void> => {
+		await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
+	};
 
 	const result = await runOnce(
-		{ ...parseState(row.state), settings },
-		{ source, quote, now: () => Date.now(), send },
+		{ ...parseState(current.state), settings: parseSettings(current.settings) },
+		{ source, quote, now: () => Date.now(), send, claim, release },
 	);
+	// Keep the claims table small: keys older than 30 days can never be sent again anyway.
+	if (Math.random() < 0.02)
+		await rest(
+			`sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 86_400_000).toISOString())}`,
+			{ method: "DELETE" },
+		);
 	await patchState({
 		state: result.state,
 		last_log: result.log,

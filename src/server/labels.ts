@@ -9,6 +9,7 @@ export const TF_AR: Record<Timeframe, string> = {
 export const STRATEGY_AR = {
 	trend_pullback: "ارتداد في اتجاه قوي",
 	mean_reversion: "ارتداد من حد Bollinger",
+	pattern: "نمط فني",
 } as const;
 
 export const STATUS_AR = {

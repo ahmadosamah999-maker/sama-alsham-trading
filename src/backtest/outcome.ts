@@ -34,6 +34,7 @@ export type Resolution =
  * - Entry: market order at the open of the next candle, plus slippage.
  *   Cancelled if that open is outside the entry zone or already beyond stop/target.
  * - Exit: stop or target, whichever is touched first. Both touched in one candle = loss.
+ *   A candle that opens beyond the stop exits at that open (the real, worse fill).
  * - Neither within maxBars candles: closed at the last candle's close ("expired").
  * - Not enough future candles yet: "unresolved" (never counted as a result).
  */
@@ -71,7 +72,11 @@ export function resolveSignal(
 		let exitPrice = 0;
 		if (hitStop) {
 			outcome = "loss";
-			exitPrice = long ? signal.stop - costs.slippage : signal.stop + costs.slippage;
+			// A bar that opens beyond the stop (a gap: news, weekend) fills the stop at that worse
+			// open, not at the stop price: a stop order becomes a market order once touched.
+			const gapped = long ? bar.open < signal.stop : bar.open > signal.stop;
+			const fill = gapped ? bar.open : signal.stop;
+			exitPrice = long ? fill - costs.slippage : fill + costs.slippage;
 		} else if (hitTarget) {
 			outcome = "win";
 			exitPrice = signal.target; // resting limit order: no slippage

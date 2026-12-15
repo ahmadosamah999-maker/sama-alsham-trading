@@ -71,6 +71,17 @@ describe("monteCarlo", () => {
 		expect(a.drawdownPct95).toBeGreaterThanOrEqual(0.5);
 		expect(a.losingStreak95).toBeGreaterThanOrEqual(2);
 		expect(monteCarlo([])).toEqual({ drawdownPct95: 0, losingStreak95: 0 });
+		expect(() => monteCarlo(rs, 10, 1, 0.005, 0)).toThrow(RangeError);
+	});
+
+	it("keeps clustered losses together (blocks), so streaks are not under-stated", () => {
+		// 30 trades: losses come in runs of 5. Single-trade resampling (block 1) breaks the runs.
+		const rs = Array.from({ length: 30 }, (_, i) => (Math.floor(i / 5) % 2 === 0 ? -1 : 1.2));
+		const single = monteCarlo(rs, 500, 3, 0.005, 1);
+		const blocks = monteCarlo(rs, 500, 3, 0.005, 5);
+		expect(blocks.losingStreak95).toBeGreaterThan(single.losingStreak95);
+		// A block longer than the series is clamped to the series.
+		expect(monteCarlo([-1, 1], 50, 1, 0.005, 9).losingStreak95).toBe(1);
 	});
 });
 

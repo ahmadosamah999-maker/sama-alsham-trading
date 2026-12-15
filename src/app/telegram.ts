@@ -69,17 +69,29 @@ export interface SignalMessageInput {
 	readonly size?: string;
 	/** When the message actually left the server, to the second. */
 	readonly sent?: string;
+	/** Market context at the signal (bias, session, volatility, levels), one line each. */
+	readonly context?: ReadonlyArray<string>;
 }
+
+const TIER_AR = {
+	green: "🟢 إشارة رئيسية",
+	yellow: "🟡 إشارة متوسطة الثقة (نمط فني)",
+} as const;
+const GRADE_AR = { A: "A · قوية", B: "B · جيدة", C: "C · ضعيفة" } as const;
 
 /** The signal as a Telegram message (HTML parse mode). */
 export function signalMessage(m: SignalMessageInput): string {
 	const s = m.signal;
-	const side = s.side === "long" ? "🟢 شراء" : "🔴 بيع";
+	const side = s.side === "long" ? "📈 شراء" : "📉 بيع";
+	const pros = (s.factors ?? []).filter((f) => f.weight > 0);
+	const cons = (s.factors ?? []).filter((f) => f.weight < 0);
+	const notes = (s.factors ?? []).filter((f) => f.weight === 0);
 	return [
 		`<b>سما الشام · ذهب XAUUSD</b>`,
-		`<b>${side}</b> · فريم ${escapeHtml(m.timeframe)}`,
+		...(s.tier ? [`<b>${TIER_AR[s.tier]}</b>`] : []),
+		`<b>${side}</b> · فريم ${escapeHtml(m.timeframe)}${s.grade ? ` · الدرجة <b>${GRADE_AR[s.grade]}</b>` : ""}`,
 		...(STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`]),
-		`${escapeHtml(m.strategy)}`,
+		`${escapeHtml(s.pattern ?? m.strategy)}`,
 		"",
 		`منطقة الدخول: <code>${escapeHtml(m.zone[0])} – ${escapeHtml(m.zone[1])}</code>`,
 		`وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
@@ -90,6 +102,10 @@ export function signalMessage(m: SignalMessageInput): string {
 		"",
 		"<b>الأسباب</b>",
 		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
+		...(pros.length ? ["", "<b>✅ معها</b>", ...pros.map((f) => `• ${escapeHtml(f.text)}`)] : []),
+		...(cons.length ? ["", "<b>⚠️ ضدها</b>", ...cons.map((f) => `• ${escapeHtml(f.text)}`)] : []),
+		...notes.map((f) => `<i>${escapeHtml(f.text)}</i>`),
+		...(m.context?.length ? ["", "<b>السياق</b>", ...m.context.map((c) => escapeHtml(c))] : []),
 		"",
 		`أُغلقت شمعة الإشارة: ${escapeHtml(m.issued)}`,
 		...(m.sent ? [`أُرسلت الرسالة: ${escapeHtml(m.sent)}`] : []),

@@ -153,10 +153,10 @@ function macd(closes, fast = 12, slow = 26, signalPeriod = 9) {
   assertPeriod("macd.slow", slow);
   assertPeriod("macd.signal", signalPeriod);
   if (fast >= slow) throw new RangeError("macd: fast period must be shorter than slow period");
-  const f = ema(closes, fast);
+  const f2 = ema(closes, fast);
   const s = ema(closes, slow);
   const line = closes.map((_, i) => {
-    const a = f[i];
+    const a = f2[i];
     const b = s[i];
     return a === null || a === void 0 || b === null || b === void 0 ? null : a - b;
   });
@@ -571,14 +571,14 @@ function trendOf(tf, candles) {
   const e50 = ema(closes, 50);
   const adx = dmi(candles, 14, 14).adx[n - 1];
   const vol = atr(candles, 14)[n - 1];
-  const f = e21[n - 1];
+  const f2 = e21[n - 1];
   const s = e50[n - 1];
   const sPrev = e50[n - 6];
   const c = closes[n - 1];
   const minSlope = 0.1 * vol;
   let trend = "range";
-  if (c > s && f > s && s - sPrev > minSlope) trend = "up";
-  else if (c < s && f < s && sPrev - s > minSlope) trend = "down";
+  if (c > s && f2 > s && s - sPrev > minSlope) trend = "up";
+  else if (c < s && f2 < s && sPrev - s > minSlope) trend = "down";
   return { tf, trend, strong: adx >= 25, adx };
 }
 function sessionAt(utcMs) {
@@ -817,7 +817,7 @@ function startOfUtcWeek(t) {
 function closedResults(journal) {
   return journal.filter(
     (e) => e.r !== null && (e.status === "win" || e.status === "loss" || e.status === "expired")
-  ).map((e) => ({ at: e.signal.issuedAt + 1, r: e.r })).sort((a, b) => a.at - b.at);
+  ).map((e) => ({ at: e.fill ? e.fill.exitTime + 1 : e.signal.expiresAt, r: e.r })).sort((a, b) => a.at - b.at);
 }
 function guardStats(journal, now) {
   const results = closedResults(journal);
@@ -888,6 +888,21 @@ function guardState(journal, now, resumedAt = 0) {
   }
   return { active: false };
 }
+var EXPOSURE = {
+  maxOpen: 2,
+  /** An entry still "open" after this long is stale data, not a live trade. */
+  staleMs: 2 * DAY
+};
+function exposureBlock(journal, side, now) {
+  const open = journal.filter(
+    (e) => e.status === "open" && now - (e.signal.issuedAt + 1) < EXPOSURE.staleMs
+  );
+  if (open.some((e) => e.signal.side !== side))
+    return "\u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629 \u0645\u0641\u062A\u0648\u062D\u0629 \u0641\u064A \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0645\u0639\u0627\u0643\u0633: \u0644\u0627 \u062A\u064F\u0641\u062A\u062D \u0635\u0641\u0642\u062A\u0627\u0646 \u0645\u062A\u0639\u0627\u0643\u0633\u062A\u0627\u0646";
+  if (open.length >= EXPOSURE.maxOpen)
+    return `${open.length} \u0625\u0634\u0627\u0631\u0627\u062A \u0645\u0641\u062A\u0648\u062D\u0629 \u0627\u0644\u0622\u0646 (\u0627\u0644\u062D\u062F ${EXPOSURE.maxOpen}\u060C \u0623\u064A \u0645\u062E\u0627\u0637\u0631\u0629 1% \u0625\u062C\u0645\u0627\u0644\u0627\u064B)`;
+  return null;
+}
 
 // src/server/labels.ts
 var TF_AR = {
@@ -897,7 +912,8 @@ var TF_AR = {
 };
 var STRATEGY_AR = {
   trend_pullback: "\u0627\u0631\u062A\u062F\u0627\u062F \u0641\u064A \u0627\u062A\u062C\u0627\u0647 \u0642\u0648\u064A",
-  mean_reversion: "\u0627\u0631\u062A\u062F\u0627\u062F \u0645\u0646 \u062D\u062F Bollinger"
+  mean_reversion: "\u0627\u0631\u062A\u062F\u0627\u062F \u0645\u0646 \u062D\u062F Bollinger",
+  pattern: "\u0646\u0645\u0637 \u0641\u0646\u064A"
 };
 var STATUS_AR = {
   win: "\u0648\u0635\u0644\u062A \u0627\u0644\u0647\u062F\u0641",
@@ -989,7 +1005,8 @@ function statusText(state, now, quote) {
 }
 function publicView(state, now, updatedAt, quote) {
   return {
-    version: 3,
+    version: 4,
+    shockUntil: state.shockUntil,
     updatedAt,
     now,
     quote,
@@ -1006,7 +1023,11 @@ function publicView(state, now, updatedAt, quote) {
       stop: e.signal.stop,
       target: e.signal.target,
       status: e.status,
-      r: e.r
+      r: e.r,
+      tier: e.signal.tier ?? "green",
+      grade: e.signal.grade ?? null,
+      pattern: e.signal.pattern ?? null,
+      why: (e.why ?? []).map((w) => w.text)
     }))
   };
 }
@@ -1120,8 +1141,165 @@ function isSessionReopen(utcMs) {
   return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
 
-// src/app/journal.ts
-import { z as z4 } from "npm:zod@4.6.7";
+// src/analysis/pattern-prior.ts
+var PATTERN_PRIOR = {
+  "5m": {
+    "ascending_triangle:long": [240, 95, -0.172],
+    "bear_flag:short": [2321, 834, -0.212],
+    "bull_flag:long": [2652, 947, -0.224],
+    "descending_triangle:short": [211, 83, -0.169],
+    "double_bottom:long": [13, 8, 0.242],
+    "double_top:short": [11, 3, -0.364],
+    "engulfing:long": [14574, 5714, -0.233],
+    "engulfing:short": [14561, 5561, -0.249],
+    "head_shoulders:short": [335, 115, -0.233],
+    "inside_bar_breakout:long": [7384, 2871, -0.248],
+    "inside_bar_breakout:short": [7313, 2752, -0.272],
+    "inverse_head_shoulders:long": [347, 123, -0.236],
+    "pin_bar:long": [12466, 4991, -0.283],
+    "pin_bar:short": [12096, 4596, -0.333],
+    "star:long": [1672, 682, -0.178],
+    "star:short": [1634, 684, -0.142],
+    "symmetric_triangle:long": [863, 306, -0.2],
+    "symmetric_triangle:short": [823, 266, -0.238]
+  },
+  "15m": {
+    "ascending_triangle:long": [78, 33, -0.111],
+    "bear_flag:short": [827, 279, -0.206],
+    "bull_flag:long": [919, 343, -0.107],
+    "descending_triangle:short": [54, 29, 0.161],
+    "double_bottom:long": [7, 4, 0.053],
+    "double_top:short": [5, 2, 0.136],
+    "engulfing:long": [4519, 1815, -0.137],
+    "engulfing:short": [4580, 1760, -0.176],
+    "head_shoulders:short": [111, 52, -0.095],
+    "inside_bar_breakout:long": [2241, 862, -0.179],
+    "inside_bar_breakout:short": [2197, 837, -0.184],
+    "inverse_head_shoulders:long": [88, 40, 0.052],
+    "pin_bar:long": [4063, 1602, -0.182],
+    "pin_bar:short": [3789, 1438, -0.217],
+    "star:long": [477, 183, -0.152],
+    "star:short": [467, 191, -0.097],
+    "symmetric_triangle:long": [219, 93, -0.015],
+    "symmetric_triangle:short": [218, 79, -0.173]
+  },
+  "1h": {
+    "ascending_triangle:long": [21, 13, 0.308],
+    "bear_flag:short": [253, 92, -0.06],
+    "bull_flag:long": [304, 108, -0.067],
+    "descending_triangle:short": [11, 5, -0.097],
+    "engulfing:long": [1043, 432, -0.058],
+    "engulfing:short": [1038, 397, -0.125],
+    "head_shoulders:short": [27, 13, 0.011],
+    "inside_bar_breakout:long": [561, 225, -0.075],
+    "inside_bar_breakout:short": [480, 165, -0.202],
+    "inverse_head_shoulders:long": [27, 9, -0.213],
+    "pin_bar:long": [1011, 408, -0.075],
+    "pin_bar:short": [801, 309, -0.139],
+    "star:long": [71, 34, 0.085],
+    "star:short": [87, 33, -0.154],
+    "symmetric_triangle:long": [69, 29, 0.078],
+    "symmetric_triangle:short": [50, 21, 0.123]
+  }
+};
+var MIN_PRIOR_TRADES = 20;
+var MIN_PRIOR_EXPECTANCY = 0.05;
+function priorOf(tf, key) {
+  return PATTERN_PRIOR[tf][key] ?? null;
+}
+
+// src/analysis/grade.ts
+var YELLOW_TFS = ["15m", "1h"];
+var GRADE_MIN = { A: 4, B: 2, C: 0 };
+var MIN_PATTERN_TRADES = 10;
+var MIN_SIGNAL_RR = 1.2;
+var f = (key, text, weight) => ({ key, text, weight });
+function gradeSetup(g) {
+  const long = g.side === "long";
+  const risk = Math.abs(g.entry - g.stop);
+  const reward = Math.abs(g.target - g.entry);
+  const rr = risk > 0 ? reward / risk : 0;
+  const factors = [];
+  if (rr >= 2) factors.push(f("rr", `\u0627\u0644\u0639\u0627\u0626\u062F \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 ${rr.toFixed(1)} (\u0645\u0645\u062A\u0627\u0632)`, 1));
+  else if (rr < 1.5) factors.push(f("rr", `\u0627\u0644\u0639\u0627\u0626\u062F \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 ${rr.toFixed(1)} \u0641\u0642\u0637`, -1));
+  const r2 = g.report;
+  if (r2) {
+    const b = long ? r2.bias : -r2.bias;
+    if (b >= 60) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 \u0628\u0642\u0648\u0629 (${signed(r2.bias)})`, 2));
+    else if (b >= 20) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 (${signed(r2.bias)})`, 1));
+    else if (b <= -60) factors.push(f("bias", `\u0636\u062F \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0628\u0642\u0648\u0629 (${signed(r2.bias)})`, -2));
+    else if (b <= -20) factors.push(f("bias", `\u0636\u062F \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 (${signed(r2.bias)})`, -1));
+    const s = r2.structure.structure;
+    if (s === (long ? "uptrend" : "downtrend"))
+      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0645\u0639\u0643: ${r2.structure.label}`, 1));
+    else if (s === (long ? "downtrend" : "uptrend"))
+      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0636\u062F\u0643: ${r2.structure.label}`, -1));
+    const behind = long ? r2.levels.below[0] : r2.levels.above[0];
+    if (behind && Math.abs(g.entry - behind.price) <= r2.atr && behind.strength >= 0.5)
+      factors.push(
+        f(
+          "level_behind",
+          `${long ? "\u062F\u0639\u0645" : "\u0645\u0642\u0627\u0648\u0645\u0629"} \u0642\u0648\u064A \u0642\u0631\u064A\u0628 \u062E\u0644\u0641 \u0627\u0644\u062F\u062E\u0648\u0644 (${behind.price.toFixed(2)})`,
+          1
+        )
+      );
+    const ahead = (long ? r2.levels.above : r2.levels.below).find(
+      (l) => l.strength >= 0.5 && (long ? l.price > g.entry && l.price < g.target : l.price < g.entry && l.price > g.target)
+    );
+    if (ahead)
+      factors.push(
+        f(
+          "level_ahead",
+          `${long ? "\u0645\u0642\u0627\u0648\u0645\u0629" : "\u062F\u0639\u0645"} \u0642\u0648\u064A \u0642\u0628\u0644 \u0627\u0644\u0647\u062F\u0641 (${ahead.price.toFixed(2)})`,
+          -1
+        )
+      );
+    if (r2.volatility === "high")
+      factors.push(f("volatility", "\u062A\u0630\u0628\u0630\u0628 \u0645\u0631\u062A\u0641\u0639: \u062D\u0631\u0643\u0629 \u0639\u0634\u0648\u0627\u0626\u064A\u0629 \u0623\u0643\u0628\u0631", -1));
+    if (r2.session === "overlap") factors.push(f("session", "\u062A\u062F\u0627\u062E\u0644 \u0644\u0646\u062F\u0646 \u0648\u0646\u064A\u0648\u064A\u0648\u0631\u0643: \u0623\u0639\u0644\u0649 \u0633\u064A\u0648\u0644\u0629", 1));
+    else if (r2.session === "asia" || r2.session === "late")
+      factors.push(f("session", "\u062C\u0644\u0633\u0629 \u0633\u064A\u0648\u0644\u0629 \u0636\u0639\u064A\u0641\u0629", -1));
+  }
+  if (g.eventSoon) factors.push(f("news", `\u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${g.eventSoon}`, -2));
+  const pr = g.prior;
+  if (pr) {
+    const [n, w, e] = pr;
+    const line = `\u0633\u062C\u0644 \u0627\u0644\u0646\u0645\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 2019\u20132022: ${Math.round(100 * w / n)}% \u0646\u062C\u0627\u062D \u0645\u0646 ${n} \u0635\u0641\u0642\u0629\u060C ${signed(e, 2)}R \u0644\u0644\u0635\u0641\u0642\u0629 \u0628\u0639\u062F \u0627\u0644\u062A\u0643\u0627\u0644\u064A\u0641`;
+    if (n >= MIN_PRIOR_TRADES && e >= MIN_PRIOR_EXPECTANCY) factors.push(f("prior", line, 1));
+    else if (e < 0) factors.push(f("prior", `${line}: \u062E\u0627\u0633\u0631 \u0639\u0644\u0649 \u0627\u0644\u0645\u062F\u0649 \u0627\u0644\u0637\u0648\u064A\u0644`, -2));
+    else factors.push(f("prior", line, 0));
+  }
+  const st = g.stat;
+  if (st) {
+    const line = `\u0639\u0644\u0649 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0623\u062E\u064A\u0631\u0629: ${Math.round(st.winRate * 100)}% \u0646\u062C\u0627\u062D \u0645\u0646 ${st.trades} \u0635\u0641\u0642\u0629\u060C ${signed(st.expectancyR, 2)}R \u0644\u0644\u0635\u0641\u0642\u0629`;
+    if (st.trades < MIN_PATTERN_TRADES) factors.push(f("history", `${line} (\u0639\u064A\u0646\u0629 \u0635\u063A\u064A\u0631\u0629)`, 0));
+    else if (st.expectancyR > 0.1) factors.push(f("history", line, 1));
+    else if (st.expectancyR < 0) factors.push(f("history", line, -1));
+    else factors.push(f("history", line, 0));
+  }
+  for (const [key, extra] of Object.entries(g.learned ?? {})) {
+    const hit = factors.find((x) => x.key === key && x.weight < 0);
+    if (hit && extra < 0)
+      factors.push(
+        f(`learned:${key}`, `\u062F\u0631\u0633 \u0645\u0646 \u062E\u0633\u0627\u0626\u0631\u0643 \u0627\u0644\u0633\u0627\u0628\u0642\u0629: \xAB${hit.text}\xBB \u062A\u0643\u0631\u0651\u0631 \u0641\u064A \u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0627\u0644\u062E\u0627\u0633\u0631\u0629`, extra)
+      );
+  }
+  const score = factors.reduce((s, x) => s + x.weight, 0);
+  const grade = score >= GRADE_MIN.A ? "A" : score >= GRADE_MIN.B ? "B" : score >= GRADE_MIN.C ? "C" : null;
+  return { score, grade, factors };
+}
+function signed(x, digits = 0) {
+  return `${x >= 0 ? "+" : ""}${x.toFixed(digits)}`;
+}
+function shouldSend(tier, graded, rr, stat = void 0) {
+  if (graded.grade === null || rr < MIN_SIGNAL_RR) return false;
+  if (tier === "green") return true;
+  const liveOk = stat === void 0 || stat.trades < MIN_PATTERN_TRADES || stat.expectancyR >= 0;
+  return (graded.grade === "A" || graded.grade === "B") && liveOk;
+}
+function withGrade(s, tier, graded) {
+  return { ...s, tier, grade: graded.grade ?? "C", factors: graded.factors };
+}
 
 // src/core/money.ts
 import Decimal from "npm:decimal.js@10.6.0";
@@ -1209,7 +1387,9 @@ function resolveSignal(candles, signal, costs, maxBars) {
     let exitPrice = 0;
     if (hitStop) {
       outcome = "loss";
-      exitPrice = long ? signal.stop - costs.slippage : signal.stop + costs.slippage;
+      const gapped = long ? bar2.open < signal.stop : bar2.open > signal.stop;
+      const fill = gapped ? bar2.open : signal.stop;
+      exitPrice = long ? fill - costs.slippage : fill + costs.slippage;
     } else if (hitTarget) {
       outcome = "win";
       exitPrice = signal.target;
@@ -1246,7 +1426,456 @@ function resolveSignal(candles, signal, costs, maxBars) {
   return { kind: "unresolved" };
 }
 
+// src/backtest/stats.ts
+function wilson(successes, n, z7 = 1.96) {
+  if (!Number.isInteger(n) || n < 0 || successes < 0 || successes > n) {
+    throw new RangeError("wilson: need 0 <= successes <= n");
+  }
+  if (n === 0) return [0, 1];
+  const p = successes / n;
+  const z22 = z7 * z7;
+  const denom = 1 + z22 / n;
+  const centre = (p + z22 / (2 * n)) / denom;
+  const half = z7 * Math.sqrt(p * (1 - p) / n + z22 / (4 * n * n)) / denom;
+  return [Math.max(0, centre - half), Math.min(1, centre + half)];
+}
+
+// src/analysis/candle-patterns.ts
+var MIN_RANGE_ATR = 0.6;
+var body = (c) => Math.abs(c.close - c.open);
+var range = (c) => c.high - c.low;
+var upperWick = (c) => c.high - Math.max(c.open, c.close);
+var lowerWick = (c) => Math.min(c.open, c.close) - c.low;
+var bull = (c) => c.close > c.open;
+var bear = (c) => c.close < c.open;
+function candlePatternsAt(candles, atr2, i) {
+  const c = candles[i];
+  const p = candles[i - 1];
+  const a = atr2[i];
+  if (c === void 0 || p === void 0 || a == null || a <= 0) return [];
+  const out = [];
+  const add = (kind, side, stage, invalidation, label) => {
+    out.push({ family: "candle", kind, side, stage, index: i, invalidation, label });
+  };
+  const big = range(c) >= MIN_RANGE_ATR * a;
+  if (big && body(c) >= 0.5 * a && body(p) > 0) {
+    if (bull(c) && bear(p) && c.close >= p.open && c.open <= p.close)
+      add("engulfing", "long", "completed", Math.min(c.low, p.low), "\u0627\u0628\u062A\u0644\u0627\u0639 \u0634\u0631\u0627\u0626\u064A");
+    else if (bear(c) && bull(p) && c.close <= p.open && c.open >= p.close)
+      add("engulfing", "short", "completed", Math.max(c.high, p.high), "\u0627\u0628\u062A\u0644\u0627\u0639 \u0628\u064A\u0639\u064A");
+  }
+  if (big) {
+    const r2 = range(c);
+    if (lowerWick(c) >= 2 / 3 * r2 && lowerWick(c) >= 2 * body(c))
+      add("pin_bar", "long", "completed", c.low, "\u0645\u0637\u0631\u0642\u0629 (\u0631\u0641\u0636 \u0644\u0644\u0623\u0633\u0641\u0644)");
+    else if (upperWick(c) >= 2 / 3 * r2 && upperWick(c) >= 2 * body(c))
+      add("pin_bar", "short", "completed", c.high, "\u0634\u0647\u0627\u0628 (\u0631\u0641\u0636 \u0644\u0644\u0623\u0639\u0644\u0649)");
+  }
+  const q = candles[i - 2];
+  const smallMid = body(p) <= 0.3 * a;
+  if (q !== void 0 && body(q) >= 0.8 * a && smallMid) {
+    const mid = (q.open + q.close) / 2;
+    if (bear(q) && bull(c) && body(c) >= 0.5 * a && c.close > mid)
+      add("star", "long", "completed", Math.min(p.low, c.low, q.low), "\u0646\u062C\u0645\u0629 \u0627\u0644\u0635\u0628\u0627\u062D");
+    else if (bull(q) && bear(c) && body(c) >= 0.5 * a && c.close < mid)
+      add("star", "short", "completed", Math.max(p.high, c.high, q.high), "\u0646\u062C\u0645\u0629 \u0627\u0644\u0645\u0633\u0627\u0621");
+  }
+  if (body(p) >= 0.8 * a && body(c) <= 0.3 * a) {
+    if (bear(p)) add("star", "long", "forming", c.low, "\u0646\u062C\u0645\u0629 \u0635\u0628\u0627\u062D \u0645\u062D\u062A\u0645\u0644\u0629 (\u062A\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629)");
+    else add("star", "short", "forming", c.high, "\u0646\u062C\u0645\u0629 \u0645\u0633\u0627\u0621 \u0645\u062D\u062A\u0645\u0644\u0629 (\u062A\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629)");
+  }
+  if (c.high <= p.high && c.low >= p.low && range(p) >= MIN_RANGE_ATR * a)
+    add("inside_bar", "neutral", "forming", p.low, "\u0634\u0645\u0639\u0629 \u062F\u0627\u062E\u0644\u064A\u0629 (\u0627\u0646\u062A\u0638\u0627\u0631 \u0643\u0633\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0623\u0645)");
+  const mother = candles[i - 2];
+  if (mother !== void 0 && p.high <= mother.high && p.low >= mother.low && big) {
+    if (c.close > mother.high)
+      add("inside_bar_breakout", "long", "completed", p.low, "\u0643\u0633\u0631 \u0634\u0645\u0639\u0629 \u062F\u0627\u062E\u0644\u064A\u0629 \u0644\u0644\u0623\u0639\u0644\u0649");
+    else if (c.close < mother.low)
+      add("inside_bar_breakout", "short", "completed", p.high, "\u0643\u0633\u0631 \u0634\u0645\u0639\u0629 \u062F\u0627\u062E\u0644\u064A\u0629 \u0644\u0644\u0623\u0633\u0641\u0644");
+  }
+  if (big && body(c) <= 0.1 * range(c)) add("doji", "neutral", "completed", c.low, "\u062F\u0648\u062C\u064A (\u062A\u0631\u062F\u062F)");
+  return out;
+}
+
+// src/analysis/chart-patterns.ts
+var BREAKOUT_FRESH_BARS = 3;
+var EQUAL_ATR = 0.6;
+var ARABIC = {
+  double_top: "\u0642\u0645\u0629 \u0645\u0632\u062F\u0648\u062C\u0629",
+  double_bottom: "\u0642\u0627\u0639 \u0645\u0632\u062F\u0648\u062C",
+  head_shoulders: "\u0631\u0623\u0633 \u0648\u0643\u062A\u0641\u0627\u0646",
+  inverse_head_shoulders: "\u0631\u0623\u0633 \u0648\u0643\u062A\u0641\u0627\u0646 \u0645\u0642\u0644\u0648\u0628",
+  ascending_triangle: "\u0645\u062B\u0644\u062B \u0635\u0627\u0639\u062F",
+  descending_triangle: "\u0645\u062B\u0644\u062B \u0647\u0627\u0628\u0637",
+  symmetric_triangle: "\u0645\u062B\u0644\u062B \u0645\u062A\u0645\u0627\u062B\u0644",
+  bull_flag: "\u0639\u0644\u0645 \u0635\u0627\u0639\u062F",
+  bear_flag: "\u0639\u0644\u0645 \u0647\u0627\u0628\u0637"
+};
+var lineAt = (x1, y1, x2, y2, x) => y1 + (y2 - y1) * (x - x1) / (x2 - x1);
+function breakoutAge(candles, from, i, line, above) {
+  for (let x = from + 1; x <= i; x++) {
+    const c = candles[x].close;
+    if (above ? c > line(x) : c < line(x)) return i - x;
+  }
+  return -1;
+}
+function chartPatternsAt(candles, pivots, atrNow, i) {
+  if (!(atrNow > 0) || candles[i] === void 0) return [];
+  const out = [];
+  const eq = EQUAL_ATR * atrNow;
+  const last = pivots.slice(-5);
+  const emit = (kind, side, startIndex, from, line, height, invalidation) => {
+    const age = breakoutAge(candles, from, i, line, side === "long");
+    if (age > BREAKOUT_FRESH_BARS) return;
+    const close = candles[i].close;
+    if (age < 0 && (side === "long" ? close < invalidation : close > invalidation)) return;
+    const trigger = line(i);
+    out.push({
+      family: "chart",
+      kind,
+      side,
+      stage: age >= 0 ? "completed" : "forming",
+      index: i,
+      startIndex,
+      trigger,
+      target: side === "long" ? trigger + height : trigger - height,
+      invalidation,
+      label: ARABIC[kind]
+    });
+  };
+  let reversal = false;
+  const [a, b, c] = last.slice(-3);
+  if (a && b && c) {
+    const flat = (y) => () => y;
+    if (a.kind === "high" && c.kind === "high" && Math.abs(a.price - c.price) <= eq) {
+      const top = Math.max(a.price, c.price);
+      const height = top - b.price;
+      reversal = height >= 1.5 * atrNow;
+      if (reversal)
+        emit("double_top", "short", a.index, c.index, flat(b.price), height, top + 0.2 * atrNow);
+    }
+    if (a.kind === "low" && c.kind === "low" && Math.abs(a.price - c.price) <= eq) {
+      const bottom = Math.min(a.price, c.price);
+      const height = b.price - bottom;
+      reversal = height >= 1.5 * atrNow;
+      if (reversal)
+        emit(
+          "double_bottom",
+          "long",
+          a.index,
+          c.index,
+          flat(b.price),
+          height,
+          bottom - 0.2 * atrNow
+        );
+    }
+  }
+  if (last.length === 5) {
+    const [s1, t1, h, t2, s2] = last;
+    const neck = (x) => lineAt(t1.index, t1.price, t2.index, t2.price, x);
+    if (s1.kind === "high" && h.kind === "high" && s2.kind === "high" && h.price - Math.max(s1.price, s2.price) >= 0.5 * atrNow && Math.abs(s1.price - s2.price) <= 1.5 * eq) {
+      const height = h.price - neck(h.index);
+      reversal ||= height >= 1.5 * atrNow;
+      if (height >= 1.5 * atrNow)
+        emit("head_shoulders", "short", s1.index, s2.index, neck, height, s2.price + 0.2 * atrNow);
+    }
+    if (s1.kind === "low" && h.kind === "low" && s2.kind === "low" && Math.min(s1.price, s2.price) - h.price >= 0.5 * atrNow && Math.abs(s1.price - s2.price) <= 1.5 * eq) {
+      const height = neck(h.index) - h.price;
+      reversal ||= height >= 1.5 * atrNow;
+      if (height >= 1.5 * atrNow)
+        emit(
+          "inverse_head_shoulders",
+          "long",
+          s1.index,
+          s2.index,
+          neck,
+          height,
+          s2.price - 0.2 * atrNow
+        );
+    }
+  }
+  const highs = last.filter((p) => p.kind === "high").slice(-2);
+  const lows = last.filter((p) => p.kind === "low").slice(-2);
+  const [h1, h2] = highs;
+  const [l1, l2] = lows;
+  if (h1 && h2 && l1 && l2 && !reversal) {
+    const upper = (x) => lineAt(h1.index, h1.price, h2.index, h2.price, x);
+    const lower = (x) => lineAt(l1.index, l1.price, l2.index, l2.price, x);
+    const start = Math.min(h1.index, l1.index);
+    const from = Math.max(h2.index, l2.index);
+    const height = h1.price - l1.price;
+    const flatTop = Math.abs(h2.price - h1.price) <= eq;
+    const flatBottom = Math.abs(l2.price - l1.price) <= eq;
+    const fallingTop = h1.price - h2.price > eq;
+    const risingBottom = l2.price - l1.price > eq;
+    const open = upper(i) - lower(i) > 0;
+    if (open && height >= 2 * atrNow) {
+      let kind = null;
+      if (flatTop && risingBottom) kind = "ascending_triangle";
+      else if (fallingTop && flatBottom) kind = "descending_triangle";
+      else if (fallingTop && risingBottom) kind = "symmetric_triangle";
+      if (kind !== null) {
+        const close = candles[i].close;
+        const sides = kind === "ascending_triangle" ? ["long"] : kind === "descending_triangle" ? ["short"] : [close >= (upper(i) + lower(i)) / 2 ? "long" : "short"];
+        for (const side of sides)
+          emit(
+            kind,
+            side,
+            start,
+            from,
+            side === "long" ? upper : lower,
+            height,
+            side === "long" ? l2.price - 0.2 * atrNow : h2.price + 0.2 * atrNow
+          );
+      }
+    }
+  }
+  out.push(...flagsAt(candles, atrNow, i));
+  return out;
+}
+var POLE_MAX_BARS = 8;
+var POLE_MIN_ATR = 3;
+var FLAG_MIN_BARS = 3;
+var FLAG_MAX_BARS = 15;
+function flagsAt(candles, atrNow, i) {
+  const out = [];
+  for (let len = FLAG_MIN_BARS; len <= FLAG_MAX_BARS; len++) {
+    const fStart = i - len;
+    const poleEnd = fStart - 1;
+    if (poleEnd - POLE_MAX_BARS < 0) break;
+    let fHigh = Number.NEGATIVE_INFINITY;
+    let fLow = Number.POSITIVE_INFINITY;
+    for (let x = fStart; x < i; x++) {
+      const c = candles[x];
+      fHigh = Math.max(fHigh, c.high);
+      fLow = Math.min(fLow, c.low);
+    }
+    const end = candles[poleEnd];
+    for (let poleLen = 2; poleLen <= POLE_MAX_BARS; poleLen++) {
+      const begin = candles[poleEnd - poleLen + 1];
+      const up = end.high - begin.low;
+      const down = begin.high - end.low;
+      const c = candles[i];
+      if (up >= POLE_MIN_ATR * atrNow && fHigh <= end.high + 0.2 * atrNow && fLow <= end.high - 0.5 * atrNow && fLow >= end.high - 0.5 * up) {
+        const stage = c.close > fHigh ? "completed" : c.close >= fLow ? "forming" : null;
+        if (stage)
+          out.push({
+            family: "chart",
+            kind: "bull_flag",
+            side: "long",
+            stage,
+            index: i,
+            startIndex: poleEnd - poleLen + 1,
+            trigger: fHigh,
+            target: fHigh + up,
+            invalidation: fLow - 0.2 * atrNow,
+            label: ARABIC.bull_flag
+          });
+        return out;
+      }
+      if (down >= POLE_MIN_ATR * atrNow && fLow >= end.low - 0.2 * atrNow && fHigh >= end.low + 0.5 * atrNow && fHigh <= end.low + 0.5 * down) {
+        const stage = c.close < fLow ? "completed" : c.close <= fHigh ? "forming" : null;
+        if (stage)
+          out.push({
+            family: "chart",
+            kind: "bear_flag",
+            side: "short",
+            stage,
+            index: i,
+            startIndex: poleEnd - poleLen + 1,
+            trigger: fLow,
+            target: fLow - down,
+            invalidation: fHigh + 0.2 * atrNow,
+            label: ARABIC.bear_flag
+          });
+        return out;
+      }
+    }
+  }
+  return out;
+}
+
+// src/analysis/pattern-stats.ts
+var patternKey = (p) => `${p.kind}:${p.side}`;
+var CANDLE_RR = 1.5;
+var MIN_RR = 1;
+var ENTRY_ZONE_ATR = 0.5;
+function patternSignal(p, candles, atrNow, stepMs) {
+  if (p.stage !== "completed" || p.side === "neutral") return null;
+  const c = candles[p.index];
+  if (c === void 0 || !(atrNow > 0)) return null;
+  const long = p.side === "long";
+  const stop = p.family === "candle" ? p.invalidation + (long ? -0.1 : 0.1) * atrNow : p.invalidation;
+  const risk = long ? c.close - stop : stop - c.close;
+  if (!(risk > 0)) return null;
+  const target = p.family === "candle" ? c.close + (long ? 1 : -1) * CANDLE_RR * risk : p.target;
+  const reward = long ? target - c.close : c.close - target;
+  const rr = reward / risk;
+  if (!(rr >= MIN_RR)) return null;
+  return {
+    strategy: "pattern",
+    strategyVersion: "patterns-1",
+    side: p.side,
+    index: p.index,
+    issuedAt: c.closeTime,
+    reference: c.close,
+    entryZone: [c.close - ENTRY_ZONE_ATR * atrNow, c.close + ENTRY_ZONE_ATR * atrNow],
+    stop,
+    target,
+    rr,
+    atr: atrNow,
+    regime: "unclear",
+    reasons: [p.label],
+    expiresAt: c.closeTime + 1 + stepMs,
+    pattern: p.label
+  };
+}
+function patternsAt(candles, atrSeries, pivots, i) {
+  const a = atrSeries[i];
+  if (a == null) return [];
+  return [
+    ...candlePatternsAt(candles, atrSeries, i),
+    ...chartPatternsAt(candles, knownAt(pivots, i), a, i)
+  ];
+}
+function patternStats(candles, stepMs, costs, maxBars) {
+  const a = atr(candles, 14);
+  const pivots = zigzag(candles);
+  const results = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  for (let i = 0; i < candles.length; i++) {
+    for (const p of patternsAt(candles, a, pivots, i)) {
+      const id = p.family === "chart" ? `${patternKey(p)}:${p.startIndex}` : `${patternKey(p)}:${i}`;
+      if (p.stage !== "completed" || seen.has(id)) continue;
+      seen.add(id);
+      const s = patternSignal(p, candles, a[i], stepMs);
+      if (s === null) continue;
+      const res = resolveSignal(candles, s, costs, maxBars);
+      if (res.kind !== "trade") continue;
+      const key = patternKey(p);
+      const bucket = results.get(key) ?? { label: p.label, rs: [] };
+      bucket.rs.push(res.trade.r);
+      results.set(key, bucket);
+    }
+  }
+  const out = /* @__PURE__ */ new Map();
+  for (const [key, { label, rs }] of results) {
+    const wins = rs.filter((r2) => r2 > 0).length;
+    out.set(key, {
+      key,
+      label,
+      trades: rs.length,
+      wins,
+      winRate: wins / rs.length,
+      winRateCI: wilson(wins, rs.length),
+      expectancyR: rs.reduce((s, r2) => s + r2, 0) / rs.length
+    });
+  }
+  return out;
+}
+
+// src/analysis/setups.ts
+function readPatterns(x) {
+  const n = x.candles.length;
+  const a = atr(x.candles, 14);
+  const atrNow = a[n - 1];
+  if (atrNow == null) return { views: [], setups: [] };
+  const found = patternsAt(x.candles, a, zigzag(x.candles), n - 1);
+  const views = [];
+  for (const p of found) {
+    views.push({
+      label: p.label,
+      family: p.family,
+      side: p.side,
+      stage: p.stage,
+      trigger: p.family === "chart" ? p.trigger : null,
+      target: p.family === "chart" ? p.target : null,
+      invalidation: p.invalidation,
+      prior: priorOf(x.tf, patternKey(p))
+    });
+  }
+  const completed = found.filter((p) => p.stage === "completed" && p.side !== "neutral");
+  if (completed.length === 0) return { views, setups: [] };
+  const live = patternStats(x.candles, x.stepMs, x.costs, x.maxBars);
+  const setups = [];
+  for (const p of completed) {
+    const s = patternSignal(p, x.candles, atrNow, x.stepMs);
+    if (s === null) continue;
+    const key = patternKey(p);
+    const prior = priorOf(x.tf, key);
+    const stat = live.get(key);
+    const graded = gradeSetup({
+      side: s.side,
+      entry: s.reference,
+      stop: s.stop,
+      target: s.target,
+      report: x.report,
+      stat,
+      prior,
+      learned: x.learned,
+      eventSoon: x.eventSoon
+    });
+    setups.push({
+      signal: withGrade(s, "yellow", graded),
+      graded,
+      send: YELLOW_TFS.includes(x.tf) && shouldSend("yellow", graded, s.rr, stat)
+    });
+  }
+  return { views, setups };
+}
+function gradeGreen(s, report, learned, eventSoon2) {
+  const graded = gradeSetup({
+    side: s.side,
+    entry: s.reference,
+    stop: s.stop,
+    target: s.target,
+    report,
+    learned,
+    eventSoon: eventSoon2
+  });
+  return { signal: withGrade(s, "green", graded), graded, send: shouldSend("green", graded, s.rr) };
+}
+
+// src/analysis/shock.ts
+var SHOCK = { gapAtr: 2, spikeAtr: 3, burstAtr: 4, burstBars: 3 };
+var SHOCK_PAUSE_MS = 30 * 6e4;
+function shockAt(candles, atr2, i) {
+  const c = candles[i];
+  const p = candles[i - 1];
+  const before = atr2[i - 1];
+  if (c === void 0 || p === void 0 || before == null || before <= 0) return null;
+  const make = (kind, signedMove, base2) => ({
+    kind,
+    index: i,
+    at: c.closeTime,
+    direction: signedMove >= 0 ? "up" : "down",
+    move: Math.abs(signedMove),
+    atrMultiple: Math.abs(signedMove) / base2
+  });
+  const gap = c.open - p.close;
+  if (Math.abs(gap) >= SHOCK.gapAtr * before) return make("gap", gap, before);
+  const span = c.high - c.low;
+  if (span >= SHOCK.spikeAtr * before) {
+    const dir = c.close - (c.high + c.low) / 2;
+    return { ...make("spike", dir >= 0 ? span : -span, before) };
+  }
+  const k = i - SHOCK.burstBars;
+  const start = candles[k];
+  const base = atr2[k];
+  if (start !== void 0 && base != null && base > 0) {
+    const move = c.close - start.close;
+    if (Math.abs(move) >= SHOCK.burstAtr * base) return make("burst", move, base);
+  }
+  return null;
+}
+var SHOCK_AR = {
+  gap: "\u0641\u062C\u0648\u0629 \u0633\u0639\u0631\u064A\u0629",
+  spike: "\u0634\u0645\u0639\u0629 \u0639\u0646\u064A\u0641\u0629",
+  burst: "\u0627\u0646\u062F\u0641\u0627\u0639 \u0633\u0631\u064A\u0639"
+};
+
 // src/app/journal.ts
+import { z as z4 } from "npm:zod@4.6.7";
 function signalStep(s) {
   return s.expiresAt - s.issuedAt - 1;
 }
@@ -1292,7 +1921,7 @@ function settle(journal, candles, params, costs, stepMs = 36e5) {
   });
 }
 var signalSchema = z4.object({
-  strategy: z4.enum(["trend_pullback", "mean_reversion"]),
+  strategy: z4.enum(["trend_pullback", "mean_reversion", "pattern"]),
   strategyVersion: z4.string(),
   side: z4.enum(["long", "short"]),
   index: z4.number().int(),
@@ -1312,7 +1941,11 @@ var signalSchema = z4.object({
     "warming_up"
   ]),
   reasons: z4.array(z4.string()),
-  expiresAt: z4.number().int()
+  expiresAt: z4.number().int(),
+  pattern: z4.string().optional(),
+  tier: z4.enum(["green", "yellow"]).optional(),
+  grade: z4.enum(["A", "B", "C"]).optional(),
+  factors: z4.array(z4.object({ key: z4.string(), text: z4.string(), weight: z4.number() })).optional()
 });
 var journalSchema = z4.array(
   z4.object({
@@ -1323,6 +1956,7 @@ var journalSchema = z4.array(
     r: z4.number().nullable(),
     note: z4.string(),
     costs: z4.object({ feeRate: z4.number(), slippage: z4.number() }).optional(),
+    why: z4.array(z4.object({ key: z4.string(), text: z4.string() })).optional(),
     fill: z4.object({
       entryTime: z4.number(),
       entryPrice: z4.number(),
@@ -1387,15 +2021,15 @@ function sizeFor(p, input) {
 }
 
 // src/analysis/regime.ts
-function regimeAt(f, i, p) {
-  const c = f.candles[i];
-  const adx = f.adx[i];
-  const pdi = f.plusDI[i];
-  const mdi = f.minusDI[i];
-  const e50 = f.ema50[i];
-  const e200 = f.ema200[i];
-  const pct = f.atrPercentile[i];
-  const slope = slopeDirection(f.ema50, i, p.slopeBars);
+function regimeAt(f2, i, p) {
+  const c = f2.candles[i];
+  const adx = f2.adx[i];
+  const pdi = f2.plusDI[i];
+  const mdi = f2.minusDI[i];
+  const e50 = f2.ema50[i];
+  const e200 = f2.ema200[i];
+  const pct = f2.atrPercentile[i];
+  const slope = slopeDirection(f2.ema50, i, p.slopeBars);
   if (c == null || adx == null || pdi == null || mdi == null || e50 == null || e200 == null) {
     return "warming_up";
   }
@@ -1419,20 +2053,20 @@ var noTrade = (regime, reason) => ({
 function fmt(x) {
   return x.toFixed(2);
 }
-function decideAt(f, i, p) {
-  const regime = regimeAt(f, i, p);
-  const bar2 = f.candles[i];
+function decideAt(f2, i, p) {
+  const regime = regimeAt(f2, i, p);
+  const bar2 = f2.candles[i];
   if (bar2 !== void 0 && isWeekendWindow(bar2.closeTime + 1)) {
     return noTrade(regime, "\u0639\u0637\u0644\u0629 \u0633\u0648\u0642 \u0627\u0644\u0630\u0647\u0628: \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A");
   }
   if (regime === "warming_up") return noTrade(regime, "\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F");
   if (regime === "high_volatility") return noTrade(regime, "\u062A\u0630\u0628\u0630\u0628 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0644\u0637\u0628\u064A\u0639\u064A: \u0644\u0627 \u062A\u062F\u0627\u0648\u0644");
   if (regime === "unclear") return noTrade(regime, "\u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642 \u063A\u064A\u0631 \u0648\u0627\u0636\u062D\u0629: \u0644\u0627 \u062A\u062F\u0627\u0648\u0644");
-  const c = f.candles[i];
-  const atr2 = f.atr14[i];
-  const rsi2 = f.rsi14[i];
-  const hist = f.macdHist[i];
-  const adx = f.adx[i];
+  const c = f2.candles[i];
+  const atr2 = f2.atr14[i];
+  const rsi2 = f2.rsi14[i];
+  const hist = f2.macdHist[i];
+  const adx = f2.adx[i];
   if (c == null || atr2 == null || rsi2 == null || hist == null || adx == null || atr2 <= 0) {
     return noTrade("warming_up", "\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F");
   }
@@ -1444,15 +2078,15 @@ function decideAt(f, i, p) {
     entryZone: [c.close - p.entryZoneAtr * atr2, c.close + p.entryZoneAtr * atr2],
     atr: atr2,
     regime,
-    expiresAt: c.closeTime + 1 + f.stepMs
+    expiresAt: c.closeTime + 1 + f2.stepMs
   };
   if (regime === "strong_uptrend" || regime === "strong_downtrend") {
     const long2 = regime === "strong_uptrend";
-    const h4 = f.h4Trend[i];
+    const h4 = f2.h4Trend[i];
     if (h4 !== (long2 ? "up" : "down")) {
       return noTrade(regime, "\u0627\u062A\u062C\u0627\u0647 H4 \u0644\u0627 \u064A\u0624\u0643\u062F \u0627\u062A\u062C\u0627\u0647 H1");
     }
-    const e21 = f.ema21[i];
+    const e21 = f2.ema21[i];
     if (e21 == null) return noTrade("warming_up", "\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F");
     const touch = long2 ? c.low <= e21 + p.trendPullbackAtr * atr2 && c.close > e21 : c.high >= e21 - p.trendPullbackAtr * atr2 && c.close < e21;
     if (!touch) return noTrade(regime, "\u0644\u0627 \u064A\u0648\u062C\u062F \u0627\u0631\u062A\u062F\u0627\u062F \u0625\u0644\u0649 EMA21 \u0628\u0639\u062F");
@@ -1479,9 +2113,9 @@ function decideAt(f, i, p) {
       }
     };
   }
-  const lower = f.bbLower[i];
-  const upper = f.bbUpper[i];
-  const middle = f.bbMiddle[i];
+  const lower = f2.bbLower[i];
+  const upper = f2.bbUpper[i];
+  const middle = f2.bbMiddle[i];
   if (lower == null || upper == null || middle == null) {
     return noTrade("warming_up", "\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F");
   }
@@ -1636,14 +2270,23 @@ var schema2 = z6.object({
   sent: z6.array(z6.string())
 });
 var escapeHtml = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+var TIER_AR = {
+  green: "\u{1F7E2} \u0625\u0634\u0627\u0631\u0629 \u0631\u0626\u064A\u0633\u064A\u0629",
+  yellow: "\u{1F7E1} \u0625\u0634\u0627\u0631\u0629 \u0645\u062A\u0648\u0633\u0637\u0629 \u0627\u0644\u062B\u0642\u0629 (\u0646\u0645\u0637 \u0641\u0646\u064A)"
+};
+var GRADE_AR = { A: "A \xB7 \u0642\u0648\u064A\u0629", B: "B \xB7 \u062C\u064A\u062F\u0629", C: "C \xB7 \u0636\u0639\u064A\u0641\u0629" };
 function signalMessage(m) {
   const s = m.signal;
-  const side = s.side === "long" ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639";
+  const side = s.side === "long" ? "\u{1F4C8} \u0634\u0631\u0627\u0621" : "\u{1F4C9} \u0628\u064A\u0639";
+  const pros = (s.factors ?? []).filter((f2) => f2.weight > 0);
+  const cons = (s.factors ?? []).filter((f2) => f2.weight < 0);
+  const notes = (s.factors ?? []).filter((f2) => f2.weight === 0);
   return [
     `<b>\u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \xB7 \u0630\u0647\u0628 XAUUSD</b>`,
-    `<b>${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`,
+    ...s.tier ? [`<b>${TIER_AR[s.tier]}</b>`] : [],
+    `<b>${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}${s.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 <b>${GRADE_AR[s.grade]}</b>` : ""}`,
     ...STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`],
-    `${escapeHtml(m.strategy)}`,
+    `${escapeHtml(s.pattern ?? m.strategy)}`,
     "",
     `\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644: <code>${escapeHtml(m.zone[0])} \u2013 ${escapeHtml(m.zone[1])}</code>`,
     `\u0648\u0642\u0641 \u0627\u0644\u062E\u0633\u0627\u0631\u0629: <code>${escapeHtml(m.stop)}</code>`,
@@ -1654,6 +2297,10 @@ function signalMessage(m) {
     "",
     "<b>\u0627\u0644\u0623\u0633\u0628\u0627\u0628</b>",
     ...s.reasons.map((r2) => `\u2022 ${escapeHtml(r2)}`),
+    ...pros.length ? ["", "<b>\u2705 \u0645\u0639\u0647\u0627</b>", ...pros.map((f2) => `\u2022 ${escapeHtml(f2.text)}`)] : [],
+    ...cons.length ? ["", "<b>\u26A0\uFE0F \u0636\u062F\u0647\u0627</b>", ...cons.map((f2) => `\u2022 ${escapeHtml(f2.text)}`)] : [],
+    ...notes.map((f2) => `<i>${escapeHtml(f2.text)}</i>`),
+    ...m.context?.length ? ["", "<b>\u0627\u0644\u0633\u064A\u0627\u0642</b>", ...m.context.map((c) => escapeHtml(c))] : [],
     "",
     `\u0623\u064F\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629: ${escapeHtml(m.issued)}`,
     ...m.sent ? [`\u0623\u064F\u0631\u0633\u0644\u062A \u0627\u0644\u0631\u0633\u0627\u0644\u0629: ${escapeHtml(m.sent)}`] : [],
@@ -1692,6 +2339,94 @@ function roundSignalLevels(side, levels, tickSize) {
   };
 }
 
+// src/learning/failure.ts
+var SHOCK_ATR = 2.5;
+function failureReasons(e, candles, stepMs, maxBars, events = EVENTS) {
+  const f2 = e.fill;
+  if (e.status !== "loss" || !f2) return [];
+  const s = e.signal;
+  const long = s.side === "long";
+  const out = [];
+  const atr2 = s.atr;
+  const slip = long ? s.stop - f2.exitPrice : f2.exitPrice - s.stop;
+  if (slip > 0.25 * atr2)
+    out.push({
+      key: "gap_stop",
+      text: `\u0641\u062C\u0648\u0629 \u0633\u0639\u0631\u064A\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641: \u062E\u0631\u062C\u062A \u0639\u0644\u0649 ${f2.exitPrice.toFixed(2)} \u0628\u062F\u0644 ${s.stop.toFixed(2)}`
+    });
+  const during = candles.filter((c) => c.openTime >= f2.entryTime && c.openTime <= f2.exitBarOpen);
+  const biggest = during.reduce(
+    (m, c) => m === null || c.high - c.low > m.high - m.low ? c : m,
+    null
+  );
+  if (biggest && biggest.high - biggest.low >= SHOCK_ATR * atr2)
+    out.push({
+      key: "shock",
+      text: `\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0639\u0646\u064A\u0641\u0629 \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: \u0634\u0645\u0639\u0629 \u0628\u0637\u0648\u0644 ${(biggest.high - biggest.low).toFixed(2)}$ (${((biggest.high - biggest.low) / atr2).toFixed(1)} ATR)`
+    });
+  const ev = events.find((x) => x.at >= f2.entryTime - 30 * 6e4 && x.at <= f2.exitTime + 1);
+  if (ev) out.push({ key: "news", text: `\u062E\u0628\u0631 \u0642\u0648\u064A \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: ${ev.title}` });
+  if (f2.exitBarOpen - f2.entryTime < 2 * stepMs)
+    out.push({
+      key: "instant_reversal",
+      text: "\u0627\u0646\u0639\u0643\u0633 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0631 \u0627\u0644\u062F\u062E\u0648\u0644 (\u062E\u0644\u0627\u0644 \u0634\u0645\u0639\u062A\u064A\u0646): \u062A\u0648\u0642\u064A\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u0636\u0639\u064A\u0641"
+    });
+  const after = candles.filter(
+    (c) => c.openTime > f2.exitBarOpen && c.openTime <= f2.exitBarOpen + maxBars * stepMs
+  );
+  if (after.some((c) => long ? c.high >= s.target : c.low <= s.target))
+    out.push({
+      key: "tight_stop",
+      text: "\u0627\u0644\u0641\u0643\u0631\u0629 \u0643\u0627\u0646\u062A \u0635\u062D\u064A\u062D\u0629: \u0628\u0644\u063A \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0647\u062F\u0641 \u0628\u0639\u062F \u0636\u0631\u0628 \u0627\u0644\u0648\u0642\u0641. \u0627\u0644\u0648\u0642\u0641 \u0643\u0627\u0646 \u0642\u0631\u064A\u0628\u0627\u064B \u0645\u0646 \u0627\u0644\u0636\u062C\u064A\u062C"
+    });
+  if (s.grade === "C") out.push({ key: "weak_grade", text: "\u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0643\u0627\u0646\u062A \u0628\u062F\u0631\u062C\u0629 C (\u0636\u0639\u064A\u0641\u0629)" });
+  for (const x of (s.factors ?? []).filter((x2) => x2.weight < 0).slice(0, 2))
+    out.push({ key: "factor", text: `\u0643\u0627\u0646 \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644: ${x.text}` });
+  if (out.length === 0)
+    out.push({
+      key: "normal",
+      text: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0636\u0645\u0646 \u0627\u0644\u0627\u062D\u062A\u0645\u0627\u0644: \u0644\u0627 \u062E\u0628\u0631 \u0648\u0644\u0627 \u0641\u062C\u0648\u0629 \u0648\u0644\u0627 \u0633\u0628\u0628 \u0648\u0627\u0636\u062D \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644"
+    });
+  return out;
+}
+var MIN_LESSON_TRADES = 8;
+var LESSON_GAP = 0.2;
+function learnedWeights(journal) {
+  const done = journal.filter((e) => e.status === "win" || e.status === "loss");
+  const losses = done.filter((e) => e.status === "loss");
+  const wins = done.filter((e) => e.status === "win");
+  const keys = new Set(
+    done.flatMap((e) => (e.signal.factors ?? []).filter((x) => x.weight < 0).map((x) => x.key))
+  );
+  const has = (e, k) => (e.signal.factors ?? []).some((x) => x.key === k && x.weight < 0);
+  const stats = [];
+  const weights = {};
+  for (const k of keys) {
+    const inLosses = losses.length ? losses.filter((e) => has(e, k)).length / losses.length : 0;
+    const inWins = wins.length ? wins.filter((e) => has(e, k)).length / wins.length : 0;
+    stats.push({ key: k, inLosses, inWins, losses: losses.length, wins: wins.length });
+    if (losses.length >= MIN_LESSON_TRADES && wins.length >= MIN_LESSON_TRADES && inLosses - inWins >= LESSON_GAP)
+      weights[k] = -1;
+  }
+  return { weights, stats };
+}
+function topFailures(journal, limit = 3) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const e of journal.filter((x) => x.status === "loss"))
+    for (const w of e.why ?? []) counts.set(w.key, (counts.get(w.key) ?? 0) + 1);
+  return [...counts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count).slice(0, limit);
+}
+var FAILURE_AR = {
+  gap_stop: "\u0641\u062C\u0648\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641",
+  shock: "\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629",
+  news: "\u062E\u0628\u0631 \u0627\u0642\u062A\u0635\u0627\u062F\u064A",
+  instant_reversal: "\u0627\u0646\u0639\u0643\u0627\u0633 \u0641\u0648\u0631\u064A",
+  tight_stop: "\u0648\u0642\u0641 \u0642\u0631\u064A\u0628",
+  weak_grade: "\u0625\u0634\u0627\u0631\u0629 \u0636\u0639\u064A\u0641\u0629 (C)",
+  factor: "\u0639\u0627\u0645\u0644 \u0636\u062F \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644",
+  normal: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629"
+};
+
 // src/server/report.ts
 var TF_SHORT = {
   "5m": "5\u062F",
@@ -1713,6 +2448,23 @@ function levelLine(l, price, atr2) {
   const dist = Math.abs(l.price - price);
   return `<code>${l.price.toFixed(2)}</code> ${stars(l.strength)} \xB7 ${LEVEL_SOURCE_AR[l.source]} \xB7 \u064A\u0628\u0639\u062F ${dist.toFixed(2)}$ (${(dist / atr2).toFixed(1)} ATR)`;
 }
+var SIDE_ICON = { long: "\u{1F4C8}", short: "\u{1F4C9}", neutral: "\u25C6" };
+function patternLine(p) {
+  const parts = [
+    `${SIDE_ICON[p.side]} ${esc(p.label)}`,
+    p.stage === "completed" ? "<b>\u0645\u0643\u062A\u0645\u0644</b>" : "\u064A\u062A\u0643\u0648\u0651\u0646"
+  ];
+  if (p.trigger !== null && p.stage === "forming")
+    parts.push(`${p.side === "long" ? "\u0643\u0633\u0631 \u0641\u0648\u0642" : "\u0643\u0633\u0631 \u062A\u062D\u062A"} <code>${p.trigger.toFixed(2)}</code>`);
+  if (p.target !== null) parts.push(`\u0627\u0644\u0647\u062F\u0641 <code>${p.target.toFixed(2)}</code>`);
+  if (p.prior) {
+    const [n, w, e] = p.prior;
+    parts.push(
+      `\u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B ${Math.round(100 * w / n)}% \u0645\u0646 ${n} (${e >= 0 ? "+" : ""}${e.toFixed(2)}R)`
+    );
+  }
+  return parts.join(" \xB7 ");
+}
 function reportText(r2, waitingFor) {
   const lines = [
     `<b>\u{1F4CA} \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 \xB7 \u0641\u0631\u064A\u0645 ${TF_TITLE[r2.tf]}</b>`,
@@ -1731,8 +2483,15 @@ function reportText(r2, waitingFor) {
     `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]}`,
     r2.events.length ? `\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629: ${r2.events.map((e) => `${esc(e.title)} ${esc(dateTime(e.at))}`).join("\u060C ")}` : "\u0644\u0627 \u0623\u062E\u0628\u0627\u0631 \u0642\u0648\u064A\u0629 \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629."
   ];
+  if (r2.patterns?.length) {
+    lines.push("", "<b>\u0627\u0644\u0623\u0646\u0645\u0627\u0637</b>");
+    for (const p of r2.patterns) lines.push(patternLine(p));
+  }
   if (waitingFor) lines.push("", `<b>\u0645\u0627\u0630\u0627 \u0646\u0646\u062A\u0638\u0631:</b> ${esc(waitingFor)}`);
-  lines.push("", "<i>\u061F = \u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641 (ADX \u0623\u0642\u0644 \u0645\u0646 25). \u0643\u0644 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0645\u0646 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0645\u063A\u0644\u0642\u0629.</i>");
+  lines.push(
+    "",
+    "<i>\u061F = \u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641 (ADX \u0623\u0642\u0644 \u0645\u0646 25). \xAB\u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B\xBB = \u0633\u062C\u0644 \u0627\u0644\u0646\u0645\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 2019\u20132022 \u0628\u0639\u062F \u0627\u0644\u062A\u0643\u0627\u0644\u064A\u0641. \u0643\u0644 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0645\u0646 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0645\u063A\u0644\u0642\u0629.</i>"
+  );
   return lines.join("\n");
 }
 
@@ -1754,8 +2513,9 @@ var MAX_JOURNAL = 400;
 var MAX_SENT = 1e3;
 var DAILY_HOUR_UTC = 6;
 var WELCOME = [
-  "<b>\u2705 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 3.0 \xB7 \u0645\u062D\u0644\u0644 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062F\u0627\u0626\u0645</b>",
+  "<b>\u2705 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 4.0 \xB7 \u0645\u062D\u0644\u0644 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062F\u0627\u0626\u0645</b>",
   "\u064A\u062D\u0644\u0644 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0641\u064A MT4 \u0644\u062D\u0638\u0629 \u0625\u063A\u0644\u0627\u0642\u0647\u0627\u060C \u0639\u0644\u0649 5 \u062F\u0642\u0627\u0626\u0642 \u064815 \u062F\u0642\u064A\u0642\u0629 \u0648\u0633\u0627\u0639\u0629\u060C \u0645\u0639 \u0633\u064A\u0627\u0642 4 \u0633\u0627\u0639\u0627\u062A \u0648\u0627\u0644\u064A\u0648\u0645.",
+  "\u0627\u0644\u062C\u062F\u064A\u062F: \u0623\u0646\u0645\u0627\u0637 \u0627\u0644\u0634\u0645\u0648\u0639 \u0648\u0627\u0644\u0631\u0633\u0645 (\u062A\u062A\u0643\u0648\u0651\u0646 / \u0645\u0643\u062A\u0645\u0644\u0629) \u0645\u0639 \u0633\u062C\u0644\u0647\u0627 \u0627\u0644\u062A\u0627\u0631\u064A\u062E\u064A\u060C \u0625\u0634\u0627\u0631\u0627\u062A \u{1F7E2} \u0631\u0626\u064A\u0633\u064A\u0629 \u0648\u{1F7E1} \u0645\u062A\u0648\u0633\u0637\u0629 \u0627\u0644\u062B\u0642\u0629 \u0628\u062F\u0631\u062C\u0629 A/B/C \u0648\u0623\u0633\u0628\u0627\u0628 \u0645\u0639\u0647\u0627 \u0648\u0636\u062F\u0647\u0627\u060C \u062A\u062D\u0644\u064A\u0644 \u0633\u0628\u0628 \u0643\u0644 \u062E\u0633\u0627\u0631\u0629\u060C \u0648\u062A\u0646\u0628\u064A\u0647 \u0641\u0648\u0631\u064A \u26A1\uFE0F \u0639\u0646\u062F \u0627\u0644\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0645\u0641\u0627\u062C\u0626\u0629.",
   "\u064A\u0631\u0633\u0644 \u0647\u0646\u0627: \u0643\u0644 \u0625\u0634\u0627\u0631\u0629 \u0648\u0646\u062A\u064A\u062C\u062A\u0647\u0627 \u0628\u0627\u0644\u062A\u0641\u0635\u064A\u0644\u060C \u0648\u062A\u0642\u0631\u064A\u0631 \u062A\u062D\u0644\u064A\u0644 \u0639\u0646\u062F \u0643\u0644 \u0634\u0645\u0639\u0629 15 \u062F\u0642\u064A\u0642\u0629 \u0648\u0633\u0627\u0639\u0629\u060C \u0648\u062A\u0642\u0631\u064A\u0631\u0627\u064B \u0635\u0628\u0627\u062D\u064A\u0627\u064B.",
   "",
   "\u0627\u0644\u0623\u0648\u0627\u0645\u0631: /status \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646 \xB7 /price \u0633\u0639\u0631 \u0648\u0633\u064A\u0637\u0643 \xB7 /balance \u0631\u0635\u064A\u062F\u0643 \u0644\u062D\u0633\u0627\u0628 \u0627\u0644\u0644\u0648\u062A \xB7 /help",
@@ -1771,7 +2531,8 @@ var EMPTY_STATE = {
   settings: EMPTY_SETTINGS,
   decisions: {},
   reports: {},
-  feedDownSince: null
+  feedDownSince: null,
+  shockUntil: 0
 };
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
@@ -1804,7 +2565,8 @@ function parseState(raw) {
     settings: parseSettings(raw["settings"]),
     decisions,
     reports,
-    feedDownSince: typeof raw["feedDownSince"] === "number" ? raw["feedDownSince"] : null
+    feedDownSince: typeof raw["feedDownSince"] === "number" ? raw["feedDownSince"] : null,
+    shockUntil: typeof raw["shockUntil"] === "number" ? raw["shockUntil"] : 0
   };
 }
 function lastClosedOpen(now, step) {
@@ -1844,7 +2606,7 @@ function sizeLine(e, u) {
   const z7 = sizing(e, u);
   return "error" in z7 ? z7.error : `${z7.lots} \u0644\u0648\u062A (\u0645\u062E\u0627\u0637\u0631\u0629 0.5% \u0645\u0646 ${u.balance}$\u060C \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 \u2248 ${z7.lossAtStop}$)`;
 }
-function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0) {
+function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0, context = []) {
   const s = e.signal;
   const lv = roundSignalLevels(
     s.side,
@@ -1863,7 +2625,8 @@ function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0) {
     issued: dateTimeSec(s.issuedAt + 1),
     expires: dateTimeSec(s.expiresAt),
     size: sizeLine(e, u),
-    sent: dateTimeSec(now)
+    sent: dateTimeSec(now),
+    context
   });
 }
 var RESULT_ICON = { win: "\u2705", loss: "\u274C", expired: "\u23F1" };
@@ -1876,29 +2639,33 @@ function resultText(e, u = EMPTY_SETTINGS) {
 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0641\u0644\u0627 \u062A\u062F\u062E\u0644.`;
   }
   const r2 = e.r ?? 0;
+  const tier = e.signal.tier === "yellow" ? "\u{1F7E1} " : e.signal.tier === "green" ? "\u{1F7E2} " : "";
   const lines = [
-    `${RESULT_ICON[e.status]} <b>\u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${esc(tfAr)}`,
+    `${RESULT_ICON[e.status]} <b>\u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}</b> \xB7 ${tier}\u0641\u0631\u064A\u0645 ${esc(tfAr)}${e.signal.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 ${e.signal.grade}` : ""}`,
+    ...e.signal.pattern ? [esc(e.signal.pattern)] : [],
     `${STATUS_AR[e.status]}: <b>${r2 >= 0 ? "+" : ""}${r2.toFixed(2)}R</b>`
   ];
-  const f = e.fill;
-  if (f) {
-    const minutes = Math.round((f.exitTime + 1 - f.entryTime) / 6e4);
+  const f2 = e.fill;
+  if (f2) {
+    const minutes = Math.round((f2.exitTime + 1 - f2.entryTime) / 6e4);
     lines.push(
       "",
-      `\u0627\u0644\u062F\u062E\u0648\u0644: <code>${f.entryPrice.toFixed(2)}</code> \xB7 ${esc(dateTimeSec(f.entryTime))}`,
-      e.status === "expired" ? `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${f.exitPrice.toFixed(2)}</code> \xB7 ${esc(dateTimeSec(f.exitTime + 1))} (\u0627\u0646\u062A\u0647\u0627\u0621 \u0627\u0644\u0645\u062F\u0629)` : `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${f.exitPrice.toFixed(2)}</code> \xB7 \u062E\u0644\u0627\u0644 \u0627\u0644\u0634\u0645\u0639\u0629 ${esc(clock(f.exitBarOpen))} \u2013 ${esc(clock(f.exitTime + 1))}`,
+      `\u0627\u0644\u062F\u062E\u0648\u0644: <code>${f2.entryPrice.toFixed(2)}</code> \xB7 ${esc(dateTimeSec(f2.entryTime))}`,
+      e.status === "expired" ? `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${f2.exitPrice.toFixed(2)}</code> \xB7 ${esc(dateTimeSec(f2.exitTime + 1))} (\u0627\u0646\u062A\u0647\u0627\u0621 \u0627\u0644\u0645\u062F\u0629)` : `\u0627\u0644\u062E\u0631\u0648\u062C: <code>${f2.exitPrice.toFixed(2)}</code> \xB7 \u062E\u0644\u0627\u0644 \u0627\u0644\u0634\u0645\u0639\u0629 ${esc(clock(f2.exitBarOpen))} \u2013 ${esc(clock(f2.exitTime + 1))}`,
       `\u0627\u0644\u0645\u062F\u0629: ${minutes} \u062F\u0642\u064A\u0642\u0629`
     );
     const z7 = sizing(e, u);
     if (!("error" in z7)) {
       const dir = e.signal.side === "long" ? 1 : -1;
-      const usd = Number(z7.lots) * 100 * (f.exitPrice - f.entryPrice) * dir;
+      const usd = Number(z7.lots) * 100 * (f2.exitPrice - f2.entryPrice) * dir;
       lines.push(
         `\u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0628\u062D\u062C\u0645 ${z7.lots} \u0644\u0648\u062A: <b>${usd >= 0 ? "+" : "\u2212"}${Math.abs(usd).toFixed(2)}$</b>`
       );
     }
     lines.push("<i>\u0623\u0633\u0639\u0627\u0631 \u0648\u0633\u064A\u0637\u0643\u060C \u0648\u062A\u0634\u0645\u0644 \u0646\u0635\u0641 \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0639\u0646\u062F \u0627\u0644\u062F\u062E\u0648\u0644 \u0648\u0646\u0635\u0641\u0647 \u0639\u0646\u062F \u0627\u0644\u062E\u0631\u0648\u062C.</i>");
   }
+  if (e.why?.length)
+    lines.push("", "<b>\u{1F50D} \u0644\u0645\u0627\u0630\u0627 \u062E\u0633\u0631\u062A</b>", ...e.why.map((w) => `\u2022 ${esc(w.text)}`));
   return lines.join("\n");
 }
 function dailyReport(state, now, quote) {
@@ -1911,6 +2678,17 @@ function dailyReport(state, now, quote) {
   const events = upcomingEvents(now, 1);
   const guard = guardState(state.journal, now);
   const q = freshQuote(quote, now);
+  const tierLine = (tier, icon) => {
+    const all = state.journal.filter(
+      (e) => (e.signal.tier ?? "green") === tier && (e.status === "win" || e.status === "loss" || e.status === "expired")
+    );
+    if (!all.length) return `${icon} \u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0628\u0639\u062F`;
+    const wins = all.filter((e) => (e.r ?? 0) > 0).length;
+    const total = all.reduce((s2, e) => s2 + (e.r ?? 0), 0);
+    return `${icon} ${all.length} \u0635\u0641\u0642\u0629 \xB7 \u0646\u062C\u0627\u062D ${Math.round(100 * wins / all.length)}% \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(total)}`;
+  };
+  const top = topFailures(state.journal);
+  const lessons = Object.keys(learnedWeights(state.journal).weights);
   return [
     "<b>\u2600\uFE0F \u062A\u0642\u0631\u064A\u0631 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \u0627\u0644\u064A\u0648\u0645\u064A</b>",
     q ? `\u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0633\u064A\u0637\u0643 \u062A\u0635\u0644 \u0627\u0644\u0622\u0646 (${esc(q.symbol)}\u060C \u0633\u0628\u0631\u064A\u062F ${spreadOf(q).toFixed(2)}$).` : "\u26A0\uFE0F \u0644\u0627 \u062A\u0635\u0644 \u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0646 \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0622\u0646: \u0634\u063A\u0651\u0644 \u0627\u0644\u0643\u0645\u0628\u064A\u0648\u062A\u0631 \u0648MT4 \u0644\u064A\u0628\u062F\u0623 \u0627\u0644\u062A\u062D\u0644\u064A\u0644.",
@@ -1918,6 +2696,14 @@ function dailyReport(state, now, quote) {
     `\u0646\u062A\u0627\u0626\u062C \u0645\u063A\u0644\u0642\u0629: ${done.length}${done.length ? ` \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(sumR)}` : ""}`,
     events.length ? `\u0623\u062E\u0628\u0627\u0631 \u0642\u0648\u064A\u0629 \u0627\u0644\u064A\u0648\u0645: ${events.map((ev) => `${ev.title} ${dateTime(ev.at)}`).join("\u060C ")}` : "\u0644\u0627 \u0623\u062E\u0628\u0627\u0631 \u0642\u0648\u064A\u0629 \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629.",
     guard.active ? `\u26D4\uFE0F \u0627\u0644\u062D\u0645\u0627\u064A\u0629 \u0645\u062A\u0648\u0642\u0641\u0629: ${guard.reason}` : "\u0627\u0644\u062D\u0645\u0627\u064A\u0629: \u0644\u0627 \u0642\u064A\u0648\u062F \u062D\u0627\u0644\u064A\u0627\u064B.",
+    "",
+    "<b>\u0627\u0644\u0633\u062C\u0644 \u0627\u0644\u0643\u0627\u0645\u0644</b> (\u0643\u0644 \u0646\u0648\u0639 \u0648\u062D\u062F\u0647)",
+    tierLine("green", "\u{1F7E2}"),
+    tierLine("yellow", "\u{1F7E1}"),
+    ...top.length ? [
+      `\u0623\u0643\u062B\u0631 \u0623\u0633\u0628\u0627\u0628 \u0627\u0644\u062E\u0633\u0627\u0631\u0629: ${top.map((t) => `${FAILURE_AR[t.key] ?? t.key} (${t.count})`).join("\u060C ")}`
+    ] : [],
+    ...lessons.length ? [`\u062F\u0631\u0648\u0633 \u0645\u0637\u0628\u0651\u0642\u0629 \u0627\u0644\u0622\u0646: ${lessons.length} \u0639\u0627\u0645\u0644 \u0635\u0627\u0631 \u0648\u0632\u0646\u0647 \u0636\u062F \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0623\u0643\u0628\u0631`] : [],
     "",
     "<i>\u0642\u0644\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0637\u0628\u064A\u0639\u064A\u0629: \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0631\u0633\u0644 \u0625\u0644\u0627 \u0625\u0630\u0627 \u0627\u062C\u062A\u0645\u0639\u062A \u0643\u0644 \u0627\u0644\u0634\u0631\u0648\u0637.</i>"
   ].join("\n");
@@ -1928,6 +2714,34 @@ async function contextSet(source, now) {
     set[tf] = closedCandles(await source.history(tf, CONTEXT_HISTORY[tf]), now);
   }
   return set;
+}
+function eventSoon(now) {
+  const ev = upcomingEvents(now, 1).find((e) => e.at >= now && e.at <= now + 4 * 36e5);
+  return ev ? `${ev.title} ${clock(ev.at)}` : null;
+}
+function contextLines(r2) {
+  if (!r2) return [];
+  const above = r2.levels.above[0];
+  const below = r2.levels.below[0];
+  return [
+    `\u0627\u0644\u0645\u064A\u0644 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r2.bias)} (${r2.bias >= 0 ? "+" : ""}${r2.bias}) \xB7 \u0627\u0644\u0647\u064A\u0643\u0644: ${r2.structure.label}`,
+    `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]} \xB7 \u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR2[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$)`,
+    ...above ? [`\u0623\u0642\u0631\u0628 \u0645\u0642\u0627\u0648\u0645\u0629: ${above.price.toFixed(2)}`] : [],
+    ...below ? [`\u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${below.price.toFixed(2)}`] : []
+  ];
+}
+var VOL_AR2 = { calm: "\u0647\u0627\u062F\u0626", normal: "\u0637\u0628\u064A\u0639\u064A", high: "\u0645\u0631\u062A\u0641\u0639" };
+function shockText(sh, open) {
+  const dir = sh.direction === "up" ? "\u2B06\uFE0F \u0635\u0639\u0648\u062F" : "\u2B07\uFE0F \u0647\u0628\u0648\u0637";
+  return [
+    `\u26A1\uFE0F <b>\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628</b> \xB7 ${SHOCK_AR[sh.kind]}`,
+    `${dir} ${sh.move.toFixed(2)}$ (${sh.atrMultiple.toFixed(1)} \u0636\u0639\u0641 \u0627\u0644\u062A\u0630\u0628\u0630\u0628 \u0627\u0644\u0645\u0639\u062A\u0627\u062F)`,
+    `\u0639\u0646\u062F \u0625\u063A\u0644\u0627\u0642 ${esc(dateTimeSec(sh.at + 1))}`,
+    "",
+    `\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062C\u062F\u064A\u062F\u0629 \u0644\u0645\u062F\u0629 ${SHOCK_PAUSE_MS / 6e4} \u062F\u0642\u064A\u0642\u0629: \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u064A\u062A\u0633\u0639 \u0648\u0627\u0644\u062D\u0631\u0643\u0629 \u0639\u0634\u0648\u0627\u0626\u064A\u0629 \u0628\u0639\u062F \u0627\u0644\u0635\u062F\u0645\u0627\u062A.`,
+    ...open.length ? [`\u26A0\uFE0F \u0644\u062F\u064A\u0643 ${open.length} \u0625\u0634\u0627\u0631\u0629 \u0645\u0641\u062A\u0648\u062D\u0629: \u0631\u0627\u062C\u0639 \u0648\u0642\u0641\u0643 \u0627\u0644\u0622\u0646.`] : [],
+    "<i>\u063A\u0627\u0644\u0628\u0627\u064B \u0628\u0633\u0628\u0628 \u062E\u0628\u0631 \u0623\u0648 \u062A\u0635\u0631\u064A\u062D \u0645\u0641\u0627\u062C\u0626. \u0627\u0646\u062A\u0638\u0631 \u062D\u062A\u0649 \u064A\u0647\u062F\u0623 \u0627\u0644\u0633\u0648\u0642.</i>"
+  ].join("\n");
 }
 async function runOnce(input, deps) {
   const params = deps.params ?? PARAMS_V1;
@@ -1942,6 +2756,9 @@ async function runOnce(input, deps) {
   const decisions = { ...state.decisions };
   const reports = { ...state.reports };
   const newBars = [];
+  const snaps = /* @__PURE__ */ new Map();
+  let shockUntil = state.shockUntil;
+  const shocks = [];
   const fresh = isQuoteFresh(quote, now);
   for (const tf of fresh ? deps.timeframes ?? SERVER_TIMEFRAMES : []) {
     const step = INTERVALS[tf];
@@ -1964,7 +2781,21 @@ async function runOnce(input, deps) {
         log.push(`${tf}: waiting for the newest candle`);
         continue;
       }
-      journal = settle(journal, snap.candles, params, costs, step);
+      const before = new Set(journal.filter((e) => e.status === "loss").map((e) => e.id));
+      journal = settle(journal, snap.candles, params, costs, step).map(
+        (e) => (
+          // Each new loss is examined at once: why did it lose?
+          e.status === "loss" && !before.has(e.id) && signalStep(e.signal) === step ? { ...e, why: failureReasons(e, snap.candles, step, params.maxBarsInTrade) } : e
+        )
+      );
+      if (tf === "5m") {
+        const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
+        if (sh && now - (sh.at + 1) < FEED_DOWN_MS) {
+          shocks.push(sh);
+          shockUntil = Math.max(shockUntil, sh.at + 1 + SHOCK_PAUSE_MS);
+          log.push(`5m: shock ${sh.kind} ${sh.direction} ${sh.atrMultiple.toFixed(1)} ATR`);
+        }
+      }
       const d = snap.decision;
       decisions[tf] = {
         kind: d.kind,
@@ -1972,39 +2803,94 @@ async function runOnce(input, deps) {
         at: lastC.closeTime,
         close: lastC.close
       };
-      if (d.kind === "signal" && !guardState(journal, now).active) {
-        journal = addSignal(journal, d.signal, now, costs);
-        log.push(`${tf}: signal ${d.signal.side}`);
-      }
       lastBar[tf] = lastC.openTime;
       newBars.push(tf);
+      snaps.set(tf, snap);
     } catch (err) {
       log.push(`${tf}: ${String(err)}`);
     }
   }
-  const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
-  if (toReport.length) {
+  if (newBars.length) {
+    let set = {};
     try {
-      const set = await contextSet(deps.source, now);
-      for (const tf of toReport) {
-        const r2 = marketReport(tf, set, now);
-        if (r2) reports[tf] = r2;
-      }
+      set = await contextSet(deps.source, now);
     } catch (err) {
       log.push(`report: ${String(err)}`);
     }
+    const learned = learnedWeights(journal).weights;
+    const soon = eventSoon(now);
+    const tryAdd = (tf, setup) => {
+      const sig = setup.signal;
+      const tag = `${tf}: ${sig.tier === "yellow" ? "\u{1F7E1}" : "\u{1F7E2}"} ${sig.side} ${sig.grade ?? ""}`;
+      if (!setup.send) return void log.push(`${tag} held back (score ${setup.graded.score})`);
+      const guard2 = guardState(journal, now);
+      if (guard2.active) return void log.push(`${tag} held back: ${guard2.rule}`);
+      if (sig.issuedAt + 1 < shockUntil) return void log.push(`${tag} held back: shock`);
+      const block = exposureBlock(journal, sig.side, now);
+      if (block) return void log.push(`${tag} held back: ${block}`);
+      journal = addSignal(journal, sig, now, costs);
+      log.push(`${tag} signal`);
+      if (sig.tier === "yellow")
+        decisions[tf] = {
+          ...decisions[tf],
+          kind: "signal",
+          reason: `\u{1F7E1} ${sig.side === "long" ? "\u0634\u0631\u0627\u0621" : "\u0628\u064A\u0639"} \xB7 ${sig.pattern ?? ""}`
+        };
+    };
+    for (const tf of newBars) {
+      const snap = snaps.get(tf);
+      const step = INTERVALS[tf];
+      const report = marketReport(tf, set, now);
+      const d = snap.decision;
+      if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, report, learned, soon));
+      const last = snap.candles.at(-1);
+      const quiet = !isWeekendWindow(last.closeTime + 1) && !isBrokerBreak(last.closeTime + 1) && blockingEvent(last.closeTime + 1, step) === null;
+      const reading = readPatterns({
+        candles: snap.candles,
+        tf,
+        stepMs: step,
+        costs,
+        maxBars: params.maxBarsInTrade,
+        report,
+        learned,
+        eventSoon: soon
+      });
+      if (report) reports[tf] = { ...report, patterns: reading.views };
+      if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
+    }
   }
+  const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
   let sent = [...state.sent];
   const deliver = async (key, text) => {
-    if (sent.includes(key)) return;
-    if (await deps.send(text)) sent.push(key);
-    else log.push(`send failed: ${key}`);
+    if (sent.includes(key)) return true;
+    if (deps.claim && !await deps.claim(key)) {
+      sent.push(key);
+      return true;
+    }
+    if (await deps.send(text)) {
+      sent.push(key);
+      return true;
+    }
+    await deps.release?.(key);
+    log.push(`send failed: ${key}`);
+    return false;
   };
-  await deliver("welcome:3", WELCOME);
+  await deliver("welcome:4", WELCOME);
+  for (const sh of shocks)
+    await deliver(
+      `shock:${sh.at}`,
+      shockText(
+        sh,
+        journal.filter((e) => e.status === "open")
+      )
+    );
   for (const e of journal) {
     const sigKey = `sig:${e.id}`;
     if (e.status === "open" && e.signal.expiresAt > now)
-      await deliver(sigKey, signalText(e, tickSize, state.settings, now));
+      await deliver(
+        sigKey,
+        signalText(e, tickSize, state.settings, now, contextLines(reportFor(e, reports)))
+      );
     if (e.status !== "open" && sent.includes(sigKey))
       await deliver(`res:${e.id}`, resultText(e, state.settings));
   }
@@ -2040,7 +2926,8 @@ ${esc(guard.reason)}`
   let lastDaily = state.lastDaily;
   const today = damascusDate(now);
   if (lastDaily !== today && new Date(now).getUTCHours() >= DAILY_HOUR_UTC) {
-    if (await deps.send(dailyReport({ ...state, journal }, now, quote))) lastDaily = today;
+    if (await deliver(`daily:${today}`, dailyReport({ ...state, journal }, now, quote)))
+      lastDaily = today;
   }
   if (sent.length > MAX_SENT) sent = sent.slice(-MAX_SENT);
   return {
@@ -2052,15 +2939,21 @@ ${esc(guard.reason)}`
       lastDaily,
       decisions,
       reports,
-      feedDownSince
+      feedDownSince,
+      shockUntil
     },
     log
   };
 }
+function reportFor(e, reports) {
+  const tf = tfOfStep(signalStep(e.signal));
+  const r2 = tf ? reports[tf] : void 0;
+  return r2 && r2.at === e.signal.issuedAt ? r2 : null;
+}
 
 // server/edge.ts
 var CORS = { "access-control-allow-origin": "*", "cache-control": "no-store" };
-var json = (body, status = 200) => new Response(JSON.stringify(body), {
+var json = (body2, status = 200) => new Response(JSON.stringify(body2), {
   status,
   headers: { "content-type": "application/json", ...CORS }
 });
@@ -2077,10 +2970,10 @@ Deno.serve(async (req) => {
     "content-type": "application/json"
   };
   const rest = (path, init = {}) => fetch(`${url}/rest/v1/${path}`, { ...init, headers: { ...headers, ...init.headers ?? {} } });
-  const patchState = (body, filter2 = "") => rest(`sama_trading_bot_state?id=eq.1${filter2}`, {
+  const patchState = (body2, filter2 = "") => rest(`sama_trading_bot_state?id=eq.1${filter2}`, {
     method: "PATCH",
     headers: { prefer: "return=representation" },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body2)
   });
   const readCandles = async (tf, limit) => {
     const rows2 = [];
@@ -2205,12 +3098,30 @@ Deno.serve(async (req) => {
     { lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
     `&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`
   );
-  if ((await lease.json()).length === 0)
-    return json({ ok: true, stored, busy: true });
+  const held = await lease.json();
+  if (held.length === 0) return json({ ok: true, stored, busy: true });
+  const current = held[0];
+  const claim = async (k) => {
+    const res = await rest("sama_sent", {
+      method: "POST",
+      headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+      body: JSON.stringify({ key: k })
+    });
+    if (!res.ok) return true;
+    return (await res.json()).length > 0;
+  };
+  const release = async (k) => {
+    await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
+  };
   const result = await runOnce(
-    { ...parseState(row2.state), settings },
-    { source, quote, now: () => Date.now(), send }
+    { ...parseState(current.state), settings: parseSettings(current.settings) },
+    { source, quote, now: () => Date.now(), send, claim, release }
   );
+  if (Math.random() < 0.02)
+    await rest(
+      `sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 864e5).toISOString())}`,
+      { method: "DELETE" }
+    );
   await patchState({
     state: result.state,
     last_log: result.log,

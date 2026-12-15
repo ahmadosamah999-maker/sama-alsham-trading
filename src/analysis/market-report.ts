@@ -10,6 +10,7 @@ import {
 	swingLevels,
 } from "./levels";
 import { type EconEvent, upcomingEvents } from "./news";
+import type { PatternView } from "./setups";
 import { knownAt, type StructureView, structureOf, zigzag } from "./zigzag";
 
 /**
@@ -98,6 +99,8 @@ export interface MarketReport {
 	readonly atrPercentile: number;
 	readonly session: Session;
 	readonly events: ReadonlyArray<EconEvent>;
+	/** Patterns on the newest candle (added by the server, see analysis/setups). */
+	readonly patterns?: ReadonlyArray<PatternView> | undefined;
 }
 
 export type CandleSet = Partial<Record<ContextTf, ReadonlyArray<Candle>>>;

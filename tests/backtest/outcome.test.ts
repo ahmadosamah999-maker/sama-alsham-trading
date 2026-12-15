@@ -57,6 +57,18 @@ describe("resolveSignal", () => {
 		});
 	});
 
+	it("a gap beyond the stop exits at the worse open, not at the stop", () => {
+		// Entry 100, stop 90; the third candle opens at 85 (news gap): loss of 1.5R, not 1R.
+		const long = bars([SIGNAL_BAR, [100, 104, 95, 101], [85, 88, 84, 87]]);
+		expect(resolveSignal(long, LONG, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "loss", exitPrice: 85, r: -1.5 },
+		});
+		const short = bars([SIGNAL_BAR, [100, 104, 96, 101], [116, 118, 115, 117]]);
+		expect(resolveSignal(short, SHORT, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "loss", exitPrice: 116, r: -1.6 },
+		});
+	});
+
 	it("both touched in the same candle counts as a loss", () => {
 		const c = bars([SIGNAL_BAR, [100, 125, 85, 110]]);
 		expect(resolveSignal(c, LONG, NO_COSTS, 24)).toMatchObject({ trade: { outcome: "loss" } });

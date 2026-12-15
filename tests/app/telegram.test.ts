@@ -71,7 +71,8 @@ describe("messages", () => {
 			issued: "الاثنين 15:00",
 			expires: "الاثنين 16:00",
 		});
-		expect(text).toContain("🟢 شراء");
+		expect(text).toContain("📈 شراء");
+		expect(text).not.toContain("معها");
 		// Until the strategy passes on real data, every signal says it is experimental.
 		expect(text).toContain("إشارة تجريبية");
 		expect(text).toContain("<code>4173.75 – 4183.75</code>");
@@ -90,7 +91,52 @@ describe("messages", () => {
 			issued: "a",
 			expires: "b",
 		});
-		expect(short).toContain("🔴 بيع");
+		expect(short).toContain("📉 بيع");
+	});
+
+	it("shows the tier, grade, reasons for and against, and the market context", () => {
+		const text = signalMessage({
+			signal: {
+				...SIG,
+				tier: "yellow",
+				grade: "B",
+				pattern: "قمة مزدوجة",
+				factors: [
+					{ key: "bias", text: "الفريمات الأكبر معك", weight: 1 },
+					{ key: "session", text: "جلسة سيولة ضعيفة", weight: -1 },
+					{ key: "history", text: "عينة صغيرة", weight: 0 },
+				],
+			},
+			timeframe: "15 دقيقة",
+			strategy: "نمط فني",
+			zone: ["1", "2"],
+			stop: "3",
+			target: "0",
+			platform: "MT4",
+			issued: "a",
+			expires: "b",
+			context: ["الجلسة: لندن"],
+		});
+		expect(text).toContain("🟡 إشارة متوسطة الثقة");
+		expect(text).toContain("B · جيدة");
+		expect(text).toContain("قمة مزدوجة");
+		expect(text).toContain("<b>✅ معها</b>\n• الفريمات الأكبر معك");
+		expect(text).toContain("<b>⚠️ ضدها</b>\n• جلسة سيولة ضعيفة");
+		expect(text).toContain("<i>عينة صغيرة</i>");
+		expect(text).toContain("<b>السياق</b>\nالجلسة: لندن");
+		expect(
+			signalMessage({
+				signal: { ...SIG, tier: "green" },
+				timeframe: "",
+				strategy: "",
+				zone: ["1", "2"],
+				stop: "",
+				target: "",
+				platform: "",
+				issued: "",
+				expires: "",
+			}),
+		).toContain("🟢 إشارة رئيسية");
 	});
 	it("formats results", () => {
 		expect(resultMessage({ side: "long", timeframe: "ساعة", status: "ربح", r: 1.5 })).toContain(

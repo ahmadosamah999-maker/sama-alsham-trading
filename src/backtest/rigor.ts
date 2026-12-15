@@ -34,16 +34,22 @@ export const WALK_FORWARD = {
 	minPositiveShare: 0.7,
 } as const;
 
-/** Splits the history into consecutive periods and measures each one on its own. */
+/**
+ * Splits the history into consecutive periods and measures each one on its own.
+ * `n` limits it to the first n bars: the evaluation passes the bars before the final test,
+ * so the held-out test is looked at once only, never again through these folds.
+ */
 export function walkForward(
 	candles: ReadonlyArray<Candle>,
 	params: StrategyParams,
 	costs: Costs,
 	f: Features,
 	folds: number = WALK_FORWARD.folds,
+	n: number = candles.length,
 ): WalkForwardResult {
 	if (!Number.isInteger(folds) || folds < 2) throw new RangeError("folds must be an integer >= 2");
-	const n = candles.length;
+	if (!Number.isInteger(n) || n < folds || n > candles.length)
+		throw new RangeError("n must be an integer between folds and the number of candles");
 	const size = Math.floor(n / folds);
 	const out: FoldResult[] = [];
 	for (let k = 0; k < folds; k++) {

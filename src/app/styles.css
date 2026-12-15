@@ -852,3 +852,23 @@ details.card[open] > summary::after {
 		grid-template-columns: 1fr;
 	}
 }
+
+/* 4.0: patterns on the market card, shock warning */
+.patterns {
+	list-style: none;
+	padding: 0;
+	margin: 0.25rem 0 0.5rem;
+}
+.patterns li {
+	padding: 0.35rem 0;
+	border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.2));
+}
+.patterns li[data-stage="completed"] strong {
+	color: var(--accent, inherit);
+}
+.warn {
+	background: rgba(255, 170, 0, 0.12);
+	border-radius: 8px;
+	padding: 0.4rem 0.6rem;
+	margin: 0 0 0.5rem;
+}

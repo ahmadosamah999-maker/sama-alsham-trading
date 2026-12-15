@@ -45,8 +45,18 @@ describe("walkForward", () => {
 		expect(r).toMatchObject({ counted: 0, positiveShare: 0, passed: false });
 	});
 
-	it("rejects bad fold counts", () => {
+	it("rejects bad fold counts and lengths", () => {
 		expect(() => walkForward(candles, PARAMS_V1, costs, f, 1)).toThrow(RangeError);
+		expect(() => walkForward(candles, PARAMS_V1, costs, f, 6, 3)).toThrow(RangeError);
+		expect(() => walkForward(candles, PARAMS_V1, costs, f, 6, candles.length + 1)).toThrow(
+			RangeError,
+		);
+	});
+
+	it("can stop before the final test part (no holdout leakage)", () => {
+		const r = walkForward(candles, PARAMS_V1, costs, f, 6, 4800);
+		expect(r.folds.at(-1)?.range.toIndex).toBe(4799);
+		expect(r.folds.every((x) => x.range.toIndex < 4800)).toBe(true);
 	});
 });
 
@@ -109,6 +119,8 @@ describe("evaluateStrategy with stage-2 checks", () => {
 		expect(rep.candles).toBe(6000);
 		expect(rep.accepted).toBe(rep.checks.every((c) => c.passed));
 		expect(Number.isFinite(rep.buyAndHoldPct)).toBe(true);
+		// The final test part is never re-used by walk-forward.
+		expect(rep.walkForward.folds.at(-1)?.range.toIndex).toBe(rep.validation.range.toIndex);
 	});
 
 	it("can skip the slow sensitivity test", () => {

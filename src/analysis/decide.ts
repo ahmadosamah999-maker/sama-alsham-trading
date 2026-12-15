@@ -4,7 +4,18 @@ import type { StrategyParams } from "./params";
 import { type Regime, regimeAt } from "./regime";
 import { isWeekendWindow } from "./session";
 
-export type StrategyName = "trend_pullback" | "mean_reversion";
+export type StrategyName = "trend_pullback" | "mean_reversion" | "pattern";
+
+/** 🟢 the tested rule set · 🟡 a pattern setup (medium confidence, recorded separately). */
+export type Tier = "green" | "yellow";
+export type Grade = "A" | "B" | "C";
+
+/** One reason for or against a setup. `weight` > 0 is for, < 0 against, 0 a note. */
+export interface Factor {
+	readonly key: string;
+	readonly text: string;
+	readonly weight: number;
+}
 
 export interface Signal {
 	readonly strategy: StrategyName;
@@ -27,6 +38,12 @@ export interface Signal {
 	readonly reasons: ReadonlyArray<string>;
 	/** A new H1 bar opens; the signal expires if not entered by then (UTC ms). */
 	readonly expiresAt: number;
+	/** Pattern behind a 🟡 signal (Arabic name). */
+	readonly pattern?: string | undefined;
+	readonly tier?: Tier | undefined;
+	readonly grade?: Grade | undefined;
+	/** Reasons for and against, with their weights (see analysis/grade). */
+	readonly factors?: ReadonlyArray<Factor> | undefined;
 }
 
 export type Decision =

@@ -1,17 +1,22 @@
+import type { Signal } from "../analysis/decide";
 import {
+	biasLabel,
 	type CandleSet,
 	CONTEXT_TFS,
 	type MarketReport,
 	marketReport,
+	SESSION_AR,
 } from "../analysis/market-report";
-import { upcomingEvents } from "../analysis/news";
+import { blockingEvent, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
-import { isWeekendWindow } from "../analysis/session";
+import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
+import { gradeGreen, readPatterns, type Setup } from "../analysis/setups";
+import { SHOCK_AR, SHOCK_PAUSE_MS, type Shock, shockAt } from "../analysis/shock";
 import * as fmt from "../app/format";
 import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "../app/journal";
 import { costsFor, type Platform, sizeFor } from "../app/platform";
-import { guardState } from "../app/risk-guard";
-import { loadSnapshot } from "../app/snapshot";
+import { exposureBlock, guardState } from "../app/risk-guard";
+import { loadSnapshot, type Snapshot } from "../app/snapshot";
 import { signalMessage } from "../app/telegram";
 import type { Costs } from "../backtest/outcome";
 import { closedCandles } from "../core/candles";
@@ -25,6 +30,7 @@ import {
 	spreadOf,
 	tickSizeOf,
 } from "../data/source";
+import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import type { UserSettings } from "./commands";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
 import { reportText } from "./report";
@@ -67,8 +73,9 @@ const MAX_SENT = 1000;
 const DAILY_HOUR_UTC = 6;
 
 export const WELCOME = [
-	"<b>✅ سما الشام 3.0 · محلل الذهب الدائم</b>",
+	"<b>✅ سما الشام 4.0 · محلل الذهب الدائم</b>",
 	"يحلل شموع وسيطك في MT4 لحظة إغلاقها، على 5 دقائق و15 دقيقة وساعة، مع سياق 4 ساعات واليوم.",
+	"الجديد: أنماط الشموع والرسم (تتكوّن / مكتملة) مع سجلها التاريخي، إشارات 🟢 رئيسية و🟡 متوسطة الثقة بدرجة A/B/C وأسباب معها وضدها، تحليل سبب كل خسارة، وتنبيه فوري ⚡️ عند الحركات المفاجئة.",
 	"يرسل هنا: كل إشارة ونتيجتها بالتفصيل، وتقرير تحليل عند كل شمعة 15 دقيقة وساعة، وتقريراً صباحياً.",
 	"",
 	"الأوامر: /status حالة السوق الآن · /price سعر وسيطك · /balance رصيدك لحساب اللوت · /help",
@@ -100,6 +107,8 @@ export interface BotState {
 	readonly reports: Readonly<Record<string, MarketReport>>;
 	/** When the broker feed was found stopped (UTC ms), or null while it flows. */
 	readonly feedDownSince: number | null;
+	/** No new signal before this time (UTC ms): a sudden move was just detected. */
+	readonly shockUntil: number;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -113,6 +122,7 @@ export const EMPTY_STATE: BotState = {
 	decisions: {},
 	reports: {},
 	feedDownSince: null,
+	shockUntil: 0,
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -157,6 +167,7 @@ export function parseState(raw: unknown): BotState {
 		decisions,
 		reports,
 		feedDownSince: typeof raw["feedDownSince"] === "number" ? raw["feedDownSince"] : null,
+		shockUntil: typeof raw["shockUntil"] === "number" ? raw["shockUntil"] : 0,
 	};
 }
 
@@ -170,6 +181,14 @@ export interface RunDeps {
 	readonly send: (text: string) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
 	readonly params?: StrategyParams;
+	/**
+	 * Claims a message key in the database before sending (atomic: true only for the first
+	 * claim of a key), so a message can never go out twice, even if two runs overlap or a run
+	 * dies after sending and before saving its state. Absent in tests: the state list is used.
+	 */
+	readonly claim?: (key: string) => Promise<boolean>;
+	/** Frees a claimed key when the send failed, so the next run tries again. */
+	readonly release?: (key: string) => Promise<void>;
 }
 
 export interface RunResult {
@@ -240,6 +259,7 @@ export function signalText(
 	tickSize: string,
 	u: UserSettings = EMPTY_SETTINGS,
 	now = 0,
+	context: ReadonlyArray<string> = [],
 ): string {
 	const s = e.signal;
 	const lv = roundSignalLevels(
@@ -260,6 +280,7 @@ export function signalText(
 		expires: fmt.dateTimeSec(s.expiresAt),
 		size: sizeLine(e, u),
 		sent: fmt.dateTimeSec(now),
+		context,
 	});
 }
 
@@ -274,8 +295,10 @@ export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): s
 		return `⚪️ أُلغيت إشارة ${side} · فريم ${tfAr}\nفتحت الشمعة التالية خارج منطقة الدخول، فلا تدخل.`;
 	}
 	const r = e.r ?? 0;
+	const tier = e.signal.tier === "yellow" ? "🟡 " : e.signal.tier === "green" ? "🟢 " : "";
 	const lines = [
-		`${RESULT_ICON[e.status]} <b>نتيجة إشارة ${side}</b> · فريم ${fmt.esc(tfAr)}`,
+		`${RESULT_ICON[e.status]} <b>نتيجة إشارة ${side}</b> · ${tier}فريم ${fmt.esc(tfAr)}${e.signal.grade ? ` · الدرجة ${e.signal.grade}` : ""}`,
+		...(e.signal.pattern ? [fmt.esc(e.signal.pattern)] : []),
 		`${STATUS_AR[e.status]}: <b>${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b>`,
 	];
 	const f = e.fill;
@@ -299,6 +322,8 @@ export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): s
 		}
 		lines.push("<i>أسعار وسيطك، وتشمل نصف السبريد عند الدخول ونصفه عند الخروج.</i>");
 	}
+	if (e.why?.length)
+		lines.push("", "<b>🔍 لماذا خسرت</b>", ...e.why.map((w) => `• ${fmt.esc(w.text)}`));
 	return lines.join("\n");
 }
 
@@ -312,6 +337,19 @@ export function dailyReport(state: BotState, now: number, quote: BrokerQuote | n
 	const events = upcomingEvents(now, 1);
 	const guard = guardState(state.journal, now);
 	const q = freshQuote(quote, now);
+	const tierLine = (tier: "green" | "yellow", icon: string) => {
+		const all = state.journal.filter(
+			(e) =>
+				(e.signal.tier ?? "green") === tier &&
+				(e.status === "win" || e.status === "loss" || e.status === "expired"),
+		);
+		if (!all.length) return `${icon} لا نتائج بعد`;
+		const wins = all.filter((e) => (e.r ?? 0) > 0).length;
+		const total = all.reduce((s2, e) => s2 + (e.r ?? 0), 0);
+		return `${icon} ${all.length} صفقة · نجاح ${Math.round((100 * wins) / all.length)}% · المجموع ${fmt.r(total)}`;
+	};
+	const top = topFailures(state.journal);
+	const lessons = Object.keys(learnedWeights(state.journal).weights);
 	return [
 		"<b>☀️ تقرير سما الشام اليومي</b>",
 		q
@@ -324,6 +362,18 @@ export function dailyReport(state: BotState, now: number, quote: BrokerQuote | n
 			: "لا أخبار قوية خلال 24 ساعة.",
 		guard.active ? `⛔️ الحماية متوقفة: ${guard.reason}` : "الحماية: لا قيود حالياً.",
 		"",
+		"<b>السجل الكامل</b> (كل نوع وحده)",
+		tierLine("green", "🟢"),
+		tierLine("yellow", "🟡"),
+		...(top.length
+			? [
+					`أكثر أسباب الخسارة: ${top.map((t) => `${FAILURE_AR[t.key as keyof typeof FAILURE_AR] ?? t.key} (${t.count})`).join("، ")}`,
+				]
+			: []),
+		...(lessons.length
+			? [`دروس مطبّقة الآن: ${lessons.length} عامل صار وزنه ضد الإشارات أكبر`]
+			: []),
+		"",
 		"<i>قلة الإشارات طبيعية: النظام لا يرسل إلا إذا اجتمعت كل الشروط.</i>",
 	].join("\n");
 }
@@ -334,6 +384,40 @@ async function contextSet(source: MarketSource, now: number): Promise<CandleSet>
 		set[tf] = closedCandles(await source.history(tf, CONTEXT_HISTORY[tf]), now);
 	}
 	return set;
+}
+
+/** A high-impact release in the next 4 hours, as "title HH:MM", or null. */
+export function eventSoon(now: number): string | null {
+	const ev = upcomingEvents(now, 1).find((e) => e.at >= now && e.at <= now + 4 * 3_600_000);
+	return ev ? `${ev.title} ${fmt.clock(ev.at)}` : null;
+}
+
+/** One line per context fact, for the signal message. */
+export function contextLines(r: MarketReport | null): string[] {
+	if (!r) return [];
+	const above = r.levels.above[0];
+	const below = r.levels.below[0];
+	return [
+		`الميل العام: ${biasLabel(r.bias)} (${r.bias >= 0 ? "+" : ""}${r.bias}) · الهيكل: ${r.structure.label}`,
+		`الجلسة: ${SESSION_AR[r.session]} · التذبذب: ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$)`,
+		...(above ? [`أقرب مقاومة: ${above.price.toFixed(2)}`] : []),
+		...(below ? [`أقرب دعم: ${below.price.toFixed(2)}`] : []),
+	];
+}
+
+const VOL_AR = { calm: "هادئ", normal: "طبيعي", high: "مرتفع" } as const;
+
+export function shockText(sh: Shock, open: ReadonlyArray<JournalEntry>): string {
+	const dir = sh.direction === "up" ? "⬆️ صعود" : "⬇️ هبوط";
+	return [
+		`⚡️ <b>حركة مفاجئة على الذهب</b> · ${SHOCK_AR[sh.kind]}`,
+		`${dir} ${sh.move.toFixed(2)}$ (${sh.atrMultiple.toFixed(1)} ضعف التذبذب المعتاد)`,
+		`عند إغلاق ${fmt.esc(fmt.dateTimeSec(sh.at + 1))}`,
+		"",
+		`لا إشارات جديدة لمدة ${SHOCK_PAUSE_MS / 60_000} دقيقة: السبريد يتسع والحركة عشوائية بعد الصدمات.`,
+		...(open.length ? [`⚠️ لديك ${open.length} إشارة مفتوحة: راجع وقفك الآن.`] : []),
+		"<i>غالباً بسبب خبر أو تصريح مفاجئ. انتظر حتى يهدأ السوق.</i>",
+	].join("\n");
 }
 
 export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult> {
@@ -349,6 +433,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const decisions: Record<string, DecisionView> = { ...state.decisions };
 	const reports: Record<string, MarketReport> = { ...state.reports };
 	const newBars: Timeframe[] = [];
+	const snaps = new Map<Timeframe, Snapshot>();
+	let shockUntil = state.shockUntil;
+	const shocks: Shock[] = [];
 
 	// Without fresh broker data there is nothing new to analyse: no reads at all.
 	const fresh = isQuoteFresh(quote, now);
@@ -375,7 +462,22 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				log.push(`${tf}: waiting for the newest candle`);
 				continue;
 			}
-			journal = settle(journal, snap.candles, params, costs, step);
+			const before = new Set(journal.filter((e) => e.status === "loss").map((e) => e.id));
+			journal = settle(journal, snap.candles, params, costs, step).map((e) =>
+				// Each new loss is examined at once: why did it lose?
+				e.status === "loss" && !before.has(e.id) && signalStep(e.signal) === step
+					? { ...e, why: failureReasons(e, snap.candles, step, params.maxBarsInTrade) }
+					: e,
+			);
+			// Sudden moves are read on the fastest timeframe, the moment its candle closes.
+			if (tf === "5m") {
+				const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
+				if (sh && now - (sh.at + 1) < FEED_DOWN_MS) {
+					shocks.push(sh);
+					shockUntil = Math.max(shockUntil, sh.at + 1 + SHOCK_PAUSE_MS);
+					log.push(`5m: shock ${sh.kind} ${sh.direction} ${sh.atrMultiple.toFixed(1)} ATR`);
+				}
+			}
 			const d = snap.decision;
 			decisions[tf] = {
 				kind: d.kind,
@@ -386,43 +488,103 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				at: lastC.closeTime,
 				close: lastC.close,
 			};
-			if (d.kind === "signal" && !guardState(journal, now).active) {
-				journal = addSignal(journal, d.signal, now, costs);
-				log.push(`${tf}: signal ${d.signal.side}`);
-			}
 			lastBar[tf] = lastC.openTime;
 			newBars.push(tf);
+			snaps.set(tf, snap);
 		} catch (err) {
 			log.push(`${tf}: ${String(err)}`);
 		}
 	}
 
-	// Market reports at every new 15m and 1h candle.
-	const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
-	if (toReport.length) {
+	// Context (all timeframes), then grading and pattern setups for every new candle.
+	if (newBars.length) {
+		let set: CandleSet = {};
 		try {
-			const set = await contextSet(deps.source, now);
-			for (const tf of toReport) {
-				const r = marketReport(tf, set, now);
-				if (r) reports[tf] = r;
-			}
+			set = await contextSet(deps.source, now);
 		} catch (err) {
 			log.push(`report: ${String(err)}`);
 		}
+		const learned = learnedWeights(journal).weights;
+		const soon = eventSoon(now);
+		const tryAdd = (tf: Timeframe, setup: Setup) => {
+			const sig: Signal = setup.signal;
+			const tag = `${tf}: ${sig.tier === "yellow" ? "🟡" : "🟢"} ${sig.side} ${sig.grade ?? ""}`;
+			if (!setup.send) return void log.push(`${tag} held back (score ${setup.graded.score})`);
+			const guard = guardState(journal, now);
+			if (guard.active) return void log.push(`${tag} held back: ${guard.rule}`);
+			if (sig.issuedAt + 1 < shockUntil) return void log.push(`${tag} held back: shock`);
+			const block = exposureBlock(journal, sig.side, now);
+			if (block) return void log.push(`${tag} held back: ${block}`);
+			journal = addSignal(journal, sig, now, costs);
+			log.push(`${tag} signal`);
+			if (sig.tier === "yellow")
+				decisions[tf] = {
+					...(decisions[tf] as DecisionView),
+					kind: "signal",
+					reason: `🟡 ${sig.side === "long" ? "شراء" : "بيع"} · ${sig.pattern ?? ""}`,
+				};
+		};
+		for (const tf of newBars) {
+			const snap = snaps.get(tf) as Snapshot;
+			const step = INTERVALS[tf];
+			const report = marketReport(tf, set, now);
+			const d = snap.decision;
+			if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, report, learned, soon));
+			const last = snap.candles.at(-1) as (typeof snap.candles)[number];
+			// The live filters that apply to every signal: weekend, daily break, news.
+			const quiet =
+				!isWeekendWindow(last.closeTime + 1) &&
+				!isBrokerBreak(last.closeTime + 1) &&
+				blockingEvent(last.closeTime + 1, step) === null;
+			const reading = readPatterns({
+				candles: snap.candles,
+				tf,
+				stepMs: step,
+				costs,
+				maxBars: params.maxBarsInTrade,
+				report,
+				learned,
+				eventSoon: soon,
+			});
+			if (report) reports[tf] = { ...report, patterns: reading.views };
+			if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
+		}
 	}
+	const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
 
 	// Deliver every message that is due and not yet delivered.
 	let sent = [...state.sent];
-	const deliver = async (key: string, text: string) => {
-		if (sent.includes(key)) return;
-		if (await deps.send(text)) sent.push(key);
-		else log.push(`send failed: ${key}`);
+	const deliver = async (key: string, text: string): Promise<boolean> => {
+		if (sent.includes(key)) return true;
+		if (deps.claim && !(await deps.claim(key))) {
+			// Another run already sent it (or is sending it now).
+			sent.push(key);
+			return true;
+		}
+		if (await deps.send(text)) {
+			sent.push(key);
+			return true;
+		}
+		await deps.release?.(key);
+		log.push(`send failed: ${key}`);
+		return false;
 	};
-	await deliver("welcome:3", WELCOME);
+	await deliver("welcome:4", WELCOME);
+	for (const sh of shocks)
+		await deliver(
+			`shock:${sh.at}`,
+			shockText(
+				sh,
+				journal.filter((e) => e.status === "open"),
+			),
+		);
 	for (const e of journal) {
 		const sigKey = `sig:${e.id}`;
 		if (e.status === "open" && e.signal.expiresAt > now)
-			await deliver(sigKey, signalText(e, tickSize, state.settings, now));
+			await deliver(
+				sigKey,
+				signalText(e, tickSize, state.settings, now, contextLines(reportFor(e, reports))),
+			);
 		// A result only follows a signal the user actually received.
 		if (e.status !== "open" && sent.includes(sigKey))
 			await deliver(`res:${e.id}`, resultText(e, state.settings));
@@ -467,7 +629,8 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	let lastDaily = state.lastDaily;
 	const today = damascusDate(now);
 	if (lastDaily !== today && new Date(now).getUTCHours() >= DAILY_HOUR_UTC) {
-		if (await deps.send(dailyReport({ ...state, journal }, now, quote))) lastDaily = today;
+		if (await deliver(`daily:${today}`, dailyReport({ ...state, journal }, now, quote)))
+			lastDaily = today;
 	}
 
 	if (sent.length > MAX_SENT) sent = sent.slice(-MAX_SENT);
@@ -481,7 +644,18 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			decisions,
 			reports,
 			feedDownSince,
+			shockUntil,
 		},
 		log,
 	};
+}
+
+/** The market report of a signal's own timeframe, if it was written for its candle. */
+function reportFor(
+	e: JournalEntry,
+	reports: Readonly<Record<string, MarketReport>>,
+): MarketReport | null {
+	const tf = tfOfStep(signalStep(e.signal));
+	const r = tf ? reports[tf] : undefined;
+	return r && r.at === e.signal.issuedAt ? r : null;
 }

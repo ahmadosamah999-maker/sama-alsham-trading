@@ -784,7 +784,9 @@ function resolveSignal(candles, signal, costs, maxBars) {
     let exitPrice = 0;
     if (hitStop) {
       outcome = "loss";
-      exitPrice = long ? signal.stop - costs.slippage : signal.stop + costs.slippage;
+      const gapped = long ? bar.open < signal.stop : bar.open > signal.stop;
+      const fill = gapped ? bar.open : signal.stop;
+      exitPrice = long ? fill - costs.slippage : fill + costs.slippage;
     } else if (hitTarget) {
       outcome = "win";
       exitPrice = signal.target;
@@ -922,9 +924,10 @@ var WALK_FORWARD = {
   minCountedFolds: 4,
   minPositiveShare: 0.7
 };
-function walkForward(candles, params, costs, f, folds = WALK_FORWARD.folds) {
+function walkForward(candles, params, costs, f, folds = WALK_FORWARD.folds, n = candles.length) {
   if (!Number.isInteger(folds) || folds < 2) throw new RangeError("folds must be an integer >= 2");
-  const n = candles.length;
+  if (!Number.isInteger(n) || n < folds || n > candles.length)
+    throw new RangeError("n must be an integer between folds and the number of candles");
   const size = Math.floor(n / folds);
   const out = [];
   for (let k = 0; k < folds; k++) {
@@ -1002,25 +1005,28 @@ function seededRandom(seed) {
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
-function monteCarlo(rs, runs = 1e3, seed = 1, riskFraction = 5e-3) {
+function monteCarlo(rs, runs = 1e3, seed = 1, riskFraction = 5e-3, blockLength = Math.max(1, Math.round(Math.cbrt(rs.length)))) {
   if (rs.length === 0) return { drawdownPct95: 0, losingStreak95: 0 };
+  if (!Number.isInteger(blockLength) || blockLength < 1)
+    throw new RangeError("blockLength must be an integer >= 1");
+  const n = rs.length;
+  const b = Math.min(blockLength, n);
   const rand = seededRandom(seed);
   const dds = [];
   const streaks = [];
-  const arr = [...rs];
+  const arr = new Array(n);
   for (let k = 0; k < runs; k++) {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = arr[i];
-      arr[i] = arr[j];
-      arr[j] = tmp;
+    let filled = 0;
+    while (filled < n) {
+      const start = Math.floor(rand() * (n - b + 1));
+      for (let j = 0; j < b && filled < n; j++) arr[filled++] = rs[start + j];
     }
     const s = computeStats(arr, riskFraction);
     dds.push(s.maxDrawdownPct);
     streaks.push(s.longestLosingStreak);
   }
-  dds.sort((a, b) => a - b);
-  streaks.sort((a, b) => a - b);
+  dds.sort((a, b2) => a - b2);
+  streaks.sort((a, b2) => a - b2);
   return { drawdownPct95: quantile(dds, 0.95), losingStreak95: quantile(streaks, 0.95) };
 }
 function randomEntryBenchmark(args) {
@@ -1124,8 +1130,15 @@ function evaluateStrategy(candles, params, costs, options = {}) {
     fromIndex: split.validation.fromIndex,
     toIndex: split.test.toIndex
   });
-  const wf = walkForward(candles, params, costs, f);
-  const sens = options.sensitivity === false ? null : sensitivity(candles, params, costs, f, [split.validation, split.test]);
+  const wf = walkForward(
+    candles,
+    params,
+    costs,
+    f,
+    WALK_FORWARD.folds,
+    split.validation.toIndex + 1
+  );
+  const sens = options.sensitivity === false ? null : sensitivity(candles, params, costs, f, [split.validation]);
   const adjustedPValue = bonferroni(bench.pValue, trials);
   const oosRange = { fromIndex: split.validation.fromIndex, toIndex: split.test.toIndex };
   const strategyPct = oosR.reduce((eq, r) => eq * (1 + riskFraction * r), 1) * 100 - 100;

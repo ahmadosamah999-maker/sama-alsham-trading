@@ -18,37 +18,49 @@ export function seededRandom(seed: number): () => number {
 }
 
 export interface MonteCarloResult {
-	/** 95th percentile of max drawdown (%) over shuffled trade orders. */
+	/** 95th percentile of max drawdown (%) over resampled trade sequences. */
 	readonly drawdownPct95: number;
 	/** 95th percentile of the longest losing streak. */
 	readonly losingStreak95: number;
 }
 
-/** Shuffles the order of trade results to see how bad drawdowns could plausibly get. */
+/**
+ * Moving-block bootstrap of the trade results: builds new sequences of the same length from
+ * runs of `blockLength` consecutive trades, drawn with replacement.
+ *
+ * Shuffling single trades (the old method) destroys clusters: losses on gold come in bunches
+ * (one bad regime, one news week), so a shuffle under-states streaks and drawdowns. Blocks
+ * keep those clusters, and drawing with replacement also varies the total, not only the order.
+ * The default block length n^(1/3) is the usual choice for this method.
+ */
 export function monteCarlo(
 	rs: ReadonlyArray<number>,
 	runs = 1000,
 	seed = 1,
 	riskFraction = 0.005,
+	blockLength = Math.max(1, Math.round(Math.cbrt(rs.length))),
 ): MonteCarloResult {
 	if (rs.length === 0) return { drawdownPct95: 0, losingStreak95: 0 };
+	if (!Number.isInteger(blockLength) || blockLength < 1)
+		throw new RangeError("blockLength must be an integer >= 1");
+	const n = rs.length;
+	const b = Math.min(blockLength, n);
 	const rand = seededRandom(seed);
 	const dds: number[] = [];
 	const streaks: number[] = [];
-	const arr = [...rs];
+	const arr: number[] = new Array(n);
 	for (let k = 0; k < runs; k++) {
-		for (let i = arr.length - 1; i > 0; i--) {
-			const j = Math.floor(rand() * (i + 1));
-			const tmp = arr[i] as number;
-			arr[i] = arr[j] as number;
-			arr[j] = tmp;
+		let filled = 0;
+		while (filled < n) {
+			const start = Math.floor(rand() * (n - b + 1));
+			for (let j = 0; j < b && filled < n; j++) arr[filled++] = rs[start + j] as number;
 		}
 		const s = computeStats(arr, riskFraction);
 		dds.push(s.maxDrawdownPct);
 		streaks.push(s.longestLosingStreak);
 	}
-	dds.sort((a, b) => a - b);
-	streaks.sort((a, b) => a - b);
+	dds.sort((a, b2) => a - b2);
+	streaks.sort((a, b2) => a - b2);
 	return { drawdownPct95: quantile(dds, 0.95), losingStreak95: quantile(streaks, 0.95) };
 }
 

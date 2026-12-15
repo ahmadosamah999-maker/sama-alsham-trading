@@ -19,6 +19,10 @@ const sig = (patch: Partial<FeedSignal>): FeedSignal => ({
 	target: 3,
 	status: "open",
 	r: null,
+	tier: "green",
+	grade: null,
+	pattern: null,
+	why: [],
 	...patch,
 });
 

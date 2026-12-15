@@ -23,6 +23,8 @@ export interface JournalEntry {
 	readonly fill?: Fill | undefined;
 	/** Costs at the moment of the signal (the broker's real spread then); settles with these. */
 	readonly costs?: Costs | undefined;
+	/** Why a losing trade lost (learning/failure), filled in when it settles. */
+	readonly why?: ReadonlyArray<{ readonly key: string; readonly text: string }> | undefined;
 }
 
 export interface Fill {
@@ -104,7 +106,7 @@ export function settle(
 }
 
 const signalSchema = z.object({
-	strategy: z.enum(["trend_pullback", "mean_reversion"]),
+	strategy: z.enum(["trend_pullback", "mean_reversion", "pattern"]),
 	strategyVersion: z.string(),
 	side: z.enum(["long", "short"]),
 	index: z.number().int(),
@@ -125,6 +127,10 @@ const signalSchema = z.object({
 	]),
 	reasons: z.array(z.string()),
 	expiresAt: z.number().int(),
+	pattern: z.string().optional(),
+	tier: z.enum(["green", "yellow"]).optional(),
+	grade: z.enum(["A", "B", "C"]).optional(),
+	factors: z.array(z.object({ key: z.string(), text: z.string(), weight: z.number() })).optional(),
 });
 
 const journalSchema = z.array(
@@ -136,6 +142,7 @@ const journalSchema = z.array(
 		r: z.number().nullable(),
 		note: z.string(),
 		costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
+		why: z.array(z.object({ key: z.string(), text: z.string() })).optional(),
 		fill: z
 			.object({
 				entryTime: z.number(),

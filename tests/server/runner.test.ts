@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { marketReport } from "../../src/analysis/market-report";
 import { PARAMS_V1 } from "../../src/analysis/params";
+import { readPatterns } from "../../src/analysis/setups";
+import { SHOCK_PAUSE_MS } from "../../src/analysis/shock";
 import type { JournalEntry } from "../../src/app/journal";
 import { buildSnapshot } from "../../src/app/snapshot";
 import type { Candle, Interval } from "../../src/core/types";
@@ -7,9 +10,11 @@ import type { BrokerQuote, MarketSource } from "../../src/data/source";
 import {
 	type BotState,
 	brokerCosts,
+	contextLines,
 	dailyReport,
 	damascusDate,
 	EMPTY_STATE,
+	eventSoon,
 	FALLBACK_SPREAD,
 	FEED_DOWN_MS,
 	lastClosedOpen,
@@ -17,6 +22,7 @@ import {
 	parseState,
 	resultText,
 	runOnce,
+	shockText,
 	signalText,
 	sizeLine,
 	WELCOME,
@@ -154,7 +160,7 @@ describe("runOnce", () => {
 	it("writes a market report on new 15m/1h candles", async () => {
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:3"] },
+			{ ...EMPTY_STATE, sent: ["welcome:4"] },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -284,7 +290,7 @@ describe("runOnce", () => {
 			},
 			timeframes: [] as const,
 		};
-		const start = { ...EMPTY_STATE, sent: ["welcome:3"], lastDaily: damascusDate(tue) };
+		const start = { ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(tue) };
 		const down = await runOnce(start, {
 			...base,
 			quote: quoteAt(tue - FEED_DOWN_MS - 1),
@@ -317,7 +323,7 @@ describe("runOnce", () => {
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];
-		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:3"] };
+		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4"] };
 		const deps = {
 			source: fakeSource(() => []),
 			quote: null,
@@ -340,7 +346,7 @@ describe("runOnce", () => {
 	it("caps the sent list", async () => {
 		const sent = Array.from({ length: 1200 }, (_, i) => `k${i}`);
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:3", ...sent], lastDaily: damascusDate(now) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", ...sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => []),
 				quote: null,
@@ -450,7 +456,7 @@ describe("messages from journal entries", () => {
 		const state: BotState = {
 			...EMPTY_STATE,
 			journal: losses,
-			sent: ["welcome:3"],
+			sent: ["welcome:4"],
 			lastDaily: damascusDate(t),
 		};
 		expect(dailyReport(state, t, null)).toContain("نتائج مغلقة: 8");
@@ -471,3 +477,275 @@ describe("messages from journal entries", () => {
 		expect(messages.filter((m) => m.includes("توقف الحماية"))).toHaveLength(1);
 	});
 });
+
+describe("grading, patterns, shocks and failures (4.0)", () => {
+	const n = findSignalEnd();
+	const history = all.slice(0, n);
+	const last = history.at(-1) as Candle;
+	const now = last.closeTime + 1 + 2 * 60_000;
+	const run = (state: BotState, patch: Partial<Parameters<typeof runOnce>[1]> = {}) => {
+		const messages: string[] = [];
+		return runOnce(
+			{ ...state, sent: ["welcome:4", ...state.sent], lastDaily: damascusDate(now) },
+			{
+				source: fakeSource(() => history),
+				quote: quoteAt(now),
+				now: () => (clockNow = now),
+				send: async (m: string) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["1h"],
+				...patch,
+			},
+		).then((r) => ({ ...r, messages }));
+	};
+
+	it("sends a 🟢 signal with its grade, reasons and market context", async () => {
+		const r = await run(EMPTY_STATE);
+		const e = r.state.journal[0] as JournalEntry;
+		expect(e.signal.tier).toBe("green");
+		expect(e.signal.grade).toMatch(/[ABC]/);
+		const text = r.messages.find((m) => m.includes("🟢 إشارة رئيسية")) as string;
+		expect(text).toContain("<b>السياق</b>");
+		expect(text).toContain("الميل العام");
+		// The page's report carries the patterns of the candle.
+		expect(Array.isArray(r.state.reports["1h"]?.patterns)).toBe(true);
+	});
+
+	it("holds a signal back during a shock pause, a guard stop or too much open risk", async () => {
+		const shock = await run({ ...EMPTY_STATE, shockUntil: now + HOUR });
+		expect(shock.state.journal).toEqual([]);
+		expect(shock.log.some((l) => l.includes("held back: shock"))).toBe(true);
+
+		const open = (side: "long" | "short", k: number): JournalEntry => ({
+			id: `o${k}`,
+			// 15-minute signals: the hourly run does not settle them.
+			signal: {
+				...openSignal(side, k),
+				issuedAt: now - HOUR + k,
+				expiresAt: now - HOUR + k + 1 + 15 * 60_000,
+			},
+			seenAt: now,
+			status: "open",
+			r: null,
+			note: "",
+		});
+		const full = await run({ ...EMPTY_STATE, journal: [open("long", 1), open("short", 2)] });
+		expect(full.log.some((l) => l.includes("held back: توجد إشارة مفتوحة"))).toBe(true);
+
+		const losses = Array.from(
+			{ length: 8 },
+			(_, k): JournalEntry => ({
+				...open("long", 10 + k),
+				status: "loss",
+				r: -1,
+			}),
+		);
+		const guarded = await run({ ...EMPTY_STATE, journal: losses });
+		expect(guarded.log.some((l) => /held back: (daily|streak|weekly)/.test(l))).toBe(true);
+	});
+
+	it("claims each message once in the database, and frees it when sending fails", async () => {
+		const claimed: string[] = [];
+		const released: string[] = [];
+		const r = await run(EMPTY_STATE, {
+			claim: async (k) => {
+				claimed.push(k);
+				return !k.startsWith("rep:");
+			},
+			release: async (k) => {
+				released.push(k);
+			},
+			send: async (m) => !m.includes("🟢 إشارة رئيسية"),
+		});
+		// A report someone else already claimed is marked sent without sending it again.
+		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);
+		// The signal failed to send: its key is released for the next run.
+		expect(released.some((k) => k.startsWith("sig:"))).toBe(true);
+		expect(r.state.sent.some((k) => k.startsWith("sig:"))).toBe(false);
+		expect(claimed.length).toBeGreaterThan(1);
+	});
+
+	it("alerts once on a sudden move and pauses new signals", async () => {
+		const M5 = 5 * 60_000;
+		const start = Date.UTC(2026, 11, 14, 0);
+		const five = all.slice(0, 1600).map((c, k) => ({
+			...c,
+			openTime: start + k * M5,
+			closeTime: start + (k + 1) * M5 - 1,
+		}));
+		const prev = five.at(-2) as Candle;
+		const spike = {
+			...(five.at(-1) as Candle),
+			open: prev.close,
+			high: prev.close + 60,
+			low: prev.close - 1,
+			close: prev.close + 55,
+		};
+		five[five.length - 1] = spike;
+		const t = spike.closeTime + 1 + 30_000;
+		const messages: string[] = [];
+		const openEntry: JournalEntry = {
+			id: "x",
+			signal: {
+				...openSignal("long", 1),
+				issuedAt: t - HOUR,
+				expiresAt: t + HOUR,
+			} as JournalEntry["signal"],
+			seenAt: t,
+			status: "open",
+			r: null,
+			note: "",
+		};
+		const r = await runOnce(
+			{
+				...EMPTY_STATE,
+				journal: [openEntry],
+				sent: ["welcome:4", "sig:x"],
+				lastDaily: damascusDate(t),
+			},
+			{
+				source: fakeSource(() => five),
+				quote: quoteAt(t),
+				now: () => (clockNow = t),
+				send: async (m: string) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["5m"],
+			},
+		);
+		expect(r.state.shockUntil).toBe(spike.closeTime + 1 + SHOCK_PAUSE_MS);
+		const alert = messages.find((m) => m.includes("⚡️")) as string;
+		expect(alert).toContain("⬆️ صعود");
+		expect(alert).toContain("لديك 1 إشارة مفتوحة");
+	});
+
+	it("explains a loss and summarises each tier in the daily report", () => {
+		const base = {
+			id: "l1",
+			signal: { ...openSignal("long", 1), tier: "yellow", grade: "B", pattern: "علم صاعد" },
+			seenAt: 0,
+			status: "loss",
+			r: -1,
+			note: "",
+			why: [{ key: "news", text: "خبر قوي أثناء الصفقة: CPI" }],
+		} as unknown as JournalEntry;
+		const text = resultText(base);
+		expect(text).toContain("🟡 فريم");
+		expect(text).toContain("الدرجة B");
+		expect(text).toContain("علم صاعد");
+		expect(text).toContain("<b>🔍 لماذا خسرت</b>\n• خبر قوي أثناء الصفقة: CPI");
+		const win = {
+			...base,
+			id: "w",
+			status: "win",
+			r: 2,
+			why: undefined,
+			signal: { ...base.signal, tier: undefined },
+		} as JournalEntry;
+		const daily = dailyReport({ ...EMPTY_STATE, journal: [base, win] }, now, null);
+		expect(daily).toContain("🟢 1 صفقة · نجاح 100%");
+		expect(daily).toContain("🟡 1 صفقة · نجاح 0%");
+		expect(daily).toContain("أكثر أسباب الخسارة: خبر اقتصادي (1)");
+		expect(dailyReport(EMPTY_STATE, now, null)).toContain("🟡 لا نتائج بعد");
+		const lessons = Array.from({ length: 20 }, (_, k) => ({
+			...base,
+			id: `k${k}`,
+			status: k < 10 ? "loss" : "win",
+			r: k < 10 ? -1 : 1,
+			why: [{ key: "mystery", text: "" }],
+			signal: {
+				...base.signal,
+				factors: k < 10 ? [{ key: "session", text: "x", weight: -1 }] : [],
+			},
+		})) as JournalEntry[];
+		const withLessons = dailyReport({ ...EMPTY_STATE, journal: lessons }, now, null);
+		expect(withLessons).toContain("دروس مطبّقة الآن: 1");
+		expect(withLessons).toContain("mystery (10)");
+	});
+
+	it("writes the context, the shock alert and the next release", () => {
+		const r = marketReport("1h", { "1h": history }, now);
+		expect(contextLines(r)[0]).toContain("الميل العام");
+		expect(contextLines(null)).toEqual([]);
+		const bare = { ...(r as NonNullable<typeof r>), levels: { above: [], below: [] } };
+		expect(contextLines(bare)).toHaveLength(2);
+		const down = shockText(
+			{ kind: "gap", index: 1, at: now, direction: "down", move: 12.5, atrMultiple: 4.2 },
+			[],
+		);
+		expect(down).toContain("⬇️ هبوط 12.50$ (4.2 ضعف");
+		expect(down).not.toContain("مفتوحة");
+		// CPI on 2027-01-13 at 08:30 New York = 13:30 UTC.
+		expect(eventSoon(Date.UTC(2027, 0, 13, 11))).toContain("16:30");
+		expect(eventSoon(Date.UTC(2027, 0, 20, 11))).toBeNull();
+	});
+
+	it("can send a 🟡 pattern signal when one is graded A or B", async () => {
+		// Find a candle of the fixture where a 15m-style reading sends a setup on 1h.
+		let found: number | null = null;
+		for (let k = 1600; k < all.length && found === null; k++) {
+			const c = all.slice(0, k);
+			const t = (c.at(-1) as Candle).closeTime + 1;
+			const rep = marketReport(
+				"1h",
+				{
+					"5m": c.slice(-300),
+					"15m": c.slice(-300),
+					"1h": c.slice(-600),
+					"4h": c.slice(-300),
+					"1d": c.slice(-120),
+				},
+				t,
+			);
+			const rd = readPatterns({
+				candles: c.slice(-1500),
+				tf: "1h",
+				stepMs: HOUR,
+				costs: brokerCosts(quoteAt(t), t),
+				maxBars: 24,
+				report: rep,
+			});
+			if (rd.setups.some((s) => s.send)) found = k;
+		}
+		expect(found).not.toBeNull();
+		const c = all.slice(0, found as number);
+		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
+		const r = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(t) },
+			{
+				source: fakeSource(() => c),
+				quote: quoteAt(t),
+				now: () => (clockNow = t),
+				send: async () => true,
+				timeframes: ["1h"],
+			},
+		);
+		const yellow = r.state.journal.find((e) => e.signal.tier === "yellow");
+		expect(yellow?.signal.pattern).toBeTruthy();
+		expect(r.state.decisions["1h"]?.reason).toContain("🟡");
+	});
+});
+
+/** Fields of an open signal used by the exposure and guard tests. */
+function openSignal(side: "long" | "short", k: number) {
+	const t = Date.UTC(2026, 10, 30, 12) + k * 60_000;
+	return {
+		strategy: "trend_pullback" as const,
+		strategyVersion: "1.0.0",
+		side,
+		index: 0,
+		issuedAt: t - 1,
+		reference: 4000,
+		entryZone: [3999, 4001] as [number, number],
+		stop: 3990,
+		target: 4020,
+		rr: 2,
+		atr: 5,
+		regime: "strong_uptrend" as const,
+		reasons: [],
+		expiresAt: t + HOUR,
+	};
+}

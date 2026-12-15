@@ -68,9 +68,24 @@ describe("guardState", () => {
 		expect(s).toMatchObject({
 			active: true,
 			rule: "streak",
-			until: WED + 3 * HOUR + GUARD.breakMs,
+			// No recorded fill: the last loss counts at its expiry, one hour after issue.
+			until: WED + 4 * HOUR + GUARD.breakMs,
 		});
-		expect(guardState(j, WED + 3 * HOUR + GUARD.breakMs)).toEqual({ active: false });
+		expect(guardState(j, WED + 4 * HOUR + GUARD.breakMs)).toEqual({ active: false });
+	});
+
+	it("counts a loss on the day the trade closed, not the day it was issued", () => {
+		// Seven 1R losses issued on Tuesday evening, all stopped out on Wednesday morning.
+		const j = Array.from({ length: 7 }, (_, k) => {
+			const e = entry(WED - 2 * HOUR + k * 60_000, -1);
+			const exitTime = WED + HOUR + k * 60_000 - 1;
+			return {
+				...e,
+				fill: { entryTime: 0, entryPrice: 100, exitBarOpen: 0, exitTime, exitPrice: 90 },
+			};
+		});
+		expect(guardStats(j, WED + 12 * HOUR).todayPct).toBeCloseTo(-0.035, 6);
+		expect(guardState(j, WED + 12 * HOUR)).toMatchObject({ active: true, rule: "daily" });
 	});
 
 	it("stops for the day after a 3% daily loss", () => {
@@ -100,5 +115,20 @@ describe("guardState", () => {
 		const now = start + 44 * 26 * HOUR;
 		expect(guardState(j, now)).toMatchObject({ active: true, rule: "drawdown", until: null });
 		expect(guardState(j, now, now)).toEqual({ active: false });
+	});
+});
+
+describe("exposureBlock", () => {
+	it("caps total open risk across timeframes and refuses opposite trades", async () => {
+		const { exposureBlock, EXPOSURE } = await import("../../src/app/risk-guard");
+		const now = WED + 2 * HOUR;
+		const open = entry(WED + HOUR, null);
+		expect(exposureBlock([], "long", now)).toBeNull();
+		expect(exposureBlock([open], "long", now)).toBeNull();
+		expect(exposureBlock([open, entry(WED + HOUR + 1, null)], "long", now)).toContain("الحد");
+		expect(exposureBlock([open], "short", now)).toContain("المعاكس");
+		// Closed and stale entries do not count.
+		expect(exposureBlock([entry(WED, -1), entry(WED, -1)], "short", now)).toBeNull();
+		expect(exposureBlock([open], "short", WED + HOUR + EXPOSURE.staleMs)).toBeNull();
 	});
 });
