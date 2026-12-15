@@ -10,6 +10,12 @@ import type { BrokerQuote } from "../data/source";
 
 export const MAX_BARS_PER_BATCH = 1000;
 
+/** Gold under the names brokers use: XAUUSD, XAUUSD.m, XAUUSDm, GOLD, GOLD#. */
+const GOLD_SYMBOL = /^(XAU|GOLD)/i;
+
+/** A historical close may be at most 5x away from today's price (gold was ~$1,050 in 2015). */
+const MIN_HISTORY_RATIO = 0.2;
+
 const bar = z.tuple([
 	z.number().int().positive(), // open time, UTC seconds
 	z.number().positive(),
@@ -62,6 +68,11 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 	if (!p.success)
 		return { ok: false, error: `bad payload: ${p.error.issues[0]?.message ?? "invalid"}` };
 	const d = p.data;
+	if (!GOLD_SYMBOL.test(d.symbol))
+		return {
+			ok: false,
+			error: `symbol ${d.symbol} is not gold: attach SamaFeed to the XAUUSD chart`,
+		};
 	if (d.ask < d.bid) return { ok: false, error: "ask below bid" };
 	const quoteAt = d.time * 1000;
 	if (Math.abs(quoteAt - now) > 10 * 60_000)
@@ -82,8 +93,10 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 			return { ok: false, error: `invalid OHLC at ${t}` };
 		// A closed bar cannot end in the future.
 		if (ms + step > now + 60_000) return { ok: false, error: `bar at ${t} has not closed yet` };
-		// Same instrument as the quote: within 20% of the price.
-		if (Math.abs(close / d.bid - 1) > 0.2)
+		// History can span years (3000 daily bars), so this is only a sanity range around the
+		// quote: it catches a wrong instrument or a broken price, not ordinary gold moves.
+		const ratio = close / d.bid;
+		if (ratio < MIN_HISTORY_RATIO || ratio > 1 / MIN_HISTORY_RATIO)
 			return { ok: false, error: `bar at ${t} is far from the current price` };
 		rows.push({ tf: d.tf, open_time: ms, open, high, low, close, volume });
 	}

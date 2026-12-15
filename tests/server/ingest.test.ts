@@ -40,6 +40,9 @@ describe("parseIngest", () => {
 			NOW,
 		);
 		expect(h4.ok).toBe(true);
+		// Months-old history far from today's price is still gold: accepted.
+		expect(parseIngest({ ...base, bars: [[T, 2600, 2610, 2590, 2605, 1]] }, NOW).ok).toBe(true);
+		expect(parseIngest({ ...base, symbol: "GOLD#" }, NOW).ok).toBe(true);
 	});
 
 	it("refuses anything doubtful, with a reason", () => {
@@ -55,6 +58,8 @@ describe("parseIngest", () => {
 		expect(bad({ bars: [[T, 3666, 3668, 3669, 3667, 1]] })).toContain("invalid OHLC");
 		expect(bad({ bars: [[T + 600, 3666, 3668, 3665, 3667, 1]] })).toContain("not closed");
 		expect(bad({ bars: [[T, 1, 1.2, 0.9, 1, 1]] })).toContain("far from");
+		expect(bad({ bars: [[T, 20000, 20001, 19999, 20000, 1]] })).toContain("far from");
+		expect(bad({ symbol: "EURUSD" })).toContain("not gold");
 		expect(
 			bad({ bars: Array.from({ length: MAX_BARS_PER_BATCH + 1 }, () => base.bars[0]) }),
 		).toContain("bad payload");

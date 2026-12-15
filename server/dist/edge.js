@@ -1014,6 +1014,8 @@ function publicView(state, now, updatedAt, quote) {
 // src/server/ingest.ts
 import { z as z3 } from "npm:zod@4.6.7";
 var MAX_BARS_PER_BATCH = 1e3;
+var GOLD_SYMBOL = /^(XAU|GOLD)/i;
+var MIN_HISTORY_RATIO = 0.2;
 var bar = z3.tuple([
   z3.number().int().positive(),
   // open time, UTC seconds
@@ -1040,6 +1042,11 @@ function parseIngest(raw, now) {
   if (!p.success)
     return { ok: false, error: `bad payload: ${p.error.issues[0]?.message ?? "invalid"}` };
   const d = p.data;
+  if (!GOLD_SYMBOL.test(d.symbol))
+    return {
+      ok: false,
+      error: `symbol ${d.symbol} is not gold: attach SamaFeed to the XAUUSD chart`
+    };
   if (d.ask < d.bid) return { ok: false, error: "ask below bid" };
   const quoteAt = d.time * 1e3;
   if (Math.abs(quoteAt - now) > 10 * 6e4)
@@ -1059,7 +1066,8 @@ function parseIngest(raw, now) {
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low)
       return { ok: false, error: `invalid OHLC at ${t}` };
     if (ms + step > now + 6e4) return { ok: false, error: `bar at ${t} has not closed yet` };
-    if (Math.abs(close / d.bid - 1) > 0.2)
+    const ratio = close / d.bid;
+    if (ratio < MIN_HISTORY_RATIO || ratio > 1 / MIN_HISTORY_RATIO)
       return { ok: false, error: `bar at ${t} is far from the current price` };
     rows.push({ tf: d.tf, open_time: ms, open, high, low, close, volume });
   }
