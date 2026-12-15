@@ -22,6 +22,8 @@ declare const Deno: {
 	env: { get(name: string): string | undefined };
 	serve(handler: (req: Request) => Promise<Response>): void;
 };
+/** Supabase's runtime: keeps a promise running after the response has been sent. */
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
 const CORS = { "access-control-allow-origin": "*", "cache-control": "no-store" };
 const json = (body: unknown, status = 200) =>
@@ -199,51 +201,60 @@ Deno.serve(async (req) => {
 		}
 		// A heartbeat without candles needs no analysis.
 		if (!stored) return json({ ok: true, stored });
+		// The EA waits for this answer (MT4's WebRequest blocks it): answer at once and analyse
+		// in the background, so a slow analysis can never stop the feed.
+		if (typeof EdgeRuntime !== "undefined") {
+			EdgeRuntime.waitUntil(analyse().catch(() => undefined));
+			return json({ ok: true, stored, queued: true });
+		}
 	}
+	return json(await analyse());
 
-	// One run at a time: take the lease, or leave the work to the run that holds it.
-	const nowIso = new Date().toISOString();
-	const lease = await patchState(
-		{ lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
-		`&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`,
-	);
-	const held = (await lease.json()) as Row[];
-	if (held.length === 0) return json({ ok: true, stored, busy: true });
-	// The state as it is NOW, under the lease: the copy read at the start of this request may
-	// be older than the state a run saved meanwhile (that would resend its messages).
-	const current = held[0] as Row;
-
-	// Each message key is claimed in its own table before sending: the primary key makes the
-	// claim atomic, so a message cannot go out twice even across overlapping or crashed runs.
-	const claim = async (k: string): Promise<boolean> => {
-		const res = await rest("sama_sent", {
-			method: "POST",
-			headers: { prefer: "resolution=ignore-duplicates,return=representation" },
-			body: JSON.stringify({ key: k }),
-		});
-		// If the claim cannot be recorded, fall back to the state list rather than stay silent.
-		if (!res.ok) return true;
-		return ((await res.json()) as unknown[]).length > 0;
-	};
-	const release = async (k: string): Promise<void> => {
-		await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
-	};
-
-	const result = await runOnce(
-		{ ...parseState(current.state), settings: parseSettings(current.settings) },
-		{ source, quote, now: () => Date.now(), send, claim, release },
-	);
-	// Keep the claims table small: keys older than 30 days can never be sent again anyway.
-	if (Math.random() < 0.02)
-		await rest(
-			`sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 86_400_000).toISOString())}`,
-			{ method: "DELETE" },
+	async function analyse(): Promise<Record<string, unknown>> {
+		// One run at a time: take the lease, or leave the work to the run that holds it.
+		const nowIso = new Date().toISOString();
+		const lease = await patchState(
+			{ lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
+			`&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`,
 		);
-	await patchState({
-		state: result.state,
-		last_log: result.log,
-		updated_at: new Date().toISOString(),
-		lease_until: null,
-	});
-	return json({ ok: true, stored, log: result.log });
+		const held = (await lease.json()) as Row[];
+		if (held.length === 0) return { ok: true, stored, busy: true };
+		// The state as it is NOW, under the lease: the copy read at the start of this request may
+		// be older than the state a run saved meanwhile (that would resend its messages).
+		const current = held[0] as Row;
+
+		// Each message key is claimed in its own table before sending: the primary key makes the
+		// claim atomic, so a message cannot go out twice even across overlapping or crashed runs.
+		const claim = async (k: string): Promise<boolean> => {
+			const res = await rest("sama_sent", {
+				method: "POST",
+				headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+				body: JSON.stringify({ key: k }),
+			});
+			// If the claim cannot be recorded, fall back to the state list rather than stay silent.
+			if (!res.ok) return true;
+			return ((await res.json()) as unknown[]).length > 0;
+		};
+		const release = async (k: string): Promise<void> => {
+			await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
+		};
+
+		const result = await runOnce(
+			{ ...parseState(current.state), settings: parseSettings(current.settings) },
+			{ source, quote, now: () => Date.now(), send, claim, release },
+		);
+		// Keep the claims table small: keys older than 30 days can never be sent again anyway.
+		if (Math.random() < 0.02)
+			await rest(
+				`sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 86_400_000).toISOString())}`,
+				{ method: "DELETE" },
+			);
+		await patchState({
+			state: result.state,
+			last_log: result.log,
+			updated_at: new Date().toISOString(),
+			lease_until: null,
+		});
+		return { ok: true, stored, log: result.log };
+	}
 });

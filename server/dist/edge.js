@@ -3261,41 +3261,48 @@ Deno.serve(async (req) => {
       });
     }
     if (!stored) return json({ ok: true, stored });
+    if (typeof EdgeRuntime !== "undefined") {
+      EdgeRuntime.waitUntil(analyse().catch(() => void 0));
+      return json({ ok: true, stored, queued: true });
+    }
   }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const lease = await patchState(
-    { lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
-    `&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`
-  );
-  const held = await lease.json();
-  if (held.length === 0) return json({ ok: true, stored, busy: true });
-  const current = held[0];
-  const claim = async (k) => {
-    const res = await rest("sama_sent", {
-      method: "POST",
-      headers: { prefer: "resolution=ignore-duplicates,return=representation" },
-      body: JSON.stringify({ key: k })
-    });
-    if (!res.ok) return true;
-    return (await res.json()).length > 0;
-  };
-  const release = async (k) => {
-    await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
-  };
-  const result = await runOnce(
-    { ...parseState(current.state), settings: parseSettings(current.settings) },
-    { source, quote, now: () => Date.now(), send, claim, release }
-  );
-  if (Math.random() < 0.02)
-    await rest(
-      `sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 864e5).toISOString())}`,
-      { method: "DELETE" }
+  return json(await analyse());
+  async function analyse() {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const lease = await patchState(
+      { lease_until: new Date(Date.now() + LEASE_MS).toISOString() },
+      `&or=(lease_until.is.null,lease_until.lt.${encodeURIComponent(nowIso)})`
     );
-  await patchState({
-    state: result.state,
-    last_log: result.log,
-    updated_at: (/* @__PURE__ */ new Date()).toISOString(),
-    lease_until: null
-  });
-  return json({ ok: true, stored, log: result.log });
+    const held = await lease.json();
+    if (held.length === 0) return { ok: true, stored, busy: true };
+    const current = held[0];
+    const claim = async (k) => {
+      const res = await rest("sama_sent", {
+        method: "POST",
+        headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+        body: JSON.stringify({ key: k })
+      });
+      if (!res.ok) return true;
+      return (await res.json()).length > 0;
+    };
+    const release = async (k) => {
+      await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
+    };
+    const result = await runOnce(
+      { ...parseState(current.state), settings: parseSettings(current.settings) },
+      { source, quote, now: () => Date.now(), send, claim, release }
+    );
+    if (Math.random() < 0.02)
+      await rest(
+        `sama_sent?at=lt.${encodeURIComponent(new Date(Date.now() - 30 * 864e5).toISOString())}`,
+        { method: "DELETE" }
+      );
+    await patchState({
+      state: result.state,
+      last_log: result.log,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString(),
+      lease_until: null
+    });
+    return { ok: true, stored, log: result.log };
+  }
 });
