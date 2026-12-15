@@ -71,11 +71,12 @@ describe("messages", () => {
 			issued: "الاثنين 15:00",
 			expires: "الاثنين 16:00",
 		});
-		expect(text).toContain("📈 شراء");
+		expect(text.split("\n")[0]).toBe("🚨 <b>إشارة دخول: شراء 📈 الذهب</b>");
+		expect(text).toContain("احتمال النجاح: غير محسوب بعد (التعادل يحتاج 33%)");
 		expect(text).not.toContain("معها");
 		// Until the strategy passes on real data, every signal says it is experimental.
 		expect(text).toContain("إشارة تجريبية");
-		expect(text).toContain("<code>4173.75 – 4183.75</code>");
+		expect(text).toContain("ادخل الآن بين <code>4173.75</code> و <code>4183.75</code>");
 		expect(text).toContain("<code>4163.75</code>");
 		expect(text).toContain("1:2.00");
 		expect(text).toContain("&lt;قوي&gt;");
@@ -91,7 +92,7 @@ describe("messages", () => {
 			issued: "a",
 			expires: "b",
 		});
-		expect(short).toContain("📉 بيع");
+		expect(short).toContain("بيع 📉");
 	});
 
 	it("shows the tier, grade, reasons for and against, and the market context", () => {
@@ -117,13 +118,12 @@ describe("messages", () => {
 			expires: "b",
 			context: ["الجلسة: لندن"],
 		});
-		expect(text).toContain("🟡 إشارة متوسطة الثقة");
-		expect(text).toContain("B · جيدة");
+		expect(text).toContain("🟡 متوسطة الثقة · الدرجة B جيدة");
 		expect(text).toContain("قمة مزدوجة");
-		expect(text).toContain("<b>✅ معها</b>\n• الفريمات الأكبر معك");
-		expect(text).toContain("<b>⚠️ ضدها</b>\n• جلسة سيولة ضعيفة");
-		expect(text).toContain("<i>عينة صغيرة</i>");
-		expect(text).toContain("<b>السياق</b>\nالجلسة: لندن");
+		expect(text).toContain("<b>لماذا؟</b>\n✅ الفريمات الأكبر معك\n⚠️ جلسة سيولة ضعيفة");
+		expect(text).toContain("<blockquote expandable>");
+		expect(text).toContain("• عينة صغيرة");
+		expect(text).toContain("الجلسة: لندن");
 		expect(
 			signalMessage({
 				signal: { ...SIG, tier: "green" },
@@ -136,7 +136,7 @@ describe("messages", () => {
 				issued: "",
 				expires: "",
 			}),
-		).toContain("🟢 إشارة رئيسية");
+		).toContain("🟢 رئيسية");
 	});
 	it("formats results", () => {
 		expect(resultMessage({ side: "long", timeframe: "ساعة", status: "ربح", r: 1.5 })).toContain(

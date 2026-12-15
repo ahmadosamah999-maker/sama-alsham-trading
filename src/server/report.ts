@@ -48,38 +48,106 @@ export function patternLine(p: PatternView): string {
 	return parts.join(" · ");
 }
 
-export function reportText(r: MarketReport, waitingFor: string | null): string {
+export interface Plan {
+	/** Why there is no entry right now, in plain words. */
+	readonly reason: string;
+	/** "If X happens, then buy/sell": at most two, nearest first. */
+	readonly scenarios: ReadonlyArray<string>;
+	/** One sentence: what the market is most likely doing. */
+	readonly view: string;
+}
+
+const TREND_AR = { up: "صاعدة", down: "هابطة", range: "عرضية" } as const;
+const TREND_M = { up: "صاعد", down: "هابط", range: "عرضي" } as const;
+
+/**
+ * The plan for the next candles, from the report alone: why there is no entry now, which
+ * price would make one, and a one-line reading. Every number comes from the report.
+ */
+export function planOf(r: MarketReport): Plan {
+	const own = r.trends.find((t) => t.tf === r.tf);
+	const big = r.bias >= 20 ? "up" : r.bias <= -20 ? "down" : "range";
+	let reason: string;
+	if (r.volatility === "high") reason = "التذبذب مرتفع: الحركة عشوائية والسبريد أوسع";
+	else if (own && own.trend !== "range" && big !== "range" && own.trend !== big)
+		reason = `الفريمات متعارضة: ${TF_TITLE[r.tf]} ${TREND_AR[own.trend]} والفريمات الأكبر ${TREND_AR[big]}`;
+	else if (big === "range" && (!own || own.trend === "range"))
+		reason = "لا اتجاه واضح: السوق يتذبذب بين الدعم والمقاومة";
+	else
+		reason = `الاتجاه ${TREND_M[big === "range" ? (own?.trend ?? "range") : big]}، لكن لا نقطة دخول جيدة الآن: الدخول المتأخر يضعف العائد`;
+
+	const scenarios: string[] = [];
+	const tfName = TF_TITLE[r.tf];
+	for (const p of r.patterns ?? []) {
+		if (p.stage !== "forming" || p.trigger === null || p.side === "neutral") continue;
+		const odds = p.prior ? ` · نجح تاريخياً ${Math.round((100 * p.prior[1]) / p.prior[0])}%` : "";
+		scenarios.push(
+			`${p.side === "long" ? "🟢 شراء" : "🔴 بيع"} إذا أغلقت شمعة ${tfName} ${p.side === "long" ? "فوق" : "تحت"} <code>${p.trigger.toFixed(2)}</code> (${fmt.esc(p.label)})${p.target !== null ? ` · الهدف ${p.target.toFixed(2)}` : ""}${odds}`,
+		);
+		if (scenarios.length === 2) break;
+	}
+	const res = r.levels.above[0];
+	const sup = r.levels.below[0];
+	if (scenarios.length === 0) {
+		if (res && res.price - r.price <= 2 * r.atr)
+			scenarios.push(
+				`🟢 شراء إذا أغلقت شمعة ${tfName} فوق المقاومة <code>${res.price.toFixed(2)}</code>`,
+			);
+		if (sup && r.price - sup.price <= 2 * r.atr)
+			scenarios.push(
+				`🔴 بيع إذا أغلقت شمعة ${tfName} تحت الدعم <code>${sup.price.toFixed(2)}</code>`,
+			);
+	}
+
+	const range = res && sup ? ` بين ${sup.price.toFixed(2)} و${res.price.toFixed(2)}` : "";
+	const view =
+		big === "up"
+			? `الضغط للأعلى أقوى${r.structure.structure === "downtrend" ? " رغم القمم الهابطة" : ""}: الأفضل البحث عن شراء عند الارتداد، لا عن بيع.`
+			: big === "down"
+				? `الضغط للأسفل أقوى${r.structure.structure === "uptrend" ? " رغم القيعان الصاعدة" : ""}: الأفضل البحث عن بيع عند الارتداد، لا عن شراء.`
+				: `الأرجح استمرار التذبذب${range} حتى يُكسر أحد الطرفين بإغلاق واضح.`;
+	return { reason, scenarios, view };
+}
+
+/**
+ * The market report as a Telegram message (HTML). The first line says what to do (here:
+ * no entry, or a signal is out); then the plan in plain words; the technical details sit in
+ * a folded quote for those who want them.
+ */
+export function reportText(r: MarketReport, signalSent = false): string {
+	const plan = planOf(r);
 	const lines = [
-		`<b>📊 تحليل الذهب · فريم ${TF_TITLE[r.tf]}</b>`,
-		`${fmt.esc(fmt.dateTimeSec(r.at + 1))} · السعر <code>${r.price.toFixed(2)}</code>`,
+		signalSent
+			? `📊 <b>تحليل الذهب · ${TF_TITLE[r.tf]}</b> · أُرسلت إشارة دخول`
+			: `📊 <b>تحليل الذهب · ${TF_TITLE[r.tf]} · ⏸ لا دخول الآن</b>`,
+		`السعر <code>${r.price.toFixed(2)}</code> · ${fmt.esc(fmt.dateTimeSec(r.at + 1))}`,
 		"",
-		`<b>${biasLabel(r.bias)}</b> (${r.bias >= 0 ? "+" : ""}${r.bias})`,
+		...(signalSent ? [] : [`<b>السبب:</b> ${fmt.esc(plan.reason)}`]),
+		...(plan.scenarios.length ? ["", "<b>متى ندخل؟</b>", ...plan.scenarios] : []),
+		"",
+		`🤖 <b>قراءة الذكاء الاصطناعي:</b> ${fmt.esc(plan.view)}`,
+		`الاتجاه العام: ${biasLabel(r.bias)} (${r.bias >= 0 ? "+" : ""}${r.bias})`,
+		...(r.levels.above[0]
+			? [`المقاومة القريبة: <code>${r.levels.above[0].price.toFixed(2)}</code>`]
+			: []),
+		...(r.levels.below[0]
+			? [`الدعم القريب: <code>${r.levels.below[0].price.toFixed(2)}</code>`]
+			: []),
+		...(r.events.length
+			? [
+					`⚠️ خبر قوي: ${r.events.map((e) => `${fmt.esc(e.title)} ${fmt.esc(fmt.dateTime(e.at))}`).join("، ")}`,
+				]
+			: []),
+	];
+	const details = [
 		r.trends.map((t) => `${TF_SHORT[t.tf]} ${arrow(t)}${t.strong ? "" : "؟"}`).join("  "),
 		`الهيكل: ${fmt.esc(r.structure.label)}`,
-		"",
-		"<b>المقاومات</b>",
-		...(r.levels.above.length
-			? r.levels.above.map((l) => `↑ ${levelLine(l, r.price, r.atr)}`)
-			: ["↑ لا مقاومة قريبة واضحة"]),
-		"<b>الدعوم</b>",
-		...(r.levels.below.length
-			? r.levels.below.map((l) => `↓ ${levelLine(l, r.price, r.atr)}`)
-			: ["↓ لا دعم قريب واضح"]),
-		"",
-		`التذبذب: ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$)`,
-		`الجلسة: ${SESSION_AR[r.session]}`,
-		r.events.length
-			? `⚠️ خبر قوي خلال 24 ساعة: ${r.events.map((e) => `${fmt.esc(e.title)} ${fmt.esc(fmt.dateTime(e.at))}`).join("، ")}`
-			: "لا أخبار قوية خلال 24 ساعة.",
+		...r.levels.above.map((l) => `↑ ${levelLine(l, r.price, r.atr)}`),
+		...r.levels.below.map((l) => `↓ ${levelLine(l, r.price, r.atr)}`),
+		`التذبذب: ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$) · الجلسة: ${SESSION_AR[r.session]}`,
+		...(r.patterns ?? []).map(patternLine),
+		"؟ = اتجاه ضعيف. «تاريخياً» = على الذهب 2019–2022 بعد التكاليف.",
 	];
-	if (r.patterns?.length) {
-		lines.push("", "<b>الأنماط</b>");
-		for (const p of r.patterns) lines.push(patternLine(p));
-	}
-	if (waitingFor) lines.push("", `<b>ماذا ننتظر:</b> ${fmt.esc(waitingFor)}`);
-	lines.push(
-		"",
-		"<i>؟ = اتجاه ضعيف (ADX أقل من 25). «تاريخياً» = سجل النمط على الذهب 2019–2022 بعد التكاليف. كل الأرقام من شموع وسيطك المغلقة.</i>",
-	);
+	lines.push("", `<blockquote expandable>${details.join("\n")}</blockquote>`);
 	return lines.join("\n");
 }

@@ -74,45 +74,63 @@ export interface SignalMessageInput {
 }
 
 const TIER_AR = {
-	green: "🟢 إشارة رئيسية",
-	yellow: "🟡 إشارة متوسطة الثقة (نمط فني)",
+	green: "🟢 رئيسية",
+	yellow: "🟡 متوسطة الثقة",
 } as const;
-const GRADE_AR = { A: "A · قوية", B: "B · جيدة", C: "C · ضعيفة" } as const;
+const GRADE_AR = { A: "A قوية", B: "B جيدة", C: "C ضعيفة" } as const;
 
-/** The signal as a Telegram message (HTML parse mode). */
+/** Win rate needed to break even at this reward/risk (before costs). */
+export const breakEven = (rr: number) => 1 / (1 + rr);
+
+/**
+ * The signal as a Telegram message (HTML). What to do comes first, in plain words, so the
+ * notification preview alone says it: buy or sell, where, stop, target, the estimated chance.
+ * The why follows in short lines; the technical details sit in a folded quote.
+ */
 export function signalMessage(m: SignalMessageInput): string {
 	const s = m.signal;
-	const side = s.side === "long" ? "📈 شراء" : "📉 بيع";
+	const buy = s.side === "long";
 	const pros = (s.factors ?? []).filter((f) => f.weight > 0);
 	const cons = (s.factors ?? []).filter((f) => f.weight < 0);
 	const notes = (s.factors ?? []).filter((f) => f.weight === 0);
-	return [
-		`<b>سما الشام · ذهب XAUUSD</b>`,
-		...(s.tier ? [`<b>${TIER_AR[s.tier]}</b>`] : []),
-		`<b>${side}</b> · فريم ${escapeHtml(m.timeframe)}${s.grade ? ` · الدرجة <b>${GRADE_AR[s.grade]}</b>` : ""}`,
-		...(STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`]),
-		`${escapeHtml(s.pattern ?? m.strategy)}`,
-		"",
-		`منطقة الدخول: <code>${escapeHtml(m.zone[0])} – ${escapeHtml(m.zone[1])}</code>`,
-		`وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
-		`الهدف: <code>${escapeHtml(m.target)}</code>`,
-		`العائد/المخاطرة: <code>1:${s.rr.toFixed(2)}</code>`,
-		`الأسعار: ${escapeHtml(m.platform)}`,
-		...(m.size ? [`حجم الصفقة: ${escapeHtml(m.size)}`] : []),
-		"",
-		"<b>الأسباب</b>",
+	const odds = s.odds
+		? `🤖 احتمال النجاح المقدّر: <b>${Math.round(s.odds.p * 100)}%</b> (من ${s.odds.n} صفقة سابقة؛ التعادل يحتاج ${Math.round(breakEven(s.rr) * 100)}%)`
+		: `🤖 احتمال النجاح: غير محسوب بعد (التعادل يحتاج ${Math.round(breakEven(s.rr) * 100)}%)`;
+	const details = [
+		`${escapeHtml(s.pattern ?? m.strategy)} · فريم ${escapeHtml(m.timeframe)}`,
+		`العائد/المخاطرة 1:${s.rr.toFixed(2)}`,
 		...s.reasons.map((r) => `• ${escapeHtml(r)}`),
-		...(pros.length ? ["", "<b>✅ معها</b>", ...pros.map((f) => `• ${escapeHtml(f.text)}`)] : []),
-		...(cons.length ? ["", "<b>⚠️ ضدها</b>", ...cons.map((f) => `• ${escapeHtml(f.text)}`)] : []),
-		...notes.map((f) => `<i>${escapeHtml(f.text)}</i>`),
-		...(m.context?.length ? ["", "<b>السياق</b>", ...m.context.map((c) => escapeHtml(c))] : []),
-		"",
+		...notes.map((f) => `• ${escapeHtml(f.text)}`),
+		...(m.context ?? []).map((c) => escapeHtml(c)),
+		`الأسعار: ${escapeHtml(m.platform)}`,
 		`أُغلقت شمعة الإشارة: ${escapeHtml(m.issued)}`,
-		...(m.sent ? [`أُرسلت الرسالة: ${escapeHtml(m.sent)}`] : []),
-		`ادخل الآن بسعر السوق، صالحة حتى: ${escapeHtml(m.expires)}`,
-		`تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.`,
+		...(m.sent ? [`أُرسلت: ${escapeHtml(m.sent)}`] : []),
+		"تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.",
+	];
+	return [
+		`🚨 <b>إشارة دخول: ${buy ? "شراء 📈" : "بيع 📉"} الذهب</b>`,
+		[
+			s.tier ? TIER_AR[s.tier] : "",
+			s.grade ? `الدرجة ${GRADE_AR[s.grade]}` : "",
+			`فريم ${escapeHtml(m.timeframe)}`,
+		]
+			.filter(Boolean)
+			.join(" · "),
 		"",
-		"<i>تحليل احتمالي وليس ضماناً للربح. خاطر بـ 0.5% إلى 1% من رصيدك كحد أقصى.</i>",
+		`▶️ ادخل الآن بين <code>${escapeHtml(m.zone[0])}</code> و <code>${escapeHtml(m.zone[1])}</code>`,
+		`🛑 وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
+		`🎯 الهدف: <code>${escapeHtml(m.target)}</code>`,
+		odds,
+		...(m.size ? [`💰 الحجم: ${escapeHtml(m.size)}`] : []),
+		`⏳ صالحة حتى ${escapeHtml(m.expires)}`,
+		"",
+		"<b>لماذا؟</b>",
+		...pros.map((f) => `✅ ${escapeHtml(f.text)}`),
+		...cons.map((f) => `⚠️ ${escapeHtml(f.text)}`),
+		...(pros.length + cons.length ? [] : [`• ${escapeHtml(s.reasons[0] ?? m.strategy)}`]),
+		"",
+		`<blockquote expandable>${details.join("\n")}</blockquote>`,
+		...(STRATEGY_STATUS.accepted ? [] : [`<i>${escapeHtml(STRATEGY_STATUS.warning)}</i>`]),
 	].join("\n");
 }
 

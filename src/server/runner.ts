@@ -297,9 +297,8 @@ export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): s
 	const r = e.r ?? 0;
 	const tier = e.signal.tier === "yellow" ? "🟡 " : e.signal.tier === "green" ? "🟢 " : "";
 	const lines = [
-		`${RESULT_ICON[e.status]} <b>نتيجة إشارة ${side}</b> · ${tier}فريم ${fmt.esc(tfAr)}${e.signal.grade ? ` · الدرجة ${e.signal.grade}` : ""}`,
-		...(e.signal.pattern ? [fmt.esc(e.signal.pattern)] : []),
-		`${STATUS_AR[e.status]}: <b>${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b>`,
+		`${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b> · نتيجة إشارة ${side}`,
+		`${tier}فريم ${fmt.esc(tfAr)}${e.signal.grade ? ` · الدرجة ${e.signal.grade}` : ""}${e.signal.pattern ? ` · ${fmt.esc(e.signal.pattern)}` : ""}`,
 	];
 	const f = e.fill;
 	if (f) {
@@ -529,7 +528,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const step = INTERVALS[tf];
 			const report = marketReport(tf, set, now);
 			const d = snap.decision;
-			if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, report, learned, soon));
+			if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
 			const last = snap.candles.at(-1) as (typeof snap.candles)[number];
 			// The live filters that apply to every signal: weekend, daily break, news.
 			const quiet =
@@ -594,7 +593,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		// Only a report written for this very candle (an older one would be stale).
 		if (r && r.at === decisions[tf]?.at) {
 			const d = decisions[tf];
-			await deliver(`rep:${tf}:${r.at}`, reportText(r, d && d.kind !== "signal" ? d.reason : null));
+			await deliver(`rep:${tf}:${r.at}`, reportText(r, d?.kind === "signal"));
 		}
 	}
 	const guard = guardState(journal, now);

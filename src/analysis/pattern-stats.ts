@@ -1,10 +1,11 @@
 import { type Costs, resolveSignal } from "../backtest/outcome";
 import { wilson } from "../backtest/stats";
 import type { Candle } from "../core/types";
-import { atr } from "../indicators";
+import { atr, ema } from "../indicators";
 import { type CandlePattern, candlePatternsAt } from "./candle-patterns";
 import { type ChartPattern, chartPatternsAt } from "./chart-patterns";
 import type { Signal } from "./decide";
+import { momentumAt } from "./momentum";
 import { knownAt, type Pivot, zigzag } from "./zigzag";
 
 /**
@@ -80,18 +81,32 @@ export interface PatternStat {
 	readonly expectancyR: number;
 }
 
+/** Series computed once per history and shared by every bar's reading. */
+export interface Series {
+	readonly atr: ReadonlyArray<number | null>;
+	readonly e21: ReadonlyArray<number | null>;
+	readonly e50: ReadonlyArray<number | null>;
+}
+
+export function seriesOf(candles: ReadonlyArray<Candle>): Series {
+	const closes = candles.map((c) => c.close);
+	return { atr: atr(candles, 14), e21: ema(closes, 21), e50: ema(closes, 50) };
+}
+
 /** Every pattern readable at each bar, with swings known at that bar. */
 export function patternsAt(
 	candles: ReadonlyArray<Candle>,
-	atrSeries: ReadonlyArray<number | null>,
+	series: Series,
 	pivots: ReadonlyArray<Pivot>,
 	i: number,
 ): AnyPattern[] {
-	const a = atrSeries[i];
+	const a = series.atr[i];
 	if (a == null) return [];
+	const known = knownAt(pivots, i);
 	return [
-		...candlePatternsAt(candles, atrSeries, i),
-		...chartPatternsAt(candles, knownAt(pivots, i), a, i),
+		...candlePatternsAt(candles, series.atr, i),
+		...chartPatternsAt(candles, known, a, i),
+		...momentumAt(candles, series.atr, series.e21, series.e50, known, i),
 	];
 }
 
@@ -102,12 +117,13 @@ export function patternStats(
 	costs: Costs,
 	maxBars: number,
 ): Map<string, PatternStat> {
-	const a = atr(candles, 14);
+	const series = seriesOf(candles);
+	const a = series.atr;
 	const pivots = zigzag(candles);
 	const results = new Map<string, { label: string; rs: number[] }>();
 	const seen = new Set<string>();
 	for (let i = 0; i < candles.length; i++) {
-		for (const p of patternsAt(candles, a, pivots, i)) {
+		for (const p of patternsAt(candles, series, pivots, i)) {
 			// A chart pattern stays "completed" for a few bars: trade its first completion only.
 			const id =
 				p.family === "chart" ? `${patternKey(p)}:${p.startIndex}` : `${patternKey(p)}:${i}`;

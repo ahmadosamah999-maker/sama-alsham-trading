@@ -135,7 +135,7 @@ describe("runOnce", () => {
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(messages[0]).toBe(WELCOME);
-		const sig = messages.find((m) => m.includes("سما الشام · ذهب"));
+		const sig = messages.find((m) => m.includes("إشارة دخول"));
 		expect(sig).toContain("سعر وسيطك في MT4");
 		expect(sig).toContain("0.30$");
 		expect(r1.state.journal).toHaveLength(1);
@@ -173,7 +173,7 @@ describe("runOnce", () => {
 			},
 		);
 		expect(r.state.reports["1h"]?.at).toBe(last.closeTime);
-		expect(messages.some((m) => m.includes("📊 تحليل الذهب · فريم ساعة"))).toBe(true);
+		expect(messages.some((m) => m.includes("📊 <b>تحليل الذهب · ساعة"))).toBe(true);
 		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);
 	});
 
@@ -275,7 +275,7 @@ describe("runOnce", () => {
 		expect(r1.log.some((l) => l.startsWith("send failed"))).toBe(true);
 		ok = true;
 		const r2 = await runOnce(r1.state, deps);
-		expect(sent.some((m) => m.includes("سما الشام · ذهب"))).toBe(true);
+		expect(sent.some((m) => m.includes("إشارة دخول"))).toBe(true);
 		expect(r2.state.sent.some((k) => k.startsWith("sig:"))).toBe(true);
 	});
 
@@ -406,7 +406,7 @@ describe("messages from journal entries", () => {
 
 	it("gives exact entry and exit, duration and dollars at the user's lot", () => {
 		const text = resultText(entry({ status: "win", r: 1.98, fill }), { balance: "10000" });
-		expect(text).toContain("✅ <b>نتيجة إشارة الشراء</b>");
+		expect(text).toContain("نتيجة إشارة الشراء");
 		expect(text).toContain("الدخول: <code>3680.15</code>");
 		expect(text).toContain("الخروج: <code>3700.00</code> · خلال الشمعة");
 		expect(text).toContain("المدة: 15 دقيقة");
@@ -432,8 +432,8 @@ describe("messages from journal entries", () => {
 			t + 4000,
 		);
 		expect(text).toContain("0.24$");
-		expect(text).toMatch(/أُرسلت الرسالة: .*\d\d:\d\d:\d\d/);
-		expect(text).toMatch(/حجم الصفقة: 0\.\d\d لوت/);
+		expect(text).toMatch(/أُرسلت: .*\d\d:\d\d:\d\d/);
+		expect(text).toMatch(/الحجم: 0\.\d\d لوت/);
 		expect(signalText(entry({}, { expiresAt: t + 7 }), "0.01")).toContain("أرسل /balance");
 	});
 
@@ -506,8 +506,8 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const e = r.state.journal[0] as JournalEntry;
 		expect(e.signal.tier).toBe("green");
 		expect(e.signal.grade).toMatch(/[ABC]/);
-		const text = r.messages.find((m) => m.includes("🟢 إشارة رئيسية")) as string;
-		expect(text).toContain("<b>السياق</b>");
+		const text = r.messages.find((m) => m.includes("🟢 رئيسية")) as string;
+		expect(text).toContain("احتمال النجاح المقدّر");
 		expect(text).toContain("الميل العام");
 		// The page's report carries the patterns of the candle.
 		expect(Array.isArray(r.state.reports["1h"]?.patterns)).toBe(true);
@@ -557,7 +557,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			release: async (k) => {
 				released.push(k);
 			},
-			send: async (m) => !m.includes("🟢 إشارة رئيسية"),
+			send: async (m) => !m.includes("🟢 رئيسية"),
 		});
 		// A report someone else already claimed is marked sent without sending it again.
 		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);

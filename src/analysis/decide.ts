@@ -44,6 +44,8 @@ export interface Signal {
 	readonly grade?: Grade | undefined;
 	/** Reasons for and against, with their weights (see analysis/grade). */
 	readonly factors?: ReadonlyArray<Factor> | undefined;
+	/** Estimated chance of reaching the target first, and how many past trades it rests on. */
+	readonly odds?: { readonly p: number; readonly n: number } | undefined;
 }
 
 export type Decision =

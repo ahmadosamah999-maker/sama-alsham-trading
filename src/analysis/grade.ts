@@ -3,8 +3,15 @@ import type { MarketReport } from "./market-report";
 import type { PriorRow } from "./pattern-prior";
 import { MIN_PRIOR_EXPECTANCY, MIN_PRIOR_TRADES } from "./pattern-prior";
 
-/** 🟡 pattern signals only on these timeframes: on 5m every pattern loses to the spread. */
+/**
+ * Where 🟡 signals are sent, by setup family (out-of-sample 2022, docs/RESEARCH.md):
+ * - candle and chart patterns: 15m and 1h (5m: every pattern loses to the spread);
+ * - riding the trend (resume, breakout): 15m only, where graded A/B trades made about
+ *   +0.10R each (320 trades); on 1h the same rules lost.
+ */
 export const YELLOW_TFS: ReadonlyArray<string> = ["15m", "1h"];
+export const TREND_TFS: ReadonlyArray<string> = ["15m"];
+export const isTrendKind = (kind: string) => kind === "trend_resume" || kind === "trend_breakout";
 
 import type { PatternStat } from "./pattern-stats";
 

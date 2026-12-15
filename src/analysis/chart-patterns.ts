@@ -21,7 +21,9 @@ export type ChartPatternKind =
 	| "descending_triangle"
 	| "symmetric_triangle"
 	| "bull_flag"
-	| "bear_flag";
+	| "bear_flag"
+	| "trend_resume"
+	| "trend_breakout";
 
 export interface ChartPattern {
 	readonly family: "chart";
@@ -54,6 +56,8 @@ const ARABIC: Record<ChartPatternKind, string> = {
 	symmetric_triangle: "مثلث متماثل",
 	bull_flag: "علم صاعد",
 	bear_flag: "علم هابط",
+	trend_resume: "استمرار الاتجاه",
+	trend_breakout: "اختراق في اتجاه",
 };
 
 export const chartLabel = (k: ChartPatternKind) => ARABIC[k];

@@ -13,6 +13,17 @@ import type { Timeframe } from "../core/types";
  */
 export type PriorRow = readonly [trades: number, wins: number, expectancyR: number];
 
+/**
+ * The 🟢 rule set itself, measured the same way on 2019-2022 (research/pattern-prior.ts):
+ * it LOSES on every timeframe, as docs/RESEARCH.md already records for 1h. Shown honestly as
+ * the estimated success rate of a 🟢 signal.
+ */
+export const GREEN_PRIOR: Readonly<Record<Timeframe, Readonly<Record<string, PriorRow>>>> = {
+	"5m": { trend_pullback: [1243, 429, -0.216], mean_reversion: [128, 42, -0.294] },
+	"15m": { trend_pullback: [512, 194, -0.05], mean_reversion: [57, 15, -0.346] },
+	"1h": { trend_pullback: [105, 26, -0.306], mean_reversion: [14, 3, -0.386] },
+};
+
 export const PATTERN_PRIOR: Readonly<Record<Timeframe, Readonly<Record<string, PriorRow>>>> = {
 	"5m": {
 		"ascending_triangle:long": [240, 95, -0.172],
@@ -33,6 +44,10 @@ export const PATTERN_PRIOR: Readonly<Record<Timeframe, Readonly<Record<string, P
 		"star:short": [1634, 684, -0.142],
 		"symmetric_triangle:long": [863, 306, -0.2],
 		"symmetric_triangle:short": [823, 266, -0.238],
+		"trend_breakout:long": [2754, 976, -0.202],
+		"trend_breakout:short": [2473, 820, -0.254],
+		"trend_resume:long": [14194, 5333, -0.168],
+		"trend_resume:short": [13079, 4602, -0.204],
 	},
 	"15m": {
 		"ascending_triangle:long": [78, 33, -0.111],
@@ -53,6 +68,10 @@ export const PATTERN_PRIOR: Readonly<Record<Timeframe, Readonly<Record<string, P
 		"star:short": [467, 191, -0.097],
 		"symmetric_triangle:long": [219, 93, -0.015],
 		"symmetric_triangle:short": [218, 79, -0.173],
+		"trend_breakout:long": [915, 368, -0.065],
+		"trend_breakout:short": [767, 268, -0.135],
+		"trend_resume:long": [4519, 1817, -0.049],
+		"trend_resume:short": [3925, 1437, -0.125],
 	},
 	"1h": {
 		"ascending_triangle:long": [21, 13, 0.308],
@@ -71,6 +90,10 @@ export const PATTERN_PRIOR: Readonly<Record<Timeframe, Readonly<Record<string, P
 		"star:short": [87, 33, -0.154],
 		"symmetric_triangle:long": [69, 29, 0.078],
 		"symmetric_triangle:short": [50, 21, 0.123],
+		"trend_breakout:long": [242, 87, -0.098],
+		"trend_breakout:short": [146, 53, -0.106],
+		"trend_resume:long": [1141, 481, 0.008],
+		"trend_resume:short": [909, 313, -0.113],
 	},
 };
 
@@ -80,4 +103,23 @@ export const MIN_PRIOR_EXPECTANCY = 0.05;
 
 export function priorOf(tf: Timeframe, key: string): PriorRow | null {
 	return PATTERN_PRIOR[tf][key] ?? null;
+}
+
+export function greenPriorOf(tf: Timeframe, strategy: string): PriorRow | null {
+	return GREEN_PRIOR[tf][strategy] ?? null;
+}
+
+/**
+ * Estimated chance that a setup reaches its target before its stop: the long-run record plus
+ * the recent record on the broker's candles, with a uniform prior (Laplace): (wins+1)/(n+2).
+ * Null when nothing at all is known.
+ */
+export function successOdds(
+	prior: PriorRow | null,
+	recent: { readonly trades: number; readonly wins: number } | undefined = undefined,
+): { readonly p: number; readonly n: number } | null {
+	const n = (prior?.[0] ?? 0) + (recent?.trades ?? 0);
+	if (n === 0) return null;
+	const wins = (prior?.[1] ?? 0) + (recent?.wins ?? 0);
+	return { p: (wins + 1) / (n + 2), n };
 }

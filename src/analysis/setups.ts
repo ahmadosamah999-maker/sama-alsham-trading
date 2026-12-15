@@ -1,16 +1,24 @@
 import type { Costs } from "../backtest/outcome";
 import type { Candle, Timeframe } from "../core/types";
-import { atr } from "../indicators";
 import type { Signal } from "./decide";
-import { type Graded, gradeSetup, shouldSend, withGrade, YELLOW_TFS } from "./grade";
+import {
+	type Graded,
+	gradeSetup,
+	isTrendKind,
+	shouldSend,
+	TREND_TFS,
+	withGrade,
+	YELLOW_TFS,
+} from "./grade";
 import type { MarketReport } from "./market-report";
-import { type PriorRow, priorOf } from "./pattern-prior";
+import { greenPriorOf, type PriorRow, priorOf, successOdds } from "./pattern-prior";
 import {
 	type AnyPattern,
 	patternKey,
 	patternSignal,
 	patternStats,
 	patternsAt,
+	seriesOf,
 } from "./pattern-stats";
 import { zigzag } from "./zigzag";
 
@@ -56,10 +64,10 @@ export interface ReadingInput {
 
 export function readPatterns(x: ReadingInput): PatternReading {
 	const n = x.candles.length;
-	const a = atr(x.candles, 14);
-	const atrNow = a[n - 1];
+	const series = seriesOf(x.candles);
+	const atrNow = series.atr[n - 1];
 	if (atrNow == null) return { views: [], setups: [] };
-	const found = patternsAt(x.candles, a, zigzag(x.candles), n - 1);
+	const found = patternsAt(x.candles, series, zigzag(x.candles), n - 1);
 
 	const views: PatternView[] = [];
 	for (const p of found) {
@@ -97,10 +105,11 @@ export function readPatterns(x: ReadingInput): PatternReading {
 			learned: x.learned,
 			eventSoon: x.eventSoon,
 		});
+		const where = isTrendKind(p.kind) ? TREND_TFS : YELLOW_TFS;
 		setups.push({
-			signal: withGrade(s, "yellow", graded),
+			signal: { ...withGrade(s, "yellow", graded), odds: successOdds(prior, stat) ?? undefined },
 			graded,
-			send: YELLOW_TFS.includes(x.tf) && shouldSend("yellow", graded, s.rr, stat),
+			send: where.includes(x.tf) && shouldSend("yellow", graded, s.rr, stat),
 		});
 	}
 	return { views, setups };
@@ -109,6 +118,7 @@ export function readPatterns(x: ReadingInput): PatternReading {
 /** Grades a 🟢 signal of the tested rule set in its market context. */
 export function gradeGreen(
 	s: Signal,
+	tf: Timeframe,
 	report: MarketReport | null,
 	learned?: Readonly<Record<string, number>>,
 	eventSoon?: string | null,
@@ -122,5 +132,10 @@ export function gradeGreen(
 		learned,
 		eventSoon,
 	});
-	return { signal: withGrade(s, "green", graded), graded, send: shouldSend("green", graded, s.rr) };
+	const odds = successOdds(greenPriorOf(tf, s.strategy)) ?? undefined;
+	return {
+		signal: { ...withGrade(s, "green", graded), odds },
+		graded,
+		send: shouldSend("green", graded, s.rr),
+	};
 }

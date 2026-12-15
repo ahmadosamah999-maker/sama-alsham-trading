@@ -1142,6 +1142,11 @@ function isSessionReopen(utcMs) {
 }
 
 // src/analysis/pattern-prior.ts
+var GREEN_PRIOR = {
+  "5m": { trend_pullback: [1243, 429, -0.216], mean_reversion: [128, 42, -0.294] },
+  "15m": { trend_pullback: [512, 194, -0.05], mean_reversion: [57, 15, -0.346] },
+  "1h": { trend_pullback: [105, 26, -0.306], mean_reversion: [14, 3, -0.386] }
+};
 var PATTERN_PRIOR = {
   "5m": {
     "ascending_triangle:long": [240, 95, -0.172],
@@ -1161,7 +1166,11 @@ var PATTERN_PRIOR = {
     "star:long": [1672, 682, -0.178],
     "star:short": [1634, 684, -0.142],
     "symmetric_triangle:long": [863, 306, -0.2],
-    "symmetric_triangle:short": [823, 266, -0.238]
+    "symmetric_triangle:short": [823, 266, -0.238],
+    "trend_breakout:long": [2754, 976, -0.202],
+    "trend_breakout:short": [2473, 820, -0.254],
+    "trend_resume:long": [14194, 5333, -0.168],
+    "trend_resume:short": [13079, 4602, -0.204]
   },
   "15m": {
     "ascending_triangle:long": [78, 33, -0.111],
@@ -1181,7 +1190,11 @@ var PATTERN_PRIOR = {
     "star:long": [477, 183, -0.152],
     "star:short": [467, 191, -0.097],
     "symmetric_triangle:long": [219, 93, -0.015],
-    "symmetric_triangle:short": [218, 79, -0.173]
+    "symmetric_triangle:short": [218, 79, -0.173],
+    "trend_breakout:long": [915, 368, -0.065],
+    "trend_breakout:short": [767, 268, -0.135],
+    "trend_resume:long": [4519, 1817, -0.049],
+    "trend_resume:short": [3925, 1437, -0.125]
   },
   "1h": {
     "ascending_triangle:long": [21, 13, 0.308],
@@ -1199,7 +1212,11 @@ var PATTERN_PRIOR = {
     "star:long": [71, 34, 0.085],
     "star:short": [87, 33, -0.154],
     "symmetric_triangle:long": [69, 29, 0.078],
-    "symmetric_triangle:short": [50, 21, 0.123]
+    "symmetric_triangle:short": [50, 21, 0.123],
+    "trend_breakout:long": [242, 87, -0.098],
+    "trend_breakout:short": [146, 53, -0.106],
+    "trend_resume:long": [1141, 481, 8e-3],
+    "trend_resume:short": [909, 313, -0.113]
   }
 };
 var MIN_PRIOR_TRADES = 20;
@@ -1207,9 +1224,20 @@ var MIN_PRIOR_EXPECTANCY = 0.05;
 function priorOf(tf, key) {
   return PATTERN_PRIOR[tf][key] ?? null;
 }
+function greenPriorOf(tf, strategy) {
+  return GREEN_PRIOR[tf][strategy] ?? null;
+}
+function successOdds(prior, recent = void 0) {
+  const n = (prior?.[0] ?? 0) + (recent?.trades ?? 0);
+  if (n === 0) return null;
+  const wins = (prior?.[1] ?? 0) + (recent?.wins ?? 0);
+  return { p: (wins + 1) / (n + 2), n };
+}
 
 // src/analysis/grade.ts
 var YELLOW_TFS = ["15m", "1h"];
+var TREND_TFS = ["15m"];
+var isTrendKind = (kind) => kind === "trend_resume" || kind === "trend_breakout";
 var GRADE_MIN = { A: 4, B: 2, C: 0 };
 var MIN_PATTERN_TRADES = 10;
 var MIN_SIGNAL_RR = 1.2;
@@ -1509,7 +1537,9 @@ var ARABIC = {
   descending_triangle: "\u0645\u062B\u0644\u062B \u0647\u0627\u0628\u0637",
   symmetric_triangle: "\u0645\u062B\u0644\u062B \u0645\u062A\u0645\u0627\u062B\u0644",
   bull_flag: "\u0639\u0644\u0645 \u0635\u0627\u0639\u062F",
-  bear_flag: "\u0639\u0644\u0645 \u0647\u0627\u0628\u0637"
+  bear_flag: "\u0639\u0644\u0645 \u0647\u0627\u0628\u0637",
+  trend_resume: "\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0627\u062A\u062C\u0627\u0647",
+  trend_breakout: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0641\u064A \u0627\u062A\u062C\u0627\u0647"
 };
 var lineAt = (x1, y1, x2, y2, x) => y1 + (y2 - y1) * (x - x1) / (x2 - x1);
 function breakoutAge(candles, from, i, line, above) {
@@ -1695,6 +1725,86 @@ function flagsAt(candles, atrNow, i) {
   return out;
 }
 
+// src/analysis/momentum.ts
+var MOMENTUM = {
+  /** EMA50 must have moved at least this many ATR over 5 bars. */
+  minSlopeAtr: 0.1,
+  /** Pullback zone: within this many ATR of EMA21. */
+  zoneAtr: 0.3,
+  pullbackBars: 5,
+  /** The trigger candle's range, in ATR. */
+  minRangeAtr: 0.6,
+  /** Never chase: the close at most this far from EMA21, in ATR. */
+  maxStretchAtr: 3,
+  rr: 2
+};
+var LABEL = {
+  resume: { long: "\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0635\u0639\u0648\u062F (\u0627\u0631\u062A\u062F\u0627\u062F \u062B\u0645 \u0627\u0646\u0637\u0644\u0627\u0642)", short: "\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0647\u0628\u0648\u0637 (\u0627\u0631\u062A\u062F\u0627\u062F \u062B\u0645 \u0627\u0646\u0637\u0644\u0627\u0642)" },
+  breakout: { long: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0642\u0645\u0629 \u0641\u064A \u0627\u062A\u062C\u0627\u0647 \u0635\u0627\u0639\u062F", short: "\u0643\u0633\u0631 \u0642\u0627\u0639 \u0641\u064A \u0627\u062A\u062C\u0627\u0647 \u0647\u0627\u0628\u0637" }
+};
+function momentumAt(candles, atr2, e21, e50, pivots, i) {
+  const c = candles[i];
+  const p = candles[i - 1];
+  const a = atr2[i];
+  const f2 = e21[i];
+  const s = e50[i];
+  const sPrev = e50[i - 5];
+  if (!c || !p || a == null || f2 == null || s == null || sPrev == null || a <= 0) return [];
+  const up = f2 > s && s - sPrev > MOMENTUM.minSlopeAtr * a && c.close > s;
+  const down = f2 < s && sPrev - s > MOMENTUM.minSlopeAtr * a && c.close < s;
+  if (!up && !down) return [];
+  const long = up;
+  const dir = long ? 1 : -1;
+  if (Math.abs(c.close - f2) > MOMENTUM.maxStretchAtr * a) return [];
+  const out = [];
+  const push = (kind, stage, startIndex, trigger, stop) => {
+    const risk = Math.abs(c.close - stop);
+    out.push({
+      family: "chart",
+      kind,
+      side: long ? "long" : "short",
+      stage,
+      index: i,
+      startIndex,
+      trigger,
+      target: c.close + dir * MOMENTUM.rr * risk,
+      invalidation: stop,
+      label: LABEL[kind === "trend_resume" ? "resume" : "breakout"][long ? "long" : "short"]
+    });
+  };
+  const from = i - MOMENTUM.pullbackBars;
+  let touched = false;
+  let extreme = long ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  let held = true;
+  for (let k = Math.max(0, from); k < i; k++) {
+    const b = candles[k];
+    const ef = e21[k];
+    const es = e50[k];
+    if (long ? b.low <= ef + MOMENTUM.zoneAtr * a : b.high >= ef - MOMENTUM.zoneAtr * a)
+      touched = true;
+    if (long ? b.close < es : b.close > es) held = false;
+    extreme = long ? Math.min(extreme, b.low) : Math.max(extreme, b.high);
+  }
+  const strong = c.high - c.low >= MOMENTUM.minRangeAtr * a && (long ? c.close > c.open : c.close < c.open);
+  if (touched && held) {
+    const stop = long ? Math.min(extreme, c.low) - 0.2 * a : Math.max(extreme, c.high) + 0.2 * a;
+    const resumed = long ? c.close > p.high && c.close > f2 : c.close < p.low && c.close < f2;
+    if (strong && resumed) push("trend_resume", "completed", from, long ? p.high : p.low, stop);
+    else if (!resumed && (long ? c.low <= f2 + MOMENTUM.zoneAtr * a : c.high >= f2 - MOMENTUM.zoneAtr * a))
+      push("trend_resume", "forming", from, long ? c.high : c.low, stop);
+  }
+  const swing = [...pivots].reverse().find((x) => x.kind === (long ? "high" : "low"));
+  if (swing && strong) {
+    const through = long ? c.close > swing.price && p.close <= swing.price : c.close < swing.price && p.close >= swing.price;
+    const firm = long ? c.high - c.close <= 0.3 * (c.high - c.low) : c.close - c.low <= 0.3 * (c.high - c.low);
+    if (through && firm) {
+      const stop = long ? Math.min(c.low, p.low) - 0.2 * a : Math.max(c.high, p.high) + 0.2 * a;
+      push("trend_breakout", "completed", swing.index, swing.price, stop);
+    }
+  }
+  return out;
+}
+
 // src/analysis/pattern-stats.ts
 var patternKey = (p) => `${p.kind}:${p.side}`;
 var CANDLE_RR = 1.5;
@@ -1730,21 +1840,28 @@ function patternSignal(p, candles, atrNow, stepMs) {
     pattern: p.label
   };
 }
-function patternsAt(candles, atrSeries, pivots, i) {
-  const a = atrSeries[i];
+function seriesOf(candles) {
+  const closes = candles.map((c) => c.close);
+  return { atr: atr(candles, 14), e21: ema(closes, 21), e50: ema(closes, 50) };
+}
+function patternsAt(candles, series, pivots, i) {
+  const a = series.atr[i];
   if (a == null) return [];
+  const known = knownAt(pivots, i);
   return [
-    ...candlePatternsAt(candles, atrSeries, i),
-    ...chartPatternsAt(candles, knownAt(pivots, i), a, i)
+    ...candlePatternsAt(candles, series.atr, i),
+    ...chartPatternsAt(candles, known, a, i),
+    ...momentumAt(candles, series.atr, series.e21, series.e50, known, i)
   ];
 }
 function patternStats(candles, stepMs, costs, maxBars) {
-  const a = atr(candles, 14);
+  const series = seriesOf(candles);
+  const a = series.atr;
   const pivots = zigzag(candles);
   const results = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
   for (let i = 0; i < candles.length; i++) {
-    for (const p of patternsAt(candles, a, pivots, i)) {
+    for (const p of patternsAt(candles, series, pivots, i)) {
       const id = p.family === "chart" ? `${patternKey(p)}:${p.startIndex}` : `${patternKey(p)}:${i}`;
       if (p.stage !== "completed" || seen.has(id)) continue;
       seen.add(id);
@@ -1777,10 +1894,10 @@ function patternStats(candles, stepMs, costs, maxBars) {
 // src/analysis/setups.ts
 function readPatterns(x) {
   const n = x.candles.length;
-  const a = atr(x.candles, 14);
-  const atrNow = a[n - 1];
+  const series = seriesOf(x.candles);
+  const atrNow = series.atr[n - 1];
   if (atrNow == null) return { views: [], setups: [] };
-  const found = patternsAt(x.candles, a, zigzag(x.candles), n - 1);
+  const found = patternsAt(x.candles, series, zigzag(x.candles), n - 1);
   const views = [];
   for (const p of found) {
     views.push({
@@ -1815,15 +1932,16 @@ function readPatterns(x) {
       learned: x.learned,
       eventSoon: x.eventSoon
     });
+    const where = isTrendKind(p.kind) ? TREND_TFS : YELLOW_TFS;
     setups.push({
-      signal: withGrade(s, "yellow", graded),
+      signal: { ...withGrade(s, "yellow", graded), odds: successOdds(prior, stat) ?? void 0 },
       graded,
-      send: YELLOW_TFS.includes(x.tf) && shouldSend("yellow", graded, s.rr, stat)
+      send: where.includes(x.tf) && shouldSend("yellow", graded, s.rr, stat)
     });
   }
   return { views, setups };
 }
-function gradeGreen(s, report, learned, eventSoon2) {
+function gradeGreen(s, tf, report, learned, eventSoon2) {
   const graded = gradeSetup({
     side: s.side,
     entry: s.reference,
@@ -1833,7 +1951,12 @@ function gradeGreen(s, report, learned, eventSoon2) {
     learned,
     eventSoon: eventSoon2
   });
-  return { signal: withGrade(s, "green", graded), graded, send: shouldSend("green", graded, s.rr) };
+  const odds = successOdds(greenPriorOf(tf, s.strategy)) ?? void 0;
+  return {
+    signal: { ...withGrade(s, "green", graded), odds },
+    graded,
+    send: shouldSend("green", graded, s.rr)
+  };
 }
 
 // src/analysis/shock.ts
@@ -2271,43 +2394,51 @@ var schema2 = z6.object({
 });
 var escapeHtml = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 var TIER_AR = {
-  green: "\u{1F7E2} \u0625\u0634\u0627\u0631\u0629 \u0631\u0626\u064A\u0633\u064A\u0629",
-  yellow: "\u{1F7E1} \u0625\u0634\u0627\u0631\u0629 \u0645\u062A\u0648\u0633\u0637\u0629 \u0627\u0644\u062B\u0642\u0629 (\u0646\u0645\u0637 \u0641\u0646\u064A)"
+  green: "\u{1F7E2} \u0631\u0626\u064A\u0633\u064A\u0629",
+  yellow: "\u{1F7E1} \u0645\u062A\u0648\u0633\u0637\u0629 \u0627\u0644\u062B\u0642\u0629"
 };
-var GRADE_AR = { A: "A \xB7 \u0642\u0648\u064A\u0629", B: "B \xB7 \u062C\u064A\u062F\u0629", C: "C \xB7 \u0636\u0639\u064A\u0641\u0629" };
+var GRADE_AR = { A: "A \u0642\u0648\u064A\u0629", B: "B \u062C\u064A\u062F\u0629", C: "C \u0636\u0639\u064A\u0641\u0629" };
+var breakEven = (rr) => 1 / (1 + rr);
 function signalMessage(m) {
   const s = m.signal;
-  const side = s.side === "long" ? "\u{1F4C8} \u0634\u0631\u0627\u0621" : "\u{1F4C9} \u0628\u064A\u0639";
+  const buy = s.side === "long";
   const pros = (s.factors ?? []).filter((f2) => f2.weight > 0);
   const cons = (s.factors ?? []).filter((f2) => f2.weight < 0);
   const notes = (s.factors ?? []).filter((f2) => f2.weight === 0);
-  return [
-    `<b>\u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \xB7 \u0630\u0647\u0628 XAUUSD</b>`,
-    ...s.tier ? [`<b>${TIER_AR[s.tier]}</b>`] : [],
-    `<b>${side}</b> \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}${s.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 <b>${GRADE_AR[s.grade]}</b>` : ""}`,
-    ...STRATEGY_STATUS.accepted ? [] : [`<b>${escapeHtml(STRATEGY_STATUS.warning)}</b>`],
-    `${escapeHtml(s.pattern ?? m.strategy)}`,
-    "",
-    `\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644: <code>${escapeHtml(m.zone[0])} \u2013 ${escapeHtml(m.zone[1])}</code>`,
-    `\u0648\u0642\u0641 \u0627\u0644\u062E\u0633\u0627\u0631\u0629: <code>${escapeHtml(m.stop)}</code>`,
-    `\u0627\u0644\u0647\u062F\u0641: <code>${escapeHtml(m.target)}</code>`,
-    `\u0627\u0644\u0639\u0627\u0626\u062F/\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629: <code>1:${s.rr.toFixed(2)}</code>`,
-    `\u0627\u0644\u0623\u0633\u0639\u0627\u0631: ${escapeHtml(m.platform)}`,
-    ...m.size ? [`\u062D\u062C\u0645 \u0627\u0644\u0635\u0641\u0642\u0629: ${escapeHtml(m.size)}`] : [],
-    "",
-    "<b>\u0627\u0644\u0623\u0633\u0628\u0627\u0628</b>",
+  const odds = s.odds ? `\u{1F916} \u0627\u062D\u062A\u0645\u0627\u0644 \u0627\u0644\u0646\u062C\u0627\u062D \u0627\u0644\u0645\u0642\u062F\u0651\u0631: <b>${Math.round(s.odds.p * 100)}%</b> (\u0645\u0646 ${s.odds.n} \u0635\u0641\u0642\u0629 \u0633\u0627\u0628\u0642\u0629\u061B \u0627\u0644\u062A\u0639\u0627\u062F\u0644 \u064A\u062D\u062A\u0627\u062C ${Math.round(breakEven(s.rr) * 100)}%)` : `\u{1F916} \u0627\u062D\u062A\u0645\u0627\u0644 \u0627\u0644\u0646\u062C\u0627\u062D: \u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0628 \u0628\u0639\u062F (\u0627\u0644\u062A\u0639\u0627\u062F\u0644 \u064A\u062D\u062A\u0627\u062C ${Math.round(breakEven(s.rr) * 100)}%)`;
+  const details = [
+    `${escapeHtml(s.pattern ?? m.strategy)} \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`,
+    `\u0627\u0644\u0639\u0627\u0626\u062F/\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 1:${s.rr.toFixed(2)}`,
     ...s.reasons.map((r2) => `\u2022 ${escapeHtml(r2)}`),
-    ...pros.length ? ["", "<b>\u2705 \u0645\u0639\u0647\u0627</b>", ...pros.map((f2) => `\u2022 ${escapeHtml(f2.text)}`)] : [],
-    ...cons.length ? ["", "<b>\u26A0\uFE0F \u0636\u062F\u0647\u0627</b>", ...cons.map((f2) => `\u2022 ${escapeHtml(f2.text)}`)] : [],
-    ...notes.map((f2) => `<i>${escapeHtml(f2.text)}</i>`),
-    ...m.context?.length ? ["", "<b>\u0627\u0644\u0633\u064A\u0627\u0642</b>", ...m.context.map((c) => escapeHtml(c))] : [],
-    "",
+    ...notes.map((f2) => `\u2022 ${escapeHtml(f2.text)}`),
+    ...(m.context ?? []).map((c) => escapeHtml(c)),
+    `\u0627\u0644\u0623\u0633\u0639\u0627\u0631: ${escapeHtml(m.platform)}`,
     `\u0623\u064F\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629: ${escapeHtml(m.issued)}`,
-    ...m.sent ? [`\u0623\u064F\u0631\u0633\u0644\u062A \u0627\u0644\u0631\u0633\u0627\u0644\u0629: ${escapeHtml(m.sent)}`] : [],
-    `\u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646 \u0628\u0633\u0639\u0631 \u0627\u0644\u0633\u0648\u0642\u060C \u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649: ${escapeHtml(m.expires)}`,
-    `\u062A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644.`,
+    ...m.sent ? [`\u0623\u064F\u0631\u0633\u0644\u062A: ${escapeHtml(m.sent)}`] : [],
+    "\u062A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644."
+  ];
+  return [
+    `\u{1F6A8} <b>\u0625\u0634\u0627\u0631\u0629 \u062F\u062E\u0648\u0644: ${buy ? "\u0634\u0631\u0627\u0621 \u{1F4C8}" : "\u0628\u064A\u0639 \u{1F4C9}"} \u0627\u0644\u0630\u0647\u0628</b>`,
+    [
+      s.tier ? TIER_AR[s.tier] : "",
+      s.grade ? `\u0627\u0644\u062F\u0631\u062C\u0629 ${GRADE_AR[s.grade]}` : "",
+      `\u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`
+    ].filter(Boolean).join(" \xB7 "),
     "",
-    "<i>\u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A \u0648\u0644\u064A\u0633 \u0636\u0645\u0627\u0646\u0627\u064B \u0644\u0644\u0631\u0628\u062D. \u062E\u0627\u0637\u0631 \u0628\u0640 0.5% \u0625\u0644\u0649 1% \u0645\u0646 \u0631\u0635\u064A\u062F\u0643 \u0643\u062D\u062F \u0623\u0642\u0635\u0649.</i>"
+    `\u25B6\uFE0F \u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646 \u0628\u064A\u0646 <code>${escapeHtml(m.zone[0])}</code> \u0648 <code>${escapeHtml(m.zone[1])}</code>`,
+    `\u{1F6D1} \u0648\u0642\u0641 \u0627\u0644\u062E\u0633\u0627\u0631\u0629: <code>${escapeHtml(m.stop)}</code>`,
+    `\u{1F3AF} \u0627\u0644\u0647\u062F\u0641: <code>${escapeHtml(m.target)}</code>`,
+    odds,
+    ...m.size ? [`\u{1F4B0} \u0627\u0644\u062D\u062C\u0645: ${escapeHtml(m.size)}`] : [],
+    `\u23F3 \u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649 ${escapeHtml(m.expires)}`,
+    "",
+    "<b>\u0644\u0645\u0627\u0630\u0627\u061F</b>",
+    ...pros.map((f2) => `\u2705 ${escapeHtml(f2.text)}`),
+    ...cons.map((f2) => `\u26A0\uFE0F ${escapeHtml(f2.text)}`),
+    ...pros.length + cons.length ? [] : [`\u2022 ${escapeHtml(s.reasons[0] ?? m.strategy)}`],
+    "",
+    `<blockquote expandable>${details.join("\n")}</blockquote>`,
+    ...STRATEGY_STATUS.accepted ? [] : [`<i>${escapeHtml(STRATEGY_STATUS.warning)}</i>`]
   ].join("\n");
 }
 var updates = z6.object({
@@ -2465,33 +2596,72 @@ function patternLine(p) {
   }
   return parts.join(" \xB7 ");
 }
-function reportText(r2, waitingFor) {
+var TREND_AR = { up: "\u0635\u0627\u0639\u062F\u0629", down: "\u0647\u0627\u0628\u0637\u0629", range: "\u0639\u0631\u0636\u064A\u0629" };
+var TREND_M = { up: "\u0635\u0627\u0639\u062F", down: "\u0647\u0627\u0628\u0637", range: "\u0639\u0631\u0636\u064A" };
+function planOf(r2) {
+  const own = r2.trends.find((t) => t.tf === r2.tf);
+  const big = r2.bias >= 20 ? "up" : r2.bias <= -20 ? "down" : "range";
+  let reason;
+  if (r2.volatility === "high") reason = "\u0627\u0644\u062A\u0630\u0628\u0630\u0628 \u0645\u0631\u062A\u0641\u0639: \u0627\u0644\u062D\u0631\u0643\u0629 \u0639\u0634\u0648\u0627\u0626\u064A\u0629 \u0648\u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0623\u0648\u0633\u0639";
+  else if (own && own.trend !== "range" && big !== "range" && own.trend !== big)
+    reason = `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u062A\u0639\u0627\u0631\u0636\u0629: ${TF_TITLE[r2.tf]} ${TREND_AR[own.trend]} \u0648\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 ${TREND_AR[big]}`;
+  else if (big === "range" && (!own || own.trend === "range"))
+    reason = "\u0644\u0627 \u0627\u062A\u062C\u0627\u0647 \u0648\u0627\u0636\u062D: \u0627\u0644\u0633\u0648\u0642 \u064A\u062A\u0630\u0628\u0630\u0628 \u0628\u064A\u0646 \u0627\u0644\u062F\u0639\u0645 \u0648\u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629";
+  else
+    reason = `\u0627\u0644\u0627\u062A\u062C\u0627\u0647 ${TREND_M[big === "range" ? own?.trend ?? "range" : big]}\u060C \u0644\u0643\u0646 \u0644\u0627 \u0646\u0642\u0637\u0629 \u062F\u062E\u0648\u0644 \u062C\u064A\u062F\u0629 \u0627\u0644\u0622\u0646: \u0627\u0644\u062F\u062E\u0648\u0644 \u0627\u0644\u0645\u062A\u0623\u062E\u0631 \u064A\u0636\u0639\u0641 \u0627\u0644\u0639\u0627\u0626\u062F`;
+  const scenarios = [];
+  const tfName = TF_TITLE[r2.tf];
+  for (const p of r2.patterns ?? []) {
+    if (p.stage !== "forming" || p.trigger === null || p.side === "neutral") continue;
+    const odds = p.prior ? ` \xB7 \u0646\u062C\u062D \u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B ${Math.round(100 * p.prior[1] / p.prior[0])}%` : "";
+    scenarios.push(
+      `${p.side === "long" ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 ${tfName} ${p.side === "long" ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} <code>${p.trigger.toFixed(2)}</code> (${esc(p.label)})${p.target !== null ? ` \xB7 \u0627\u0644\u0647\u062F\u0641 ${p.target.toFixed(2)}` : ""}${odds}`
+    );
+    if (scenarios.length === 2) break;
+  }
+  const res = r2.levels.above[0];
+  const sup = r2.levels.below[0];
+  if (scenarios.length === 0) {
+    if (res && res.price - r2.price <= 2 * r2.atr)
+      scenarios.push(
+        `\u{1F7E2} \u0634\u0631\u0627\u0621 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 ${tfName} \u0641\u0648\u0642 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629 <code>${res.price.toFixed(2)}</code>`
+      );
+    if (sup && r2.price - sup.price <= 2 * r2.atr)
+      scenarios.push(
+        `\u{1F534} \u0628\u064A\u0639 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 ${tfName} \u062A\u062D\u062A \u0627\u0644\u062F\u0639\u0645 <code>${sup.price.toFixed(2)}</code>`
+      );
+  }
+  const range2 = res && sup ? ` \u0628\u064A\u0646 ${sup.price.toFixed(2)} \u0648${res.price.toFixed(2)}` : "";
+  const view = big === "up" ? `\u0627\u0644\u0636\u063A\u0637 \u0644\u0644\u0623\u0639\u0644\u0649 \u0623\u0642\u0648\u0649${r2.structure.structure === "downtrend" ? " \u0631\u063A\u0645 \u0627\u0644\u0642\u0645\u0645 \u0627\u0644\u0647\u0627\u0628\u0637\u0629" : ""}: \u0627\u0644\u0623\u0641\u0636\u0644 \u0627\u0644\u0628\u062D\u062B \u0639\u0646 \u0634\u0631\u0627\u0621 \u0639\u0646\u062F \u0627\u0644\u0627\u0631\u062A\u062F\u0627\u062F\u060C \u0644\u0627 \u0639\u0646 \u0628\u064A\u0639.` : big === "down" ? `\u0627\u0644\u0636\u063A\u0637 \u0644\u0644\u0623\u0633\u0641\u0644 \u0623\u0642\u0648\u0649${r2.structure.structure === "uptrend" ? " \u0631\u063A\u0645 \u0627\u0644\u0642\u064A\u0639\u0627\u0646 \u0627\u0644\u0635\u0627\u0639\u062F\u0629" : ""}: \u0627\u0644\u0623\u0641\u0636\u0644 \u0627\u0644\u0628\u062D\u062B \u0639\u0646 \u0628\u064A\u0639 \u0639\u0646\u062F \u0627\u0644\u0627\u0631\u062A\u062F\u0627\u062F\u060C \u0644\u0627 \u0639\u0646 \u0634\u0631\u0627\u0621.` : `\u0627\u0644\u0623\u0631\u062C\u062D \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u062A\u0630\u0628\u0630\u0628${range2} \u062D\u062A\u0649 \u064A\u064F\u0643\u0633\u0631 \u0623\u062D\u062F \u0627\u0644\u0637\u0631\u0641\u064A\u0646 \u0628\u0625\u063A\u0644\u0627\u0642 \u0648\u0627\u0636\u062D.`;
+  return { reason, scenarios, view };
+}
+function reportText(r2, signalSent = false) {
+  const plan = planOf(r2);
   const lines = [
-    `<b>\u{1F4CA} \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 \xB7 \u0641\u0631\u064A\u0645 ${TF_TITLE[r2.tf]}</b>`,
-    `${esc(dateTimeSec(r2.at + 1))} \xB7 \u0627\u0644\u0633\u0639\u0631 <code>${r2.price.toFixed(2)}</code>`,
+    signalSent ? `\u{1F4CA} <b>\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 \xB7 ${TF_TITLE[r2.tf]}</b> \xB7 \u0623\u064F\u0631\u0633\u0644\u062A \u0625\u0634\u0627\u0631\u0629 \u062F\u062E\u0648\u0644` : `\u{1F4CA} <b>\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 \xB7 ${TF_TITLE[r2.tf]} \xB7 \u23F8 \u0644\u0627 \u062F\u062E\u0648\u0644 \u0627\u0644\u0622\u0646</b>`,
+    `\u0627\u0644\u0633\u0639\u0631 <code>${r2.price.toFixed(2)}</code> \xB7 ${esc(dateTimeSec(r2.at + 1))}`,
     "",
-    `<b>${biasLabel(r2.bias)}</b> (${r2.bias >= 0 ? "+" : ""}${r2.bias})`,
+    ...signalSent ? [] : [`<b>\u0627\u0644\u0633\u0628\u0628:</b> ${esc(plan.reason)}`],
+    ...plan.scenarios.length ? ["", "<b>\u0645\u062A\u0649 \u0646\u062F\u062E\u0644\u061F</b>", ...plan.scenarios] : [],
+    "",
+    `\u{1F916} <b>\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A:</b> ${esc(plan.view)}`,
+    `\u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r2.bias)} (${r2.bias >= 0 ? "+" : ""}${r2.bias})`,
+    ...r2.levels.above[0] ? [`\u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629: <code>${r2.levels.above[0].price.toFixed(2)}</code>`] : [],
+    ...r2.levels.below[0] ? [`\u0627\u0644\u062F\u0639\u0645 \u0627\u0644\u0642\u0631\u064A\u0628: <code>${r2.levels.below[0].price.toFixed(2)}</code>`] : [],
+    ...r2.events.length ? [
+      `\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A: ${r2.events.map((e) => `${esc(e.title)} ${esc(dateTime(e.at))}`).join("\u060C ")}`
+    ] : []
+  ];
+  const details = [
     r2.trends.map((t) => `${TF_SHORT[t.tf]} ${arrow(t)}${t.strong ? "" : "\u061F"}`).join("  "),
     `\u0627\u0644\u0647\u064A\u0643\u0644: ${esc(r2.structure.label)}`,
-    "",
-    "<b>\u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0627\u062A</b>",
-    ...r2.levels.above.length ? r2.levels.above.map((l) => `\u2191 ${levelLine(l, r2.price, r2.atr)}`) : ["\u2191 \u0644\u0627 \u0645\u0642\u0627\u0648\u0645\u0629 \u0642\u0631\u064A\u0628\u0629 \u0648\u0627\u0636\u062D\u0629"],
-    "<b>\u0627\u0644\u062F\u0639\u0648\u0645</b>",
-    ...r2.levels.below.length ? r2.levels.below.map((l) => `\u2193 ${levelLine(l, r2.price, r2.atr)}`) : ["\u2193 \u0644\u0627 \u062F\u0639\u0645 \u0642\u0631\u064A\u0628 \u0648\u0627\u0636\u062D"],
-    "",
-    `\u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$)`,
-    `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]}`,
-    r2.events.length ? `\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629: ${r2.events.map((e) => `${esc(e.title)} ${esc(dateTime(e.at))}`).join("\u060C ")}` : "\u0644\u0627 \u0623\u062E\u0628\u0627\u0631 \u0642\u0648\u064A\u0629 \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629."
+    ...r2.levels.above.map((l) => `\u2191 ${levelLine(l, r2.price, r2.atr)}`),
+    ...r2.levels.below.map((l) => `\u2193 ${levelLine(l, r2.price, r2.atr)}`),
+    `\u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$) \xB7 \u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]}`,
+    ...(r2.patterns ?? []).map(patternLine),
+    "\u061F = \u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641. \xAB\u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B\xBB = \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 2019\u20132022 \u0628\u0639\u062F \u0627\u0644\u062A\u0643\u0627\u0644\u064A\u0641."
   ];
-  if (r2.patterns?.length) {
-    lines.push("", "<b>\u0627\u0644\u0623\u0646\u0645\u0627\u0637</b>");
-    for (const p of r2.patterns) lines.push(patternLine(p));
-  }
-  if (waitingFor) lines.push("", `<b>\u0645\u0627\u0630\u0627 \u0646\u0646\u062A\u0638\u0631:</b> ${esc(waitingFor)}`);
-  lines.push(
-    "",
-    "<i>\u061F = \u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641 (ADX \u0623\u0642\u0644 \u0645\u0646 25). \xAB\u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B\xBB = \u0633\u062C\u0644 \u0627\u0644\u0646\u0645\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 2019\u20132022 \u0628\u0639\u062F \u0627\u0644\u062A\u0643\u0627\u0644\u064A\u0641. \u0643\u0644 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0645\u0646 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0645\u063A\u0644\u0642\u0629.</i>"
-  );
+  lines.push("", `<blockquote expandable>${details.join("\n")}</blockquote>`);
   return lines.join("\n");
 }
 
@@ -2641,9 +2811,8 @@ function resultText(e, u = EMPTY_SETTINGS) {
   const r2 = e.r ?? 0;
   const tier = e.signal.tier === "yellow" ? "\u{1F7E1} " : e.signal.tier === "green" ? "\u{1F7E2} " : "";
   const lines = [
-    `${RESULT_ICON[e.status]} <b>\u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}</b> \xB7 ${tier}\u0641\u0631\u064A\u0645 ${esc(tfAr)}${e.signal.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 ${e.signal.grade}` : ""}`,
-    ...e.signal.pattern ? [esc(e.signal.pattern)] : [],
-    `${STATUS_AR[e.status]}: <b>${r2 >= 0 ? "+" : ""}${r2.toFixed(2)}R</b>`
+    `${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r2 >= 0 ? "+" : ""}${r2.toFixed(2)}R</b> \xB7 \u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}`,
+    `${tier}\u0641\u0631\u064A\u0645 ${esc(tfAr)}${e.signal.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 ${e.signal.grade}` : ""}${e.signal.pattern ? ` \xB7 ${esc(e.signal.pattern)}` : ""}`
   ];
   const f2 = e.fill;
   if (f2) {
@@ -2842,7 +3011,7 @@ async function runOnce(input, deps) {
       const step = INTERVALS[tf];
       const report = marketReport(tf, set, now);
       const d = snap.decision;
-      if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, report, learned, soon));
+      if (d.kind === "signal") tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
       const last = snap.candles.at(-1);
       const quiet = !isWeekendWindow(last.closeTime + 1) && !isBrokerBreak(last.closeTime + 1) && blockingEvent(last.closeTime + 1, step) === null;
       const reading = readPatterns({
@@ -2898,7 +3067,7 @@ async function runOnce(input, deps) {
     const r2 = reports[tf];
     if (r2 && r2.at === decisions[tf]?.at) {
       const d = decisions[tf];
-      await deliver(`rep:${tf}:${r2.at}`, reportText(r2, d && d.kind !== "signal" ? d.reason : null));
+      await deliver(`rep:${tf}:${r2.at}`, reportText(r2, d?.kind === "signal"));
     }
   }
   const guard = guardState(journal, now);

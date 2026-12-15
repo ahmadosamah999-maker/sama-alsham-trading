@@ -10,6 +10,7 @@ import {
 	patternSignal,
 	patternStats,
 	patternsAt,
+	seriesOf,
 } from "../../src/analysis/pattern-stats";
 import { gradeGreen, readPatterns } from "../../src/analysis/setups";
 import { SHOCK, SHOCK_AR, shockAt } from "../../src/analysis/shock";
@@ -272,8 +273,7 @@ describe("pattern signals and statistics", () => {
 			expect(Number.isFinite(s.expectancyR)).toBe(true);
 		}
 		// The record at bar i never depends on candles after i.
-		const a = atr(hist, 14);
-		expect(patternsAt(hist, a, [], 3)).toEqual([]);
+		expect(patternsAt(hist, seriesOf(hist), [], 3)).toEqual([]);
 	});
 
 	it("knows the long-run record of each pattern on gold", () => {
@@ -343,7 +343,7 @@ describe("readPatterns and gradeGreen", () => {
 			rr: 2,
 			reasons: [],
 		} as unknown as Signal;
-		const g = gradeGreen(s, report({ bias: 70 }), {}, null);
+		const g = gradeGreen(s, "1h", report({ bias: 70 }), {}, null);
 		expect(g.signal).toMatchObject({ tier: "green", grade: "B" });
 		expect(g.send).toBe(true);
 	});
