@@ -1,6 +1,7 @@
 import type { Costs } from "../backtest/outcome";
 import type { Candle, Timeframe } from "../core/types";
 import { BREAKOUT, BREAKOUT_AR, type BreakoutSetup } from "./breakout";
+import type { GoldenSetup } from "./day";
 import type { Signal } from "./decide";
 import {
 	type Graded,
@@ -197,4 +198,56 @@ export function breakoutSetup(
 		odds: successOdds([BREAKOUT.record[0], BREAKOUT.record[1], BREAKOUT.record[2]]) ?? undefined,
 	};
 	return { signal, graded, send: true };
+}
+
+/** The 🔥 signal of a golden setup on today's levels: stop beyond the level, target 2R, 2 hours. */
+export function goldenSetup(
+	candles: ReadonlyArray<Candle>,
+	g: GoldenSetup,
+	atrNow: number,
+	stepMs: number,
+	report: MarketReport | null,
+	learned?: Readonly<Record<string, number>>,
+	eventSoon?: string | null,
+): Setup | null {
+	const i = candles.length - 1;
+	const c = candles[i] as Candle;
+	const long = g.side === "long";
+	const risk = long ? c.close - g.stop : g.stop - c.close;
+	if (!(risk > 0)) return null;
+	const target = c.close + (long ? 2 : -2) * risk;
+	const graded = gradeSetup({
+		side: g.side,
+		entry: c.close,
+		stop: g.stop,
+		target,
+		report,
+		learned,
+		eventSoon,
+	});
+	return {
+		signal: {
+			strategy: "day_setup",
+			strategyVersion: "day-1",
+			side: g.side,
+			index: i,
+			issuedAt: c.closeTime,
+			reference: c.close,
+			entryZone: [c.close - 0.5 * atrNow, c.close + 0.5 * atrNow],
+			stop: g.stop,
+			target,
+			rr: 2,
+			atr: atrNow,
+			regime: "unclear",
+			reasons: [g.label],
+			expiresAt: c.closeTime + 1 + stepMs,
+			pattern: g.label,
+			tier: "hot",
+			grade: graded.grade ?? "C",
+			factors: graded.factors,
+			maxBars: 24,
+		},
+		graded,
+		send: true,
+	};
 }

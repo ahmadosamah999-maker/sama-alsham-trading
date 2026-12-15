@@ -146,3 +146,54 @@ describe("publicView", () => {
 		});
 	});
 });
+
+describe("/calc and /scan", () => {
+	it("sizes a planned trade from the entry, stop, balance and risk, rounding the lot down", () => {
+		const r = handleCommand("/calc 3697 3712 10000 1", ctx()).reply;
+		// 1% of 10000 = 100$; 15$ per ounce x 100 = 1500$ per lot -> 0.066 -> 0.06 lot, 90$ at the stop.
+		expect(r).toContain("بيع · الدخول 3697.00 · الوقف 3712.00");
+		expect(r).toContain("الحجم: <b>0.06 لوت</b> (مخاطرة 1% من 10000$)");
+		expect(r).toContain("الخسارة عند الوقف: <b>90.00$</b>");
+		expect(r).toContain("الربح عند 2R (3667.00): +180.00$");
+		// The saved balance and the default 1% risk.
+		const saved = { ...EMPTY_STATE, settings: { balance: "5000" } };
+		expect(handleCommand("/calc 3700 3690", ctx(saved)).reply).toContain("شراء");
+		expect(handleCommand("/calc 3700,5 3690 5000 0,5", ctx()).reply).toContain("0.02 لوت");
+	});
+
+	it("refuses what makes no sense, and explains how to use it", () => {
+		expect(handleCommand("/calc", ctx()).reply).toContain("حاسبة اللوت");
+		expect(handleCommand("/calc 3700 3700 1000", ctx()).reply).toContain("حاسبة اللوت");
+		expect(handleCommand("/calc 3700 3690", ctx()).reply).toContain("حاسبة اللوت");
+		expect(handleCommand("/calc 3700 3690 1000 25", ctx()).reply).toContain("أكبر من 10%");
+		expect(handleCommand("/calc 3700 3600 100 1", ctx()).reply).toContain("لا يكفي لأصغر حجم");
+	});
+
+	it("/scan replies with the latest day report, or says it is not ready", () => {
+		expect(handleCommand("/scan", ctx()).reply).toContain("لا يوجد تحليل لليوم بعد");
+		const report = {
+			at: T - 1,
+			price: 3682,
+			dayStart: T - 3_600_000 * 10,
+			open: 3704,
+			high: 3712,
+			highAt: T - 3_600_000 * 8,
+			low: 3676,
+			lowAt: T - 3_600_000,
+			position: 0.17,
+			changePct: -0.6,
+			readings: [],
+			resistances: [3690],
+			supports: [3676],
+			bias: "down" as const,
+		};
+		const r = handleCommand(
+			"/scan",
+			ctx({ ...EMPTY_STATE, day: { report, notes: ["💵 الدولار يقوى"] } }),
+		).reply;
+		expect(r).toContain("📊 <b>الذهب اليوم");
+		expect(r).toContain("💵 الدولار يقوى");
+		expect(HELP).toContain("/calc");
+		expect(HELP).toContain("/scan");
+	});
+});

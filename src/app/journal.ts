@@ -108,7 +108,7 @@ export function settle(
 }
 
 const signalSchema = z.object({
-	strategy: z.enum(["trend_pullback", "mean_reversion", "pattern", "breakout"]),
+	strategy: z.enum(["trend_pullback", "mean_reversion", "pattern", "breakout", "day_setup"]),
 	strategyVersion: z.string(),
 	side: z.enum(["long", "short"]),
 	index: z.number().int(),
@@ -130,7 +130,7 @@ const signalSchema = z.object({
 	reasons: z.array(z.string()),
 	expiresAt: z.number().int(),
 	pattern: z.string().optional(),
-	tier: z.enum(["green", "yellow"]).optional(),
+	tier: z.enum(["green", "yellow", "hot"]).optional(),
 	grade: z.enum(["A", "B", "C"]).optional(),
 	factors: z.array(z.object({ key: z.string(), text: z.string(), weight: z.number() })).optional(),
 });

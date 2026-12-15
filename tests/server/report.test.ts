@@ -118,6 +118,9 @@ describe("reportText", () => {
 		expect(text).toContain("🤖 <b>قراءة الذكاء الاصطناعي:</b>");
 		expect(text).toContain("<blockquote expandable>");
 		expect(text).toContain("الدعم القريب: <code>3700.00</code>");
+		const withNotes = reportText(base({ notes: ["💵 الدولار يقوى", "VWAP اليوم 3700"] }));
+		expect(withNotes.split("<blockquote")[0]).toContain("💵 الدولار يقوى");
+		expect(withNotes.split("<blockquote")[1]).toContain("VWAP اليوم 3700");
 	});
 
 	it("says when a signal went out, and lists news; no levels, no plan lines", () => {

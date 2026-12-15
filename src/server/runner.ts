@@ -1,4 +1,5 @@
 import { BREAKOUT, breakoutAt } from "../analysis/breakout";
+import { type DayReport, dayReport, goldenAt } from "../analysis/day";
 import type { Signal } from "../analysis/decide";
 import {
 	divergences,
@@ -21,12 +22,18 @@ import {
 import { blockingEvent, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
-import { breakoutSetup, gradeGreen, readPatterns, type Setup } from "../analysis/setups";
+import {
+	breakoutSetup,
+	goldenSetup,
+	gradeGreen,
+	readPatterns,
+	type Setup,
+} from "../analysis/setups";
 import { SHOCK_AR, SHOCK_PAUSE_MS, type Shock, shockAt } from "../analysis/shock";
 import { knownAt, zigzag } from "../analysis/zigzag";
 import * as fmt from "../app/format";
 import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "../app/journal";
-import { costsFor, type Platform, sizeFor } from "../app/platform";
+import { costsFor, type Platform } from "../app/platform";
 import { exposureBlock, guardState } from "../app/risk-guard";
 import { loadSnapshot, type Snapshot } from "../app/snapshot";
 import { signalMessage } from "../app/telegram";
@@ -45,8 +52,8 @@ import {
 import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import type { UserSettings } from "./commands";
+import { dayText } from "./day-report";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
-import { reportText } from "./report";
 
 export { STATUS_AR, STRATEGY_AR, TF_AR };
 
@@ -122,6 +129,8 @@ export interface BotState {
 	readonly feedDownSince: number | null;
 	/** No new signal before this time (UTC ms): a sudden move was just detected. */
 	readonly shockUntil: number;
+	/** The latest "gold today" report and its extra readings, for /scan. */
+	readonly day: { readonly report: DayReport; readonly notes: ReadonlyArray<string> } | null;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -136,6 +145,7 @@ export const EMPTY_STATE: BotState = {
 	reports: {},
 	feedDownSince: null,
 	shockUntil: 0,
+	day: null,
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -181,6 +191,11 @@ export function parseState(raw: unknown): BotState {
 		reports,
 		feedDownSince: typeof raw["feedDownSince"] === "number" ? raw["feedDownSince"] : null,
 		shockUntil: typeof raw["shockUntil"] === "number" ? raw["shockUntil"] : 0,
+		// Written only by this server; kept as it is (display only).
+		day:
+			isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"])
+				? (raw["day"] as unknown as BotState["day"])
+				: null,
 	};
 }
 
@@ -238,47 +253,23 @@ export function brokerCosts(quote: BrokerQuote | null, now: number): Costs {
 /** Spread recorded with the signal (the costs keep half of it per side). */
 const spreadAt = (e: JournalEntry) => (e.costs ? e.costs.slippage * 2 : FALLBACK_SPREAD);
 
-/** Lots for a signal at 0.5% risk of the user's balance, or why there are none. */
-export function sizing(
-	e: JournalEntry,
-	u: UserSettings,
-): { readonly lots: string; readonly lossAtStop: string } | { readonly error: string } {
-	if (u.balance === null) return { error: "أرسل /balance ورصيدك لأحسب لك حجم اللوت." };
+/**
+ * The loss at the stop for each 0.01 lot (1 ounce), from the worst edge of the entry zone and
+ * with the spread: the user sizes the trade with /calc.
+ */
+export function perLotLine(e: JournalEntry): string {
 	const s = e.signal;
-	// The worst edge of the entry zone: the size must hold wherever in the zone you enter.
 	const entry = s.side === "long" ? s.entryZone[1] : s.entryZone[0];
-	try {
-		const r = sizeFor(brokerPlatform(spreadAt(e)), {
-			balance: u.balance,
-			riskFraction: riskOf(e),
-			side: s.side,
-			entry,
-			stop: s.stop,
-			binanceStep: "0.001",
-		});
-		if (r.lots === null || Number(r.lots) <= 0)
-			return { error: "الرصيد صغير جداً لهذه الصفقة بهذه المخاطرة: لا تدخل." };
-		return { lots: r.lots, lossAtStop: r.lossAtStop };
-	} catch {
-		return { error: "تعذّر حساب الحجم لهذه الصفقة: لا تدخل بحجم كبير." };
-	}
-}
-
-/** Share of the account risked: half for the experimental breakout rules. */
-const riskOf = (e: JournalEntry) =>
-	e.signal.strategy === "breakout" ? BREAKOUT.riskFraction : "0.005";
-
-export function sizeLine(e: JournalEntry, u: UserSettings): string {
-	const z = sizing(e, u);
-	return "error" in z
-		? z.error
-		: `${z.lots} لوت (مخاطرة ${Number(riskOf(e)) * 100}% من ${u.balance}$، الخسارة عند الوقف ≈ ${z.lossAtStop}$)`;
+	const loss = Math.abs(entry - s.stop) + spreadAt(e);
+	const risk =
+		s.strategy === "breakout" ? ` · خاطر بـ ${Number(BREAKOUT.riskFraction) * 100}% فقط` : "";
+	return `كل 0.01 لوت = ${loss.toFixed(2)}$ خسارة عند الوقف · احسب حجمك بـ /calc${risk}`;
 }
 
 export function signalText(
 	e: JournalEntry,
 	tickSize: string,
-	u: UserSettings = EMPTY_SETTINGS,
+	_u: UserSettings = EMPTY_SETTINGS,
 	now = 0,
 	context: ReadonlyArray<string> = [],
 ): string {
@@ -299,7 +290,7 @@ export function signalText(
 		platform: `سعر وسيطك في MT4 · السبريد وقت الإشارة ${spreadAt(e).toFixed(2)}$`,
 		issued: fmt.dateTimeSec(s.issuedAt + 1),
 		expires: fmt.dateTimeSec(s.expiresAt),
-		size: sizeLine(e, u),
+		size: perLotLine(e),
 		sent: fmt.dateTimeSec(now),
 		context,
 	});
@@ -308,7 +299,7 @@ export function signalText(
 const RESULT_ICON = { win: "✅", loss: "❌", expired: "⏱" } as const;
 
 /** Result with the exact simulated fill: entry and exit prices and times to the second. */
-export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): string {
+export function resultText(e: JournalEntry, _u: UserSettings = EMPTY_SETTINGS): string {
 	const tf = tfOfStep(signalStep(e.signal));
 	const tfAr = tf ? TF_AR[tf] : "";
 	const side = e.signal.side === "long" ? "الشراء" : "البيع";
@@ -316,7 +307,7 @@ export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): s
 		return `⚪️ أُلغيت إشارة ${side} · فريم ${tfAr}\nفتحت الشمعة التالية خارج منطقة الدخول، فلا تدخل.`;
 	}
 	const r = e.r ?? 0;
-	const tier = e.signal.tier === "yellow" ? "🟡 " : e.signal.tier === "green" ? "🟢 " : "";
+	const tier = e.signal.tier ? { green: "🟢 ", yellow: "🟡 ", hot: "🔥 " }[e.signal.tier] : "";
 	const lines = [
 		`${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b> · نتيجة إشارة ${side}`,
 		`${tier}فريم ${fmt.esc(tfAr)}${e.signal.grade ? ` · الدرجة ${e.signal.grade}` : ""}${e.signal.pattern ? ` · ${fmt.esc(e.signal.pattern)}` : ""}`,
@@ -332,14 +323,9 @@ export function resultText(e: JournalEntry, u: UserSettings = EMPTY_SETTINGS): s
 				: `الخروج: <code>${f.exitPrice.toFixed(2)}</code> · خلال الشمعة ${fmt.esc(fmt.clock(f.exitBarOpen))} – ${fmt.esc(fmt.clock(f.exitTime + 1))}`,
 			`المدة: ${minutes} دقيقة`,
 		);
-		const z = sizing(e, u);
-		if (!("error" in z)) {
-			const dir = e.signal.side === "long" ? 1 : -1;
-			const usd = Number(z.lots) * 100 * (f.exitPrice - f.entryPrice) * dir;
-			lines.push(
-				`النتيجة بحجم ${z.lots} لوت: <b>${usd >= 0 ? "+" : "−"}${Math.abs(usd).toFixed(2)}$</b>`,
-			);
-		}
+		// The system takes no trades and sizes none: the result per 0.01 lot (1 ounce).
+		const usd = (f.exitPrice - f.entryPrice) * (e.signal.side === "long" ? 1 : -1);
+		lines.push(`لكل 0.01 لوت: <b>${usd >= 0 ? "+" : "−"}${Math.abs(usd).toFixed(2)}$</b>`);
 		lines.push("<i>أسعار وسيطك، وتشمل نصف السبريد عند الدخول ونصفه عند الخروج.</i>");
 	}
 	if (e.why?.length)
@@ -357,7 +343,7 @@ export function dailyReport(state: BotState, now: number, quote: BrokerQuote | n
 	const events = upcomingEvents(now, 1);
 	const guard = guardState(state.journal, now);
 	const q = freshQuote(quote, now);
-	const tierLine = (tier: "green" | "yellow", icon: string) => {
+	const tierLine = (tier: "green" | "yellow" | "hot", icon: string) => {
 		const all = state.journal.filter(
 			(e) =>
 				(e.signal.tier ?? "green") === tier &&
@@ -385,6 +371,7 @@ export function dailyReport(state: BotState, now: number, quote: BrokerQuote | n
 		"<b>السجل الكامل</b> (كل نوع وحده)",
 		tierLine("green", "🟢"),
 		tierLine("yellow", "🟡"),
+		tierLine("hot", "🔥"),
 		...(top.length
 			? [
 					`أكثر أسباب الخسارة: ${top.map((t) => `${FAILURE_AR[t.key as keyof typeof FAILURE_AR] ?? t.key} (${t.count})`).join("، ")}`,
@@ -455,6 +442,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const reports: Record<string, MarketReport> = { ...state.reports };
 	const newBars: Timeframe[] = [];
 	const snaps = new Map<Timeframe, Snapshot>();
+	let day: DayReport | null = null;
 	let shockUntil = state.shockUntil;
 	const shocks: Shock[] = [];
 
@@ -539,7 +527,8 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		}
 		const tryAdd = (tf: Timeframe, setup: Setup) => {
 			const sig: Signal = setup.signal;
-			const tag = `${tf}: ${sig.tier === "yellow" ? "🟡" : "🟢"} ${sig.side} ${sig.grade ?? ""}`;
+			const icon = sig.tier === "yellow" ? "🟡" : sig.tier === "hot" ? "🔥" : "🟢";
+			const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
 			if (!setup.send) return void log.push(`${tag} held back (score ${setup.graded.score})`);
 			const guard = guardState(journal, now);
 			if (guard.active) return void log.push(`${tag} held back: ${guard.rule}`);
@@ -627,8 +616,38 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 					);
 			}
 		}
+		// "Gold today" from today's candles, and the 🔥 golden setups on the 5-minute close.
+		day = dayReport({
+			now,
+			daily: set["1d"] ?? [],
+			c5: set["5m"] ?? [],
+			c15: set["15m"] ?? [],
+			c1h: set["1h"] ?? [],
+		});
+		const five = snaps.get("5m");
+		if (day && five) {
+			const last5 = five.candles.at(-1) as Candle;
+			const today5 = (set["5m"] ?? []).filter((c) => c.openTime >= (day as DayReport).dayStart);
+			const g = goldenAt(day, today5);
+			const calm =
+				!isWeekendWindow(last5.closeTime + 1) &&
+				!isBrokerBreak(last5.closeTime + 1) &&
+				blockingEvent(last5.closeTime + 1, INTERVALS["5m"]) === null;
+			if (g && calm) {
+				const n5 = five.candles.length - 1;
+				const setup = goldenSetup(
+					five.candles,
+					g,
+					five.features.atr14[n5] as number,
+					INTERVALS["5m"],
+					reports["5m"] ?? null,
+					learned,
+					soon,
+				);
+				if (setup) tryAdd("5m", setup);
+			}
+		}
 	}
-	const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
 
 	// Deliver every message that is due and not yet delivered.
 	let sent = [...state.sent];
@@ -670,14 +689,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		if (e.status !== "open" && sent.includes(sigKey))
 			await deliver(`res:${e.id}`, resultText(e, state.settings));
 	}
-	for (const tf of toReport) {
-		const r = reports[tf];
-		// Only a report written for this very candle (an older one would be stale).
-		if (r && r.at === decisions[tf]?.at) {
-			const d = decisions[tf];
-			await deliver(`rep:${tf}:${r.at}`, reportText(r, d?.kind === "signal"));
-		}
-	}
+	// The day report at every 15-minute close (the 15m candle and the 5m one close together).
+	if (day && newBars.includes("15m"))
+		await deliver(`day:${day.at}`, dayText(day, reports["15m"]?.notes ?? []));
 	const guard = guardState(journal, now);
 	if (guard.active)
 		await deliver(
@@ -726,6 +740,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			reports,
 			feedDownSince,
 			shockUntil,
+			day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
 		},
 		log,
 	};

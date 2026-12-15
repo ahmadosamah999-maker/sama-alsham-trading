@@ -25,7 +25,7 @@ const signal = z.object({
 	target: z.number(),
 	status: z.enum(["open", "win", "loss", "expired", "cancelled"]),
 	r: z.number().nullable(),
-	tier: z.enum(["green", "yellow"]).default("green"),
+	tier: z.enum(["green", "yellow", "hot"]).default("green"),
 	grade: z.enum(["A", "B", "C"]).nullable().default(null),
 	pattern: z.string().nullable().default(null),
 	why: z.array(z.string()).default([]),

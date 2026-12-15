@@ -4,6 +4,7 @@ import * as fmt from "../app/format";
 import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
+import { dayText } from "./day-report";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -32,7 +33,9 @@ export const HELP = [
 	"<b>أوامر سما الشام</b>",
 	"/status — حالة السوق الآن على كل فريم، ولماذا لا توجد إشارة",
 	"/price — سعر الذهب الآن عند وسيطك، والسبريد",
-	"/balance 1000 — رصيدك بالدولار لحساب حجم اللوت (مخاطرة 0.5%)",
+	"/scan — تحليل «الذهب اليوم» الآن: المستويات والاتجاه والمؤشرات والخلاصة",
+	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
+	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
 	"/help — هذه القائمة",
 	"",
 	"<i>الأوامر تغيّر طريقة العرض فقط. النظام لا ينفذ صفقات أبداً.</i>",
@@ -54,9 +57,17 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 			}
 			return {
 				settings: { ...s, balance: v },
-				reply: `✅ حُفظ الرصيد: <b>${v}$</b>\nكل إشارة ستحمل حجم اللوت بمخاطرة 0.5% من رصيدك.`,
+				reply: `✅ حُفظ الرصيد: <b>${v}$</b>\nتستخدمه الحاسبة: <code>/calc الدخول الوقف</code>`,
 			};
 		}
+		case "/scan":
+			return keep(
+				ctx.state.day
+					? dayText(ctx.state.day.report, ctx.state.day.notes)
+					: "لا يوجد تحليل لليوم بعد: يظهر بعد أول نصف ساعة من بيانات وسيطك.",
+			);
+		case "/calc":
+			return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance));
 		case "/offset":
 			return keep("لم يعد هذا مطلوباً: الأسعار تأتي من وسيطك في MT4 مباشرة، بلا فرق.");
 		case "/price":
@@ -66,6 +77,47 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		default:
 			return keep(HELP);
 	}
+}
+
+const CALC_HELP = [
+	"🧮 <b>حاسبة اللوت والخسارة</b>",
+	"اكتب: <code>/calc الدخول الوقف الرصيد المخاطرة%</code>",
+	"مثال: <code>/calc 3697 3712 10000 1</code>",
+	"الرصيد اختياري إذا حفظته بـ /balance، والمخاطرة 1% إذا لم تكتبها.",
+].join("\n");
+
+/**
+ * Lot size and money at risk for a trade the user plans: the stop distance in dollars per
+ * ounce × 100 ounces per lot (MT4 gold), rounded DOWN to 0.01 lot so the risk is never more
+ * than asked. The spread is not included: keep a little margin.
+ */
+export function calcText(args: ReadonlyArray<string>, savedBalance: string | null): string {
+	const num = (x: string | undefined) =>
+		x === undefined ? Number.NaN : Number(x.replace(",", "."));
+	const entry = num(args[0]);
+	const stop = num(args[1]);
+	const balance = num(args[2] ?? savedBalance ?? undefined);
+	const riskPct = args[3] === undefined ? 1 : num(args[3]);
+	if (![entry, stop, balance, riskPct].every((x) => Number.isFinite(x) && x > 0) || entry === stop)
+		return CALC_HELP;
+	if (riskPct > 10)
+		return "⚠️ المخاطرة أكبر من 10% في صفقة واحدة تمحو الحساب بسرعة. اختر 0.5% إلى 2%.";
+	const dist = Math.abs(entry - stop);
+	const riskUsd = (balance * riskPct) / 100;
+	const lots = Math.floor((riskUsd / (dist * 100)) * 100 + 1e-9) / 100;
+	const long = stop < entry;
+	const at = (r: number) => (long ? entry + r * dist : entry - r * dist).toFixed(2);
+	if (lots < 0.01)
+		return `⚠️ الرصيد ${balance}$ بمخاطرة ${riskPct}% (${riskUsd.toFixed(2)}$) لا يكفي لأصغر حجم 0.01 لوت مع وقف يبعد ${dist.toFixed(2)}$. قرّب الوقف أو لا تدخل.`;
+	const loss = lots * 100 * dist;
+	return [
+		`🧮 <b>${long ? "شراء" : "بيع"} · الدخول ${entry.toFixed(2)} · الوقف ${stop.toFixed(2)}</b>`,
+		`الحجم: <b>${lots.toFixed(2)} لوت</b> (مخاطرة ${riskPct}% من ${balance}$)`,
+		`الخسارة عند الوقف: <b>${loss.toFixed(2)}$</b>`,
+		`الربح عند 1R (${at(1)}): +${loss.toFixed(2)}$`,
+		`الربح عند 2R (${at(2)}): +${(2 * loss).toFixed(2)}$`,
+		"<i>بدون السبريد: اترك هامشاً صغيراً.</i>",
+	].join("\n");
 }
 
 export function feedLine(quote: BrokerQuote | null, now: number): string {

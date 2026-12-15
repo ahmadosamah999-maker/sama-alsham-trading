@@ -76,6 +76,7 @@ export interface SignalMessageInput {
 const TIER_AR = {
 	green: "🟢 رئيسية",
 	yellow: "🟡 متوسطة الثقة",
+	hot: "🔥 فرصة ذهبية (تجريبية)",
 } as const;
 const GRADE_AR = { A: "A قوية", B: "B جيدة", C: "C ضعيفة" } as const;
 
@@ -108,7 +109,7 @@ export function signalMessage(m: SignalMessageInput): string {
 		"تُلغى إذا فتحت الشمعة التالية خارج منطقة الدخول.",
 	];
 	return [
-		`🚨 <b>إشارة دخول: ${buy ? "شراء 📈" : "بيع 📉"} الذهب</b>`,
+		`${s.tier === "hot" ? "🔥 <b>فرصة ذهبية" : "🚨 <b>إشارة دخول"}: ${buy ? "شراء 📈" : "بيع 📉"} الذهب</b>`,
 		[
 			s.tier ? TIER_AR[s.tier] : "",
 			s.grade ? `الدرجة ${GRADE_AR[s.grade]}` : "",
@@ -126,7 +127,7 @@ export function signalMessage(m: SignalMessageInput): string {
 				]
 			: []),
 		odds,
-		...(m.size ? [`💰 الحجم: ${escapeHtml(m.size)}`] : []),
+		...(m.size ? [`💰 ${escapeHtml(m.size)}`] : []),
 		`⏳ صالحة حتى ${escapeHtml(m.expires)}`,
 		"",
 		"<b>لماذا؟</b>",

@@ -4,10 +4,11 @@ import type { StrategyParams } from "./params";
 import { type Regime, regimeAt } from "./regime";
 import { isWeekendWindow } from "./session";
 
-export type StrategyName = "trend_pullback" | "mean_reversion" | "pattern" | "breakout";
+export type StrategyName =
+	"trend_pullback" | "mean_reversion" | "pattern" | "breakout" | "day_setup";
 
 /** 🟢 the tested rule set · 🟡 a pattern setup (medium confidence, recorded separately). */
-export type Tier = "green" | "yellow";
+export type Tier = "green" | "yellow" | "hot";
 export type Grade = "A" | "B" | "C";
 
 /** One reason for or against a setup. `weight` > 0 is for, < 0 against, 0 a note. */

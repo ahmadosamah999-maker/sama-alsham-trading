@@ -181,6 +181,7 @@ const STRATEGY_AR: Record<Signal["strategy"], string> = {
 	mean_reversion: "ارتداد من حدود Bollinger",
 	pattern: "نمط فني",
 	breakout: "اختراق مع وقف متحرك",
+	day_setup: "فرصة ذهبية من مستويات اليوم",
 };
 
 function levelsOf(s: Signal) {
@@ -746,7 +747,7 @@ async function loadFeed() {
 		return `<div class="row" data-kind="${d.kind}"><span class="tf">${icon} ${label}</span><span>${fmt.escNums(d.reason)}</span></div>`;
 	}).join("");
 	const s = summarize(feed.journal);
-	const tierSum = (tier: "green" | "yellow") => {
+	const tierSum = (tier: "green" | "yellow" | "hot") => {
 		const t = summarize(feed.journal.filter((x) => x.tier === tier));
 		return t.closed
 			? `${t.closed} مغلقة · رابحة ${t.wins} · ${fmt.r(t.totalR)}`
@@ -759,14 +760,14 @@ async function loadFeed() {
 	$("srv-summary").innerHTML =
 		shock +
 		(s.signals
-			? `${fmt.escNums(`إشارات الخادم: ${s.signals} · مغلقة: ${s.closed} · رابحة: ${s.wins} · المجموع ${fmt.r(s.totalR)}`)}<br>${fmt.escNums(`🟢 الرئيسية: ${tierSum("green")}`)}<br>${fmt.escNums(`🟡 متوسطة الثقة: ${tierSum("yellow")}`)}`
+			? `${fmt.escNums(`إشارات الخادم: ${s.signals} · مغلقة: ${s.closed} · رابحة: ${s.wins} · المجموع ${fmt.r(s.totalR)}`)}<br>${fmt.escNums(`🟢 الرئيسية: ${tierSum("green")}`)}<br>${fmt.escNums(`🟡 متوسطة الثقة: ${tierSum("yellow")}`)}<br>${fmt.escNums(`🔥 الفرص الذهبية: ${tierSum("hot")}`)}`
 			: "لم يرسل الخادم أي إشارة بعد. يرسل فقط حين تجتمع كل الشروط.");
 	const rows = [...feed.journal]
 		.reverse()
 		.slice(0, 10)
 		.map(
 			(x) =>
-				`<tr><td class="num">${fmt.esc(fmt.stamp(x.issuedAt + 1))}</td><td>${x.tier === "yellow" ? "🟡" : "🟢"}${x.grade ? ` ${x.grade}` : ""} ${fmt.esc(feedTimeframe(x))}</td><td class="${x.side === "long" ? "win" : "loss"}">${x.side === "long" ? "شراء" : "بيع"}${x.pattern ? `<br><span class="small">${fmt.esc(x.pattern)}</span>` : ""}</td><td>${SRV_STATUS[x.status]}${x.why.length ? `<br><span class="small muted" title="${fmt.esc(x.why.join(" · "))}">🔍 ${fmt.esc(x.why[0] ?? "")}</span>` : ""}</td><td class="num ${(x.r ?? 0) > 0 ? "win" : (x.r ?? 0) < 0 ? "loss" : ""}">${x.r === null ? "—" : fmt.esc(fmt.r(x.r))}</td></tr>`,
+				`<tr><td class="num">${fmt.esc(fmt.stamp(x.issuedAt + 1))}</td><td>${x.tier === "yellow" ? "🟡" : x.tier === "hot" ? "🔥" : "🟢"}${x.grade ? ` ${x.grade}` : ""} ${fmt.esc(feedTimeframe(x))}</td><td class="${x.side === "long" ? "win" : "loss"}">${x.side === "long" ? "شراء" : "بيع"}${x.pattern ? `<br><span class="small">${fmt.esc(x.pattern)}</span>` : ""}</td><td>${SRV_STATUS[x.status]}${x.why.length ? `<br><span class="small muted" title="${fmt.esc(x.why.join(" · "))}">🔍 ${fmt.esc(x.why[0] ?? "")}</span>` : ""}</td><td class="num ${(x.r ?? 0) > 0 ? "win" : (x.r ?? 0) < 0 ? "loss" : ""}">${x.r === null ? "—" : fmt.esc(fmt.r(x.r))}</td></tr>`,
 		)
 		.join("");
 	$("srv-signals").innerHTML = rows

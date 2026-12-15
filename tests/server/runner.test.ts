@@ -22,15 +22,16 @@ import {
 	lastClosedOpen,
 	parseSettings,
 	parseState,
+	perLotLine,
 	resultText,
 	runOnce,
 	shockText,
 	signalText,
-	sizeLine,
 	stopText,
 	updateStop,
 	WELCOME,
 } from "../../src/server/runner";
+import { bucketOf, dayFixture } from "../fixtures/day";
 import { syntheticCandles } from "../fixtures/synthetic";
 
 const HOUR = 3_600_000;
@@ -176,9 +177,9 @@ describe("runOnce", () => {
 				timeframes: ["1h"],
 			},
 		);
+		// The market report is kept for the page; Telegram gets the "gold today" report instead.
 		expect(r.state.reports["1h"]?.at).toBe(last.closeTime);
-		expect(messages.some((m) => m.includes("📊 <b>تحليل الذهب · ساعة"))).toBe(true);
-		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);
+		expect(r.state.sent.some((k) => k.startsWith("rep:"))).toBe(false);
 	});
 
 	it("waits for the newest candle instead of re-reading an old one", async () => {
@@ -414,7 +415,7 @@ describe("messages from journal entries", () => {
 		expect(text).toContain("الدخول: <code>3680.15</code>");
 		expect(text).toContain("الخروج: <code>3700.00</code> · خلال الشمعة");
 		expect(text).toContain("المدة: 15 دقيقة");
-		expect(text).toMatch(/النتيجة بحجم 0\.\d\d لوت: <b>\+\d+\.\d\d\$<\/b>/);
+		expect(text).toContain("لكل 0.01 لوت: <b>+19.85$</b>");
 		const loss = resultText(
 			entry({ status: "loss", r: -1.05, fill: { ...fill, exitPrice: 3669.8 } }, { side: "short" }),
 			{ balance: "10000" },
@@ -423,7 +424,7 @@ describe("messages from journal entries", () => {
 		expect(loss).toContain("البيع");
 		const expired = resultText(entry({ status: "expired", r: 0.3, fill }));
 		expect(expired).toContain("(انتهاء المدة)");
-		expect(expired).not.toContain("لوت");
+		expect(expired).toContain("لكل 0.01 لوت");
 		expect(resultText(entry({ status: "cancelled" }))).toContain("أُلغيت إشارة الشراء");
 		expect(resultText(entry({ status: "win", r: null }, { expiresAt: t + 7 }))).toContain("+0.00R");
 	});
@@ -437,17 +438,13 @@ describe("messages from journal entries", () => {
 		);
 		expect(text).toContain("0.24$");
 		expect(text).toMatch(/أُرسلت: .*\d\d:\d\d:\d\d/);
-		expect(text).toMatch(/الحجم: 0\.\d\d لوت/);
-		expect(signalText(entry({}, { expiresAt: t + 7 }), "0.01")).toContain("أرسل /balance");
+		// 3681 (worst long edge) to 3670 = 11$ + 0.24$ spread per ounce.
+		expect(text).toContain("كل 0.01 لوت = 11.24$ خسارة عند الوقف");
 	});
 
-	it("sizes from the worst edge of the entry zone, and refuses what the balance cannot carry", () => {
-		const e = entry({});
-		expect(sizeLine(e, { balance: "10" })).toContain("لا تدخل");
-		expect(sizeLine(entry({}, { stop: 3700 }), { balance: "10000" })).toContain("تعذّر");
-		const z = sizeLine(e, { balance: "10000" });
-		// 0.5% of 10000 = 50$; from 3681 (worst long edge) to 3670 minus spread is about 11.35$ per ounce.
-		expect(z).toContain("0.04 لوت");
+	it("gives the loss per 0.01 lot from the worst edge, with the breakout's lower risk", () => {
+		expect(perLotLine(entry({}, { strategy: "breakout" as never }))).toContain("خاطر بـ 0.25% فقط");
+		expect(perLotLine(entry({}))).not.toContain("خاطر");
 	});
 
 	it("reports the guard and sends a guard stop once", async () => {
@@ -534,9 +531,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const rep = r.state.reports["1h"];
 		expect(rep?.extras?.usd?.changePct).toBeCloseTo(1, 6);
 		expect(rep?.notes?.some((n) => n.startsWith("💵 الدولار يقوى"))).toBe(true);
-		const report = r.messages.find((m) => m.startsWith("📊")) as string;
-		expect(report).toContain("💵 الدولار يقوى");
-		expect(report).toContain("البيفوت اليومي");
+		expect(rep?.notes?.some((n) => n.startsWith("البيفوت اليومي"))).toBe(true);
 		const broken = await run(EMPTY_STATE, {
 			fx: async () => {
 				throw new Error("fx down");
@@ -582,18 +577,25 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	it("claims each message once in the database, and frees it when sending fails", async () => {
 		const claimed: string[] = [];
 		const released: string[] = [];
-		const r = await run(EMPTY_STATE, {
-			claim: async (k) => {
-				claimed.push(k);
-				return !k.startsWith("rep:");
+		const r = await runOnce(
+			{ ...EMPTY_STATE, lastDaily: damascusDate(now) },
+			{
+				source: fakeSource(() => history),
+				quote: quoteAt(now),
+				now: () => (clockNow = now),
+				timeframes: ["1h"],
+				claim: async (k) => {
+					claimed.push(k);
+					return !k.startsWith("welcome");
+				},
+				release: async (k) => {
+					released.push(k);
+				},
+				send: async (m) => !m.includes("🟢 رئيسية"),
 			},
-			release: async (k) => {
-				released.push(k);
-			},
-			send: async (m) => !m.includes("🟢 رئيسية"),
-		});
-		// A report someone else already claimed is marked sent without sending it again.
-		expect(r.state.sent.some((k) => k.startsWith("rep:1h:"))).toBe(true);
+		);
+		// A message someone else already claimed is marked sent without sending it again.
+		expect(r.state.sent).toContain("welcome:4");
 		// The signal failed to send: its key is released for the next run.
 		expect(released.some((k) => k.startsWith("sig:"))).toBe(true);
 		expect(r.state.sent.some((k) => k.startsWith("sig:"))).toBe(false);
@@ -825,7 +827,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 		const b = r.state.journal.find((e) => e.signal.strategy === "breakout");
 		expect(b?.signal.maxBars).toBe(48);
 		const text = messages.find((m) => m.includes("🔁 وقف متحرك")) as string;
-		expect(text).toContain("مخاطرة 0.25%");
+		expect(text).toContain("كل 0.01 لوت =");
 		expect(text).toContain("غالباً تُغلق بالوقف المتحرك");
 	});
 
@@ -929,5 +931,56 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 		const r = await runOnce({ ...base, sent: ["welcome:4", "sig:m1"] }, deps);
 		expect(messages[0]).toContain("حرّك وقف الخسارة إلى <code>4001.50</code>");
 		expect(r.state.sent).toContain("mgmt:m1:4001.50");
+	});
+});
+
+describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
+	it("sends the day report at the 15-minute close and a 🔥 alert on a rejection of today's low", async () => {
+		const f = dayFixture();
+		const c5 = [...f.c5];
+		const lastBar = c5.at(-1) as Candle;
+		// A long lower wick back to today's low, closing up: not big enough to count as a shock.
+		c5[c5.length - 1] = { ...lastBar, open: 3679.5, high: 3680.3, low: 3675.5, close: 3680 };
+		const c15 = bucketOf(c5, 15 * 60_000);
+		const c1h = bucketOf(c5, HOUR);
+		const byTf: Record<string, Candle[]> = {
+			"5m": c5,
+			"15m": c15,
+			"1h": c1h,
+			"4h": c1h,
+			"1d": f.daily,
+		};
+		const source: MarketSource = {
+			kind: "broker",
+			serverTime: async () => clockNow,
+			history: async (tf, n) => (byTf[tf] ?? []).slice(-n),
+			latest: async (tf, n) => (byTf[tf] ?? []).slice(-n),
+		};
+		const t = (c5.at(-1) as Candle).closeTime + 1 + 30_000;
+		const messages: string[] = [];
+		const r = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(t) },
+			{
+				source,
+				quote: quoteAt(t),
+				now: () => (clockNow = t),
+				send: async (m: string) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["5m", "15m"],
+			},
+		);
+		const day = messages.find((m) => m.startsWith("📊 <b>الذهب اليوم")) as string;
+		expect(day).toContain("📖 <b>قصة اليوم:</b>");
+		expect(r.state.day?.report.open).toBe((c5[300] as Candle).open);
+		const hot = r.state.journal.find((e) => e.signal.tier === "hot");
+		expect(hot?.signal).toMatchObject({ strategy: "day_setup", side: "long", maxBars: 24 });
+		expect(messages.some((m) => m.startsWith("🔥 <b>فرصة ذهبية: شراء 📈 الذهب</b>"))).toBe(true);
+		// The day report is kept: parsed back from storage, it serves /scan.
+		expect(parseState(JSON.parse(JSON.stringify(r.state))).day?.report.at).toBe(
+			r.state.day?.report.at,
+		);
+		expect(parseState({ day: { report: 1 } }).day).toBeNull();
 	});
 });

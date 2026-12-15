@@ -12,7 +12,7 @@ import {
 	patternsAt,
 	seriesOf,
 } from "../../src/analysis/pattern-stats";
-import { gradeGreen, readPatterns } from "../../src/analysis/setups";
+import { goldenSetup, gradeGreen, readPatterns } from "../../src/analysis/setups";
 import { SHOCK, SHOCK_AR, shockAt } from "../../src/analysis/shock";
 import type { Candle } from "../../src/core/types";
 import { atr } from "../../src/indicators";
@@ -401,5 +401,34 @@ describe("shockAt", () => {
 		expect(shockAt(base(8), [...flatAtr(4), null, ...flatAtr(3)], 7)).toBeNull();
 		expect(SHOCK.spikeAtr).toBe(3);
 		expect(SHOCK_AR.gap).toBe("فجوة سعرية");
+	});
+});
+
+describe("goldenSetup", () => {
+	it("builds the 🔥 signal with a 2R target, and refuses a stop on the wrong side", () => {
+		const c = syntheticCandles(30, 2);
+		const close = (c.at(-1) as Candle).close;
+		const s = goldenSetup(
+			c,
+			{ side: "short", kind: "reject_high", stop: close + 5, label: "رفض" },
+			2,
+			300_000,
+			null,
+		);
+		expect(s?.signal).toMatchObject({
+			tier: "hot",
+			strategy: "day_setup",
+			target: close - 10,
+			maxBars: 24,
+		});
+		expect(
+			goldenSetup(
+				c,
+				{ side: "long", kind: "reject_low", stop: close + 1, label: "x" },
+				2,
+				300_000,
+				null,
+			),
+		).toBeNull();
 	});
 });
