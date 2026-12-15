@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Signal } from "../../src/analysis/decide";
-import { resolveSignal } from "../../src/backtest/outcome";
+import { managedStop, resolveSignal } from "../../src/backtest/outcome";
 import type { Candle } from "../../src/core/types";
 
 const HOUR = 3_600_000;
@@ -97,6 +97,24 @@ describe("resolveSignal", () => {
 		const flat = bars([SIGNAL_BAR, [100, 105, 95, 101], [101, 103, 89, 90]]);
 		expect(resolveSignal(flat, managed, NO_COSTS, 24)).toMatchObject({
 			trade: { outcome: "loss", exitPrice: 90, r: -1 },
+		});
+	});
+
+	it("reports where the managed stop of an open trade stands", () => {
+		const managed = { ...LONG, target: 200, manage: { breakevenR: 1, trailAtr: 2 } };
+		const c = bars([SIGNAL_BAR, [100, 112, 99, 111], [111, 130, 110.5, 128]]);
+		expect(managedStop(c, managed, NO_COSTS)).toMatchObject({
+			stop: 110,
+			armed: true,
+			entryPrice: 100,
+			risk: 10,
+		});
+		expect(managedStop(c, LONG, NO_COSTS)).toBeNull();
+		expect(managedStop(bars([SIGNAL_BAR]), managed, NO_COSTS)).toBeNull();
+		const short = { ...SHORT, target: 0, manage: { breakevenR: 1, trailAtr: 2 } };
+		expect(managedStop(bars([SIGNAL_BAR, [100, 101, 95, 96]]), short, NO_COSTS)).toMatchObject({
+			stop: 110,
+			armed: false,
 		});
 	});
 

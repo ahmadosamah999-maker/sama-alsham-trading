@@ -4,7 +4,7 @@ import type { StrategyParams } from "./params";
 import { type Regime, regimeAt } from "./regime";
 import { isWeekendWindow } from "./session";
 
-export type StrategyName = "trend_pullback" | "mean_reversion" | "pattern";
+export type StrategyName = "trend_pullback" | "mean_reversion" | "pattern" | "breakout";
 
 /** 🟢 the tested rule set · 🟡 a pattern setup (medium confidence, recorded separately). */
 export type Tier = "green" | "yellow";
@@ -49,6 +49,8 @@ export interface Signal {
 	 * trails the best price since entry by trailAtr × ATR (ATR at the signal).
 	 */
 	readonly manage?: { readonly breakevenR: number; readonly trailAtr: number } | undefined;
+	/** Time limit in candles, when it differs from the strategy parameters' maxBarsInTrade. */
+	readonly maxBars?: number | undefined;
 	/** Estimated chance of reaching the target first, and how many past trades it rests on. */
 	readonly odds?: { readonly p: number; readonly n: number } | undefined;
 }

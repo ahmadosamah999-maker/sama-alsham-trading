@@ -180,6 +180,7 @@ const STRATEGY_AR: Record<Signal["strategy"], string> = {
 	trend_pullback: "ارتداد في اتجاه قوي",
 	mean_reversion: "ارتداد من حدود Bollinger",
 	pattern: "نمط فني",
+	breakout: "اختراق مع وقف متحرك",
 };
 
 function levelsOf(s: Signal) {

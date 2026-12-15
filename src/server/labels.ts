@@ -10,6 +10,7 @@ export const STRATEGY_AR = {
 	trend_pullback: "ارتداد في اتجاه قوي",
 	mean_reversion: "ارتداد من حد Bollinger",
 	pattern: "نمط فني",
+	breakout: "اختراق مع وقف متحرك",
 } as const;
 
 export const STATUS_AR = {

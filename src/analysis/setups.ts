@@ -1,5 +1,6 @@
 import type { Costs } from "../backtest/outcome";
 import type { Candle, Timeframe } from "../core/types";
+import { BREAKOUT, BREAKOUT_AR, type BreakoutSetup } from "./breakout";
 import type { Signal } from "./decide";
 import {
 	type Graded,
@@ -138,4 +139,62 @@ export function gradeGreen(
 		graded,
 		send: shouldSend("green", graded, s.rr),
 	};
+}
+
+/**
+ * The 🟡 signal of a breakout (analysis/breakout.ts): fixed stop, 6R target, managed stop,
+ * 48-candle limit. Sent whatever its context grade (the tested rules had no grade filter);
+ * the grade and reasons are shown for information.
+ */
+export function breakoutSetup(
+	candles: ReadonlyArray<Candle>,
+	i: number,
+	b: BreakoutSetup,
+	atrNow: number,
+	stepMs: number,
+	report: MarketReport | null,
+	learned?: Readonly<Record<string, number>>,
+	eventSoon?: string | null,
+): Setup {
+	const c = candles[i] as Candle;
+	const long = b.side === "long";
+	const risk = BREAKOUT.stopAtr * atrNow;
+	const stop = long ? c.close - risk : c.close + risk;
+	const target = long ? c.close + BREAKOUT.targetR * risk : c.close - BREAKOUT.targetR * risk;
+	const graded = gradeSetup({
+		side: b.side,
+		entry: c.close,
+		stop,
+		target,
+		report,
+		learned,
+		eventSoon,
+	});
+	const signal: Signal = {
+		strategy: "breakout",
+		strategyVersion: "T16",
+		side: b.side,
+		index: i,
+		issuedAt: c.closeTime,
+		reference: c.close,
+		entryZone: [c.close - 0.5 * atrNow, c.close + 0.5 * atrNow],
+		stop,
+		target,
+		rr: BREAKOUT.targetR,
+		atr: atrNow,
+		regime: "unclear",
+		reasons: [
+			BREAKOUT_AR[b.rule],
+			`في اتجاه الفريم اليومي (${long ? "فوق" : "تحت"} متوسط 50 يوماً)`,
+		],
+		expiresAt: c.closeTime + 1 + stepMs,
+		pattern: "اختراق مع وقف متحرك",
+		tier: "yellow",
+		grade: graded.grade ?? "C",
+		factors: graded.factors,
+		manage: BREAKOUT.manage,
+		maxBars: BREAKOUT.maxBars,
+		odds: successOdds([BREAKOUT.record[0], BREAKOUT.record[1], BREAKOUT.record[2]]) ?? undefined,
+	};
+	return { signal, graded, send: true };
 }

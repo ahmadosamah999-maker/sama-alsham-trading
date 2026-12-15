@@ -23,6 +23,8 @@ export interface JournalEntry {
 	readonly fill?: Fill | undefined;
 	/** Costs at the moment of the signal (the broker's real spread then); settles with these. */
 	readonly costs?: Costs | undefined;
+	/** Last managed stop sent to the user (trade management messages). */
+	readonly lastStop?: number | undefined;
 	/** Why a losing trade lost (learning/failure), filled in when it settles. */
 	readonly why?: ReadonlyArray<{ readonly key: string; readonly text: string }> | undefined;
 }
@@ -85,7 +87,7 @@ export function settle(
 			candles,
 			{ ...e.signal, index: idx },
 			e.costs ?? costs,
-			params.maxBarsInTrade,
+			e.signal.maxBars ?? params.maxBarsInTrade,
 		);
 		if (res.kind === "unresolved") return e;
 		if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
@@ -106,7 +108,7 @@ export function settle(
 }
 
 const signalSchema = z.object({
-	strategy: z.enum(["trend_pullback", "mean_reversion", "pattern"]),
+	strategy: z.enum(["trend_pullback", "mean_reversion", "pattern", "breakout"]),
 	strategyVersion: z.string(),
 	side: z.enum(["long", "short"]),
 	index: z.number().int(),
@@ -143,6 +145,7 @@ const journalSchema = z.array(
 		note: z.string(),
 		costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
 		why: z.array(z.object({ key: z.string(), text: z.string() })).optional(),
+		lastStop: z.number().optional(),
 		fill: z
 			.object({
 				entryTime: z.number(),

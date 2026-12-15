@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { breakoutAt } from "../../src/analysis/breakout";
 import { marketReport } from "../../src/analysis/market-report";
 import { PARAMS_V1 } from "../../src/analysis/params";
 import { readPatterns } from "../../src/analysis/setups";
@@ -7,6 +8,7 @@ import type { JournalEntry } from "../../src/app/journal";
 import { buildSnapshot } from "../../src/app/snapshot";
 import type { Candle, Interval } from "../../src/core/types";
 import type { BrokerQuote, MarketSource } from "../../src/data/source";
+import { atr as atrOf, ema } from "../../src/indicators";
 import {
 	type BotState,
 	brokerCosts,
@@ -25,6 +27,8 @@ import {
 	shockText,
 	signalText,
 	sizeLine,
+	stopText,
+	updateStop,
 	WELCOME,
 } from "../../src/server/runner";
 import { syntheticCandles } from "../fixtures/synthetic";
@@ -746,3 +750,155 @@ function openSignal(side: "long" | "short", k: number) {
 		expiresAt: t + HOUR,
 	};
 }
+
+describe("breakout signals with a managed stop (experimental 🟡)", () => {
+	it("sends a breakout found on the hourly candle, sized at 0.25% risk", async () => {
+		// The fake database returns the same hourly series for every timeframe, "1d" included.
+		let k = 1700;
+		for (; k < all.length; k++) {
+			const c = all.slice(0, k);
+			// As the server reads it: the last 120 "daily" candles.
+			const ev = ema(
+				c.slice(-120).map((x) => x.close),
+				50,
+			).at(-1) as number;
+			const last = c.at(-1) as Candle;
+			const hour = new Date(last.closeTime + 1).getUTCHours();
+			const weekday = new Date(last.closeTime + 1).getUTCDay();
+			const calm = weekday >= 1 && weekday <= 4 && hour >= 1 && hour <= 20;
+			if (
+				calm &&
+				breakoutAt(c.slice(-1500), atrOf(c.slice(-1500), 14), 1499, last.close > ev, last)
+			)
+				break;
+		}
+		const c = all.slice(0, k);
+		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
+		const messages: string[] = [];
+		const r = await runOnce(
+			{
+				...EMPTY_STATE,
+				sent: ["welcome:4"],
+				lastDaily: damascusDate(t),
+				settings: { balance: "10000" },
+			},
+			{
+				source: fakeSource(() => c),
+				quote: quoteAt(t),
+				now: () => (clockNow = t),
+				send: async (m: string) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["1h"],
+			},
+		);
+		const b = r.state.journal.find((e) => e.signal.strategy === "breakout");
+		expect(b?.signal.maxBars).toBe(48);
+		const text = messages.find((m) => m.includes("🔁 وقف متحرك")) as string;
+		expect(text).toContain("مخاطرة 0.25%");
+		expect(text).toContain("غالباً تُغلق بالوقف المتحرك");
+	});
+
+	it("records the managed stop once it moves, and tells the user to move theirs", () => {
+		const H = HOUR;
+		const t0 = Date.UTC(2026, 11, 14, 8);
+		const row = (k: number, o: number, h: number, l: number, cl: number): Candle => ({
+			openTime: t0 + k * H,
+			closeTime: t0 + (k + 1) * H - 1,
+			open: o,
+			high: h,
+			low: l,
+			close: cl,
+			volume: 1,
+		});
+		const signal = {
+			strategy: "breakout" as const,
+			strategyVersion: "T16",
+			side: "long" as const,
+			index: 0,
+			issuedAt: t0 + H - 1,
+			reference: 100,
+			entryZone: [99, 101] as [number, number],
+			stop: 97,
+			target: 118,
+			rr: 6,
+			atr: 2,
+			regime: "unclear" as const,
+			reasons: [],
+			expiresAt: t0 + 2 * H,
+			manage: { breakevenR: 1, trailAtr: 2 },
+			maxBars: 48,
+		};
+		const e: JournalEntry = { id: "b1", signal, seenAt: 0, status: "open", r: null, note: "" };
+		const costs = { feeRate: 0, slippage: 0 };
+		const start = [row(0, 100, 100.5, 99.5, 100), row(1, 100, 101, 99.5, 100.5)];
+		// Not yet +1R: nothing to move.
+		expect(updateStop(e, start, H, costs)).toBe(e);
+		// +1R reached (103): stop to the entry, 100.
+		const be = updateStop(e, [...start, row(2, 100.5, 103.2, 100.2, 103)], H, costs);
+		expect(be.lastStop).toBe(100);
+		expect(stopText(be, "0.01")).toContain("حرّك وقف الخسارة إلى <code>100.00</code>");
+		expect(stopText(be, "0.01")).toContain("بلا خسارة");
+		// Trailing: best 108 -> stop 104.
+		const trail = updateStop(
+			be,
+			[...start, row(2, 100.5, 103.2, 100.2, 103), row(3, 103, 108, 103, 107.5)],
+			H,
+			costs,
+		);
+		expect(trail.lastStop).toBe(104);
+		expect(stopText(trail, "0.01")).toContain("يتبع السعر");
+		// A tiny move (under 0.25 ATR) sends nothing new.
+		expect(
+			updateStop(
+				trail,
+				[...start, row(2, 100.5, 103.2, 100.2, 103), row(3, 103, 108.3, 103, 107.5)],
+				H,
+				costs,
+			),
+		).toBe(trail);
+		// Other timeframes, closed entries, unmanaged or unknown candles are left alone.
+		expect(updateStop(e, start, 15 * 60_000, costs)).toBe(e);
+		expect(updateStop({ ...e, status: "win" }, start, H, costs).status).toBe("win");
+		expect(
+			updateStop({ ...e, signal: { ...signal, manage: undefined } }, start, H, costs).lastStop,
+		).toBeUndefined();
+		expect(updateStop(e, [], H, costs)).toBe(e);
+	});
+
+	it("sends each stop move once, only for a signal the user received", async () => {
+		const t = Date.UTC(2026, 11, 14, 12);
+		const open: JournalEntry = {
+			id: "m1",
+			signal: {
+				...openSignal("long", 1),
+				issuedAt: t - HOUR - 1,
+				expiresAt: t - 1,
+				manage: { breakevenR: 1, trailAtr: 2 },
+			},
+			seenAt: t,
+			status: "open",
+			r: null,
+			note: "",
+			lastStop: 4001.5,
+		};
+		const messages: string[] = [];
+		const deps = {
+			source: fakeSource(() => []),
+			quote: null,
+			now: () => (clockNow = t),
+			send: async (m: string) => {
+				messages.push(m);
+				return true;
+			},
+			timeframes: [] as const,
+		};
+		const base = { ...EMPTY_STATE, journal: [open], lastDaily: damascusDate(t) };
+		await runOnce({ ...base, sent: ["welcome:4"] }, deps);
+		expect(messages).toEqual([]);
+		const r = await runOnce({ ...base, sent: ["welcome:4", "sig:m1"] }, deps);
+		expect(messages[0]).toContain("حرّك وقف الخسارة إلى <code>4001.50</code>");
+		expect(r.state.sent).toContain("mgmt:m1:4001.50");
+	});
+});

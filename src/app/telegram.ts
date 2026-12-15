@@ -119,7 +119,12 @@ export function signalMessage(m: SignalMessageInput): string {
 		"",
 		`▶️ ادخل الآن بين <code>${escapeHtml(m.zone[0])}</code> و <code>${escapeHtml(m.zone[1])}</code>`,
 		`🛑 وقف الخسارة: <code>${escapeHtml(m.stop)}</code>`,
-		`🎯 الهدف: <code>${escapeHtml(m.target)}</code>`,
+		`🎯 الهدف: <code>${escapeHtml(m.target)}</code>${s.manage ? " (بعيد: غالباً تُغلق بالوقف المتحرك)" : ""}`,
+		...(s.manage
+			? [
+					`🔁 وقف متحرك: عند ربح ${s.manage.breakevenR}R انقل الوقف إلى سعر الدخول، ثم أرسل لك كل تحريك جديد.`,
+				]
+			: []),
 		odds,
 		...(m.size ? [`💰 الحجم: ${escapeHtml(m.size)}`] : []),
 		`⏳ صالحة حتى ${escapeHtml(m.expires)}`,

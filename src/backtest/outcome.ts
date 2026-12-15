@@ -130,3 +130,52 @@ export function resolveSignal(
 	/* v8 ignore next */
 	return { kind: "unresolved" };
 }
+
+interface ManageState {
+	readonly stop: number;
+	readonly peak: number;
+	readonly armed: boolean;
+}
+
+/** The managed stop after one more closed candle (see Signal.manage). */
+function manageStep(
+	signal: Signal,
+	entryPrice: number,
+	risk0: number,
+	st: ManageState,
+	bar: Candle,
+): ManageState {
+	const m = signal.manage as NonNullable<Signal["manage"]>;
+	const long = signal.side === "long";
+	const peak = long ? Math.max(st.peak, bar.high) : Math.min(st.peak, bar.low);
+	const gain = long ? peak - entryPrice : entryPrice - peak;
+	const armed = st.armed || gain >= m.breakevenR * risk0;
+	if (!armed) return { stop: st.stop, peak, armed };
+	const trail = long ? peak - m.trailAtr * signal.atr : peak + m.trailAtr * signal.atr;
+	const stop = long ? Math.max(st.stop, entryPrice, trail) : Math.min(st.stop, entryPrice, trail);
+	return { stop, peak, armed };
+}
+
+/**
+ * Where the managed stop of an OPEN trade stands after the last closed candle, by exactly
+ * the rules resolveSignal settles it with. Null if the signal is not managed or not entered.
+ */
+export function managedStop(
+	candles: ReadonlyArray<Candle>,
+	signal: Signal,
+	costs: Costs,
+): (ManageState & { readonly entryPrice: number; readonly risk: number }) | null {
+	const entryBar = candles[signal.index + 1];
+	if (!signal.manage || entryBar === undefined) return null;
+	const long = signal.side === "long";
+	const entryPrice = long ? entryBar.open + costs.slippage : entryBar.open - costs.slippage;
+	const risk = Math.abs(entryPrice - signal.stop);
+	let st: ManageState = {
+		stop: signal.stop,
+		peak: long ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY,
+		armed: false,
+	};
+	for (let k = signal.index + 1; k < candles.length; k++)
+		st = manageStep(signal, entryPrice, risk, st, candles[k] as Candle);
+	return { ...st, entryPrice, risk };
+}

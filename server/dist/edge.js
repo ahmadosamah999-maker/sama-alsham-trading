@@ -913,7 +913,8 @@ var TF_AR = {
 var STRATEGY_AR = {
   trend_pullback: "\u0627\u0631\u062A\u062F\u0627\u062F \u0641\u064A \u0627\u062A\u062C\u0627\u0647 \u0642\u0648\u064A",
   mean_reversion: "\u0627\u0631\u062A\u062F\u0627\u062F \u0645\u0646 \u062D\u062F Bollinger",
-  pattern: "\u0646\u0645\u0637 \u0641\u0646\u064A"
+  pattern: "\u0646\u0645\u0637 \u0641\u0646\u064A",
+  breakout: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0645\u0639 \u0648\u0642\u0641 \u0645\u062A\u062D\u0631\u0643"
 };
 var STATUS_AR = {
   win: "\u0648\u0635\u0644\u062A \u0627\u0644\u0647\u062F\u0641",
@@ -1100,6 +1101,67 @@ function parseIngest(raw, now) {
       rows
     }
   };
+}
+
+// src/analysis/breakout.ts
+var BREAKOUT = {
+  n: 20,
+  stopAtr: 1.5,
+  targetR: 6,
+  maxBars: 48,
+  manage: { breakevenR: 1, trailAtr: 2 },
+  /** Share of the account risked per signal (half the usual: the rules are not accepted). */
+  riskFraction: "0.0025",
+  /** Research record 2012-2022: [trades, wins, average R]. */
+  record: [1515, 401, 0.127]
+};
+var BREAKOUT_AR = {
+  donchian: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0642\u0645\u0629/\u0642\u0627\u0639 \u0622\u062E\u0631 20 \u0633\u0627\u0639\u0629",
+  london: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0646\u0637\u0627\u0642 \u0622\u0633\u064A\u0627 \u0639\u0646\u062F \u0627\u0641\u062A\u062A\u0627\u062D \u0644\u0646\u062F\u0646",
+  prev_day: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0642\u0645\u0629/\u0642\u0627\u0639 \u0627\u0644\u064A\u0648\u0645 \u0627\u0644\u0633\u0627\u0628\u0642"
+};
+var DAY2 = 864e5;
+function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
+  const c = h1[i];
+  const prev = h1[i - 1];
+  const at2 = atr2[i];
+  if (!c || !prev || at2 == null || dailyUp === null || i < BREAKOUT.n) return null;
+  const ok = (long) => long === dailyUp;
+  let hi = Number.NEGATIVE_INFINITY;
+  let lo = Number.POSITIVE_INFINITY;
+  for (let k = i - BREAKOUT.n; k < i; k++) {
+    hi = Math.max(hi, h1[k].high);
+    lo = Math.min(lo, h1[k].low);
+  }
+  if (c.close > hi && ok(true)) return { side: "long", rule: "donchian" };
+  if (c.close < lo && ok(false)) return { side: "short", rule: "donchian" };
+  const closeHour = new Date(c.closeTime + 1).getUTCHours();
+  if (closeHour >= 7 && closeHour <= 12) {
+    const dayStart = c.openTime - c.openTime % DAY2;
+    let rh = Number.NEGATIVE_INFINITY;
+    let rl = Number.POSITIVE_INFINITY;
+    let count = 0;
+    for (let k = i; k >= 0 && h1[k].openTime >= dayStart; k--) {
+      const b = h1[k];
+      if (new Date(b.openTime).getUTCHours() <= 6) {
+        rh = Math.max(rh, b.high);
+        rl = Math.min(rl, b.low);
+        count++;
+      }
+    }
+    const width = rh - rl;
+    if (count >= 5 && width >= 0.5 * at2 && width <= 3 * at2) {
+      if (c.close > rh && prev.close <= rh && ok(true)) return { side: "long", rule: "london" };
+      if (c.close < rl && prev.close >= rl && ok(false)) return { side: "short", rule: "london" };
+    }
+  }
+  if (prevDay) {
+    if (c.close > prevDay.high && prev.close <= prevDay.high && ok(true))
+      return { side: "long", rule: "prev_day" };
+    if (c.close < prevDay.low && prev.close >= prevDay.low && ok(false))
+      return { side: "short", rule: "prev_day" };
+  }
+  return null;
 }
 
 // src/analysis/session.ts
@@ -1467,6 +1529,32 @@ function resolveSignal(candles, signal, costs, maxBars) {
     }
   }
   return { kind: "unresolved" };
+}
+function manageStep(signal, entryPrice, risk0, st, bar2) {
+  const m = signal.manage;
+  const long = signal.side === "long";
+  const peak = long ? Math.max(st.peak, bar2.high) : Math.min(st.peak, bar2.low);
+  const gain = long ? peak - entryPrice : entryPrice - peak;
+  const armed = st.armed || gain >= m.breakevenR * risk0;
+  if (!armed) return { stop: st.stop, peak, armed };
+  const trail = long ? peak - m.trailAtr * signal.atr : peak + m.trailAtr * signal.atr;
+  const stop = long ? Math.max(st.stop, entryPrice, trail) : Math.min(st.stop, entryPrice, trail);
+  return { stop, peak, armed };
+}
+function managedStop(candles, signal, costs) {
+  const entryBar = candles[signal.index + 1];
+  if (!signal.manage || entryBar === void 0) return null;
+  const long = signal.side === "long";
+  const entryPrice = long ? entryBar.open + costs.slippage : entryBar.open - costs.slippage;
+  const risk = Math.abs(entryPrice - signal.stop);
+  let st = {
+    stop: signal.stop,
+    peak: long ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY,
+    armed: false
+  };
+  for (let k = signal.index + 1; k < candles.length; k++)
+    st = manageStep(signal, entryPrice, risk, st, candles[k]);
+  return { ...st, entryPrice, risk };
 }
 
 // src/backtest/stats.ts
@@ -1973,6 +2061,49 @@ function gradeGreen(s, tf, report, learned, eventSoon2) {
     send: shouldSend("green", graded, s.rr)
   };
 }
+function breakoutSetup(candles, i, b, atrNow, stepMs, report, learned, eventSoon2) {
+  const c = candles[i];
+  const long = b.side === "long";
+  const risk = BREAKOUT.stopAtr * atrNow;
+  const stop = long ? c.close - risk : c.close + risk;
+  const target = long ? c.close + BREAKOUT.targetR * risk : c.close - BREAKOUT.targetR * risk;
+  const graded = gradeSetup({
+    side: b.side,
+    entry: c.close,
+    stop,
+    target,
+    report,
+    learned,
+    eventSoon: eventSoon2
+  });
+  const signal = {
+    strategy: "breakout",
+    strategyVersion: "T16",
+    side: b.side,
+    index: i,
+    issuedAt: c.closeTime,
+    reference: c.close,
+    entryZone: [c.close - 0.5 * atrNow, c.close + 0.5 * atrNow],
+    stop,
+    target,
+    rr: BREAKOUT.targetR,
+    atr: atrNow,
+    regime: "unclear",
+    reasons: [
+      BREAKOUT_AR[b.rule],
+      `\u0641\u064A \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0641\u0631\u064A\u0645 \u0627\u0644\u064A\u0648\u0645\u064A (${long ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} \u0645\u062A\u0648\u0633\u0637 50 \u064A\u0648\u0645\u0627\u064B)`
+    ],
+    expiresAt: c.closeTime + 1 + stepMs,
+    pattern: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0645\u0639 \u0648\u0642\u0641 \u0645\u062A\u062D\u0631\u0643",
+    tier: "yellow",
+    grade: graded.grade ?? "C",
+    factors: graded.factors,
+    manage: BREAKOUT.manage,
+    maxBars: BREAKOUT.maxBars,
+    odds: successOdds([BREAKOUT.record[0], BREAKOUT.record[1], BREAKOUT.record[2]]) ?? void 0
+  };
+  return { signal, graded, send: true };
+}
 
 // src/analysis/shock.ts
 var SHOCK = { gapAtr: 2, spikeAtr: 3, burstAtr: 4, burstBars: 3 };
@@ -2039,7 +2170,7 @@ function settle(journal, candles, params, costs, stepMs = 36e5) {
       candles,
       { ...e.signal, index: idx },
       e.costs ?? costs,
-      params.maxBarsInTrade
+      e.signal.maxBars ?? params.maxBarsInTrade
     );
     if (res.kind === "unresolved") return e;
     if (res.kind === "cancelled") return { ...e, status: "cancelled", note: res.reason };
@@ -2059,7 +2190,7 @@ function settle(journal, candles, params, costs, stepMs = 36e5) {
   });
 }
 var signalSchema = z4.object({
-  strategy: z4.enum(["trend_pullback", "mean_reversion", "pattern"]),
+  strategy: z4.enum(["trend_pullback", "mean_reversion", "pattern", "breakout"]),
   strategyVersion: z4.string(),
   side: z4.enum(["long", "short"]),
   index: z4.number().int(),
@@ -2095,6 +2226,7 @@ var journalSchema = z4.array(
     note: z4.string(),
     costs: z4.object({ feeRate: z4.number(), slippage: z4.number() }).optional(),
     why: z4.array(z4.object({ key: z4.string(), text: z4.string() })).optional(),
+    lastStop: z4.number().optional(),
     fill: z4.object({
       entryTime: z4.number(),
       entryPrice: z4.number(),
@@ -2442,7 +2574,10 @@ function signalMessage(m) {
     "",
     `\u25B6\uFE0F \u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646 \u0628\u064A\u0646 <code>${escapeHtml(m.zone[0])}</code> \u0648 <code>${escapeHtml(m.zone[1])}</code>`,
     `\u{1F6D1} \u0648\u0642\u0641 \u0627\u0644\u062E\u0633\u0627\u0631\u0629: <code>${escapeHtml(m.stop)}</code>`,
-    `\u{1F3AF} \u0627\u0644\u0647\u062F\u0641: <code>${escapeHtml(m.target)}</code>`,
+    `\u{1F3AF} \u0627\u0644\u0647\u062F\u0641: <code>${escapeHtml(m.target)}</code>${s.manage ? " (\u0628\u0639\u064A\u062F: \u063A\u0627\u0644\u0628\u0627\u064B \u062A\u064F\u063A\u0644\u0642 \u0628\u0627\u0644\u0648\u0642\u0641 \u0627\u0644\u0645\u062A\u062D\u0631\u0643)" : ""}`,
+    ...s.manage ? [
+      `\u{1F501} \u0648\u0642\u0641 \u0645\u062A\u062D\u0631\u0643: \u0639\u0646\u062F \u0631\u0628\u062D ${s.manage.breakevenR}R \u0627\u0646\u0642\u0644 \u0627\u0644\u0648\u0642\u0641 \u0625\u0644\u0649 \u0633\u0639\u0631 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u062B\u0645 \u0623\u0631\u0633\u0644 \u0644\u0643 \u0643\u0644 \u062A\u062D\u0631\u064A\u0643 \u062C\u062F\u064A\u062F.`
+    ] : [],
     odds,
     ...m.size ? [`\u{1F4B0} \u0627\u0644\u062D\u062C\u0645: ${escapeHtml(m.size)}`] : [],
     `\u23F3 \u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649 ${escapeHtml(m.expires)}`,
@@ -2774,22 +2909,23 @@ function sizing(e, u) {
   try {
     const r2 = sizeFor(brokerPlatform(spreadAt(e)), {
       balance: u.balance,
-      riskFraction: "0.005",
+      riskFraction: riskOf(e),
       side: s.side,
       entry,
       stop: s.stop,
       binanceStep: "0.001"
     });
     if (r2.lots === null || Number(r2.lots) <= 0)
-      return { error: "\u0627\u0644\u0631\u0635\u064A\u062F \u0635\u063A\u064A\u0631 \u062C\u062F\u0627\u064B \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629 \u0628\u0645\u062E\u0627\u0637\u0631\u0629 0.5%: \u0644\u0627 \u062A\u062F\u062E\u0644." };
+      return { error: "\u0627\u0644\u0631\u0635\u064A\u062F \u0635\u063A\u064A\u0631 \u062C\u062F\u0627\u064B \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629 \u0628\u0647\u0630\u0647 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629: \u0644\u0627 \u062A\u062F\u062E\u0644." };
     return { lots: r2.lots, lossAtStop: r2.lossAtStop };
   } catch {
     return { error: "\u062A\u0639\u0630\u0651\u0631 \u062D\u0633\u0627\u0628 \u0627\u0644\u062D\u062C\u0645 \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629: \u0644\u0627 \u062A\u062F\u062E\u0644 \u0628\u062D\u062C\u0645 \u0643\u0628\u064A\u0631." };
   }
 }
+var riskOf = (e) => e.signal.strategy === "breakout" ? BREAKOUT.riskFraction : "0.005";
 function sizeLine(e, u) {
   const z7 = sizing(e, u);
-  return "error" in z7 ? z7.error : `${z7.lots} \u0644\u0648\u062A (\u0645\u062E\u0627\u0637\u0631\u0629 0.5% \u0645\u0646 ${u.balance}$\u060C \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 \u2248 ${z7.lossAtStop}$)`;
+  return "error" in z7 ? z7.error : `${z7.lots} \u0644\u0648\u062A (\u0645\u062E\u0627\u0637\u0631\u0629 ${Number(riskOf(e)) * 100}% \u0645\u0646 ${u.balance}$\u060C \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 \u2248 ${z7.lossAtStop}$)`;
 }
 function signalText(e, tickSize, u = EMPTY_SETTINGS, now = 0, context = []) {
   const s = e.signal;
@@ -2972,6 +3108,7 @@ async function runOnce(input, deps) {
           e.status === "loss" && !before.has(e.id) && signalStep(e.signal) === step ? { ...e, why: failureReasons(e, snap.candles, step, params.maxBarsInTrade) } : e
         )
       );
+      journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
       if (tf === "5m") {
         const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
         if (sh && now - (sh.at + 1) < FEED_DOWN_MS) {
@@ -3041,6 +3178,36 @@ async function runOnce(input, deps) {
       });
       if (report) reports[tf] = { ...report, patterns: reading.views };
       if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
+      if (tf === "1h" && quiet) {
+        const daily = set["1d"] ?? [];
+        const day = daily.at(-1) ?? null;
+        const ev = ema(
+          daily.map((c) => c.close),
+          50
+        ).at(-1);
+        const n = snap.candles.length - 1;
+        const b = breakoutAt(
+          snap.candles,
+          snap.features.atr14,
+          n,
+          day && ev != null ? day.close > ev : null,
+          day
+        );
+        if (b)
+          tryAdd(
+            tf,
+            breakoutSetup(
+              snap.candles,
+              n,
+              b,
+              snap.features.atr14[n],
+              step,
+              report,
+              learned,
+              soon
+            )
+          );
+      }
     }
   }
   const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
@@ -3075,6 +3242,8 @@ async function runOnce(input, deps) {
         sigKey,
         signalText(e, tickSize, state.settings, now, contextLines(reportFor(e, reports)))
       );
+    if (e.status === "open" && e.lastStop !== void 0 && sent.includes(sigKey))
+      await deliver(`mgmt:${e.id}:${e.lastStop.toFixed(2)}`, stopText(e, tickSize));
     if (e.status !== "open" && sent.includes(sigKey))
       await deliver(`res:${e.id}`, resultText(e, state.settings));
   }
@@ -3133,6 +3302,32 @@ function reportFor(e, reports) {
   const tf = tfOfStep(signalStep(e.signal));
   const r2 = tf ? reports[tf] : void 0;
   return r2 && r2.at === e.signal.issuedAt ? r2 : null;
+}
+var STOP_STEP_ATR = 0.25;
+function updateStop(e, candles, step, costs) {
+  if (e.status !== "open" || !e.signal.manage || signalStep(e.signal) !== step) return e;
+  const idx = candles.findIndex((c) => c.openTime === e.signal.issuedAt + 1 - step);
+  if (idx < 0) return e;
+  const ms = managedStop(candles, { ...e.signal, index: idx }, e.costs ?? costs);
+  if (!ms?.armed) return e;
+  const last = e.lastStop ?? e.signal.stop;
+  if (Math.abs(ms.stop - last) < STOP_STEP_ATR * e.signal.atr) return e;
+  return { ...e, lastStop: ms.stop };
+}
+function stopText(e, tickSize) {
+  const s = e.signal;
+  const stop = roundSignalLevels(
+    s.side,
+    { stop: e.lastStop, target: s.target, zone: s.entryZone },
+    tickSize
+  ).stop;
+  const atEntry = Math.abs(e.lastStop - s.reference) <= 0.5 * s.atr;
+  return [
+    `\u{1F512} <b>\u062D\u0631\u0651\u0643 \u0648\u0642\u0641 \u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0625\u0644\u0649 <code>${stop}</code></b>`,
+    `\u0635\u0641\u0642\u0629 ${s.side === "long" ? "\u0627\u0644\u0634\u0631\u0627\u0621" : "\u0627\u0644\u0628\u064A\u0639"} \u0645\u0646 \u0641\u0631\u064A\u0645 \u0627\u0644\u0633\u0627\u0639\u0629 \xB7 ${esc(dateTimeSec(s.issuedAt + 1))}`,
+    atEntry ? "\u0627\u0644\u0635\u0641\u0642\u0629 \u0635\u0627\u0631\u062A \u0628\u0644\u0627 \u062E\u0633\u0627\u0631\u0629: \u0627\u0644\u0648\u0642\u0641 \u0639\u0646\u062F \u0633\u0639\u0631 \u0627\u0644\u062F\u062E\u0648\u0644." : "\u0627\u0644\u0648\u0642\u0641 \u064A\u062A\u0628\u0639 \u0627\u0644\u0633\u0639\u0631 \u0644\u064A\u062D\u0645\u064A \u0627\u0644\u0631\u0628\u062D\u060C \u0648\u0623\u0631\u0633\u0644 \u0644\u0643 \u0643\u0644 \u062A\u062D\u0631\u064A\u0643 \u062C\u062F\u064A\u062F.",
+    "<i>\u0625\u0630\u0627 \u0644\u0645 \u062A\u062F\u062E\u0644 \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629\u060C \u062A\u062C\u0627\u0647\u0644 \u0627\u0644\u0631\u0633\u0627\u0644\u0629.</i>"
+  ].join("\n");
 }
 
 // server/edge.ts

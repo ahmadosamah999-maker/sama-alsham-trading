@@ -1,3 +1,4 @@
+import { BREAKOUT, breakoutAt } from "../analysis/breakout";
 import type { Signal } from "../analysis/decide";
 import {
 	biasLabel,
@@ -10,7 +11,7 @@ import {
 import { blockingEvent, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
-import { gradeGreen, readPatterns, type Setup } from "../analysis/setups";
+import { breakoutSetup, gradeGreen, readPatterns, type Setup } from "../analysis/setups";
 import { SHOCK_AR, SHOCK_PAUSE_MS, type Shock, shockAt } from "../analysis/shock";
 import * as fmt from "../app/format";
 import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "../app/journal";
@@ -18,10 +19,10 @@ import { costsFor, type Platform, sizeFor } from "../app/platform";
 import { exposureBlock, guardState } from "../app/risk-guard";
 import { loadSnapshot, type Snapshot } from "../app/snapshot";
 import { signalMessage } from "../app/telegram";
-import type { Costs } from "../backtest/outcome";
+import { type Costs, managedStop } from "../backtest/outcome";
 import { closedCandles } from "../core/candles";
 import { roundSignalLevels } from "../core/ticks";
-import { INTERVALS, type Timeframe } from "../core/types";
+import { type Candle, INTERVALS, type Timeframe } from "../core/types";
 import {
 	type BrokerQuote,
 	freshQuote,
@@ -30,6 +31,7 @@ import {
 	spreadOf,
 	tickSizeOf,
 } from "../data/source";
+import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import type { UserSettings } from "./commands";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
@@ -233,25 +235,29 @@ export function sizing(
 	try {
 		const r = sizeFor(brokerPlatform(spreadAt(e)), {
 			balance: u.balance,
-			riskFraction: "0.005",
+			riskFraction: riskOf(e),
 			side: s.side,
 			entry,
 			stop: s.stop,
 			binanceStep: "0.001",
 		});
 		if (r.lots === null || Number(r.lots) <= 0)
-			return { error: "الرصيد صغير جداً لهذه الصفقة بمخاطرة 0.5%: لا تدخل." };
+			return { error: "الرصيد صغير جداً لهذه الصفقة بهذه المخاطرة: لا تدخل." };
 		return { lots: r.lots, lossAtStop: r.lossAtStop };
 	} catch {
 		return { error: "تعذّر حساب الحجم لهذه الصفقة: لا تدخل بحجم كبير." };
 	}
 }
 
+/** Share of the account risked: half for the experimental breakout rules. */
+const riskOf = (e: JournalEntry) =>
+	e.signal.strategy === "breakout" ? BREAKOUT.riskFraction : "0.005";
+
 export function sizeLine(e: JournalEntry, u: UserSettings): string {
 	const z = sizing(e, u);
 	return "error" in z
 		? z.error
-		: `${z.lots} لوت (مخاطرة 0.5% من ${u.balance}$، الخسارة عند الوقف ≈ ${z.lossAtStop}$)`;
+		: `${z.lots} لوت (مخاطرة ${Number(riskOf(e)) * 100}% من ${u.balance}$، الخسارة عند الوقف ≈ ${z.lossAtStop}$)`;
 }
 
 export function signalText(
@@ -468,6 +474,8 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 					? { ...e, why: failureReasons(e, snap.candles, step, params.maxBarsInTrade) }
 					: e,
 			);
+			// Managed trades: where their stop stands now (sent when it has moved enough).
+			journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
 			// Sudden moves are read on the fastest timeframe, the moment its candle closes.
 			if (tf === "5m") {
 				const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
@@ -547,6 +555,37 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			});
 			if (report) reports[tf] = { ...report, patterns: reading.views };
 			if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
+			// The breakout portfolio (experimental 🟡), on the hourly candle in the daily trend.
+			if (tf === "1h" && quiet) {
+				const daily = set["1d"] ?? [];
+				const day = daily.at(-1) ?? null;
+				const ev = ema(
+					daily.map((c) => c.close),
+					50,
+				).at(-1);
+				const n = snap.candles.length - 1;
+				const b = breakoutAt(
+					snap.candles,
+					snap.features.atr14,
+					n,
+					day && ev != null ? day.close > ev : null,
+					day,
+				);
+				if (b)
+					tryAdd(
+						tf,
+						breakoutSetup(
+							snap.candles,
+							n,
+							b,
+							snap.features.atr14[n] as number,
+							step,
+							report,
+							learned,
+							soon,
+						),
+					);
+			}
 		}
 	}
 	const toReport = newBars.filter((tf) => REPORT_TFS.includes(tf));
@@ -584,6 +623,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				sigKey,
 				signalText(e, tickSize, state.settings, now, contextLines(reportFor(e, reports))),
 			);
+		// Stop moves of a managed trade, after its signal went out.
+		if (e.status === "open" && e.lastStop !== undefined && sent.includes(sigKey))
+			await deliver(`mgmt:${e.id}:${e.lastStop.toFixed(2)}`, stopText(e, tickSize));
 		// A result only follows a signal the user actually received.
 		if (e.status !== "open" && sent.includes(sigKey))
 			await deliver(`res:${e.id}`, resultText(e, state.settings));
@@ -657,4 +699,42 @@ function reportFor(
 	const tf = tfOfStep(signalStep(e.signal));
 	const r = tf ? reports[tf] : undefined;
 	return r && r.at === e.signal.issuedAt ? r : null;
+}
+
+/** Moves of the managed stop smaller than this share of ATR are not worth a message. */
+const STOP_STEP_ATR = 0.25;
+
+/** Records the managed stop of an open trade once it has moved enough since the last message. */
+export function updateStop(
+	e: JournalEntry,
+	candles: ReadonlyArray<Candle>,
+	step: number,
+	costs: Costs,
+): JournalEntry {
+	if (e.status !== "open" || !e.signal.manage || signalStep(e.signal) !== step) return e;
+	const idx = candles.findIndex((c) => c.openTime === e.signal.issuedAt + 1 - step);
+	if (idx < 0) return e;
+	const ms = managedStop(candles, { ...e.signal, index: idx }, e.costs ?? costs);
+	if (!ms?.armed) return e;
+	const last = e.lastStop ?? e.signal.stop;
+	if (Math.abs(ms.stop - last) < STOP_STEP_ATR * e.signal.atr) return e;
+	return { ...e, lastStop: ms.stop };
+}
+
+export function stopText(e: JournalEntry, tickSize: string): string {
+	const s = e.signal;
+	const stop = roundSignalLevels(
+		s.side,
+		{ stop: e.lastStop as number, target: s.target, zone: s.entryZone },
+		tickSize,
+	).stop;
+	const atEntry = Math.abs((e.lastStop as number) - s.reference) <= 0.5 * s.atr;
+	return [
+		`🔒 <b>حرّك وقف الخسارة إلى <code>${stop}</code></b>`,
+		`صفقة ${s.side === "long" ? "الشراء" : "البيع"} من فريم الساعة · ${fmt.esc(fmt.dateTimeSec(s.issuedAt + 1))}`,
+		atEntry
+			? "الصفقة صارت بلا خسارة: الوقف عند سعر الدخول."
+			: "الوقف يتبع السعر ليحمي الربح، وأرسل لك كل تحريك جديد.",
+		"<i>إذا لم تدخل هذه الصفقة، تجاهل الرسالة.</i>",
+	].join("\n");
 }
