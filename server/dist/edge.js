@@ -3409,6 +3409,7 @@ var CONTEXT_HISTORY = {
 var CLOSE_GRACE_MS = 5e3;
 var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
+var BREAKOUT_LIVE = false;
 var GREEN_TFS = ["15m"];
 var MAX_JOURNAL = 1e3;
 var MAX_SENT = 1e3;
@@ -3786,7 +3787,7 @@ async function runOnce(input, deps) {
         };
       }
       if (quiet) for (const setup of reading2.setups) tryAdd(tf, setup);
-      if (tf === "1h" && quiet) {
+      if (tf === "1h" && quiet && (deps.breakoutLive ?? BREAKOUT_LIVE)) {
         const daily = set["1d"] ?? [];
         const day2 = daily.at(-1) ?? null;
         const ev = ema(

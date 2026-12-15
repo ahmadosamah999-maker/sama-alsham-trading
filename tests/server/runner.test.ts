@@ -12,6 +12,7 @@ import type { BrokerQuote, MarketSource } from "../../src/data/source";
 import { atr as atrOf, ema } from "../../src/indicators";
 import {
 	type BotState,
+	BREAKOUT_LIVE,
 	brokerCosts,
 	contextLines,
 	dailyReport,
@@ -735,9 +736,10 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	});
 
 	it("can send a 🟡 pattern signal when one is graded A or B", async () => {
-		// In the fixture (seed 5), the candle ending the first 1623 sends a graded 🟡 setup on
-		// 1h that also passes every live gate (news, exposure, R:R after the spread).
-		const found = 1623;
+		// In the fixture with seed 2, the candle ending the first 1909 sends a graded 🟡 pattern
+		// setup on 1h that also passes every live gate (news, exposure, R:R after the spread).
+		const found = 1909;
+		const all = syntheticCandles(2000, 2, Date.UTC(2026, 10, 2));
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
@@ -802,25 +804,32 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 		const c = all.slice(0, k);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const messages: string[] = [];
-		const r = await runOnce(
-			{
-				...EMPTY_STATE,
-				sent: ["welcome:4", "keys:1"],
-				lastDaily: damascusDate(t),
-				settings: { balance: "10000" },
-			},
-			{
-				source: fakeSource(() => c),
-				quote: quoteAt(t),
-				now: () => (clockNow = t),
-				send: async (m: string) => {
-					messages.push(m);
-					return true;
+		const run = (breakoutLive?: boolean) =>
+			runOnce(
+				{
+					...EMPTY_STATE,
+					sent: ["welcome:4", "keys:1"],
+					lastDaily: damascusDate(t),
+					settings: { balance: "10000" },
 				},
-				timeframes: ["1h"],
-				greenTimeframes: ["1h"],
-			},
-		);
+				{
+					source: fakeSource(() => c),
+					quote: quoteAt(t),
+					now: () => (clockNow = t),
+					send: async (m: string) => {
+						messages.push(m);
+						return true;
+					},
+					timeframes: ["1h"],
+					greenTimeframes: ["1h"],
+					...(breakoutLive === undefined ? {} : { breakoutLive }),
+				},
+			);
+		// Off by default since the corrected test (BREAKOUT_LIVE).
+		expect(BREAKOUT_LIVE).toBe(false);
+		const off = await run();
+		expect(off.state.journal.some((e) => e.signal.strategy === "breakout")).toBe(false);
+		const r = await run(true);
 		const b = r.state.journal.find((e) => e.signal.strategy === "breakout");
 		expect(b?.signal.maxBars).toBe(48);
 		const text = messages.find((m) => m.includes("🔁 وقف متحرك")) as string;

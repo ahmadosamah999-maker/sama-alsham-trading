@@ -99,6 +99,12 @@ export const FALLBACK_SPREAD = 0.35;
  * Timeframes where the 🟢 rules are still sent. 2019-2022: 5m −0.22R and 1h −0.31R per
  * trade (clear losers, stopped); 15m −0.05R (near break-even, kept as experimental).
  */
+/**
+ * Breakout signals are off: with the trade management really tested, the portfolio earns
+ * +0.057R a trade, does not beat random entries and loses at double spread (docs/RESEARCH.md,
+ * correction of batch 4). Stopped by the user's decision on 2026-12-15.
+ */
+export const BREAKOUT_LIVE = false;
 export const GREEN_TFS: ReadonlyArray<Timeframe> = ["15m"];
 
 /** Entries kept in the state; older settled ones move to the archive table, never deleted. */
@@ -236,6 +242,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** Send breakout signals (default BREAKOUT_LIVE). */
+	readonly breakoutLive?: boolean;
 	/** Timeframes where 🟢 signals are sent (default GREEN_TFS). */
 	readonly greenTimeframes?: ReadonlyArray<Timeframe>;
 	readonly params?: StrategyParams;
@@ -653,8 +661,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				};
 			}
 			if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
-			// The breakout portfolio (experimental 🟡), on the hourly candle in the daily trend.
-			if (tf === "1h" && quiet) {
+			// The breakout portfolio, on the hourly candle in the daily trend: stopped by default
+			// (BREAKOUT_LIVE, docs/DECISIONS.md 4.7).
+			if (tf === "1h" && quiet && (deps.breakoutLive ?? BREAKOUT_LIVE)) {
 				const daily = set["1d"] ?? [];
 				const day = daily.at(-1) ?? null;
 				const ev = ema(
