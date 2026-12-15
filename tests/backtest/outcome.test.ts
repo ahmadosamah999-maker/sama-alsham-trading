@@ -69,6 +69,37 @@ describe("resolveSignal", () => {
 		});
 	});
 
+	it("manages the trade: stop to entry at +1R, then trailing the best price", () => {
+		const managed = { ...LONG, target: 200, manage: { breakevenR: 1, trailAtr: 2 } };
+		// Entry 100 (risk 10). +1R at 112: stop -> max(100, 112 - 20) = 100. Then 130: stop 110.
+		// The next candle falls to 105: out at the trailed stop 110, +1R.
+		const up = bars([
+			SIGNAL_BAR,
+			[100, 112, 99, 111],
+			[111, 130, 110.5, 128],
+			[128, 129, 105, 106],
+		]);
+		expect(resolveSignal(up, managed, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "win", exitPrice: 110, r: 1 },
+		});
+		// Back to the entry after +1R: out at break-even (counted as a loss: no gain).
+		const be = bars([SIGNAL_BAR, [100, 111, 99, 108], [108, 109, 98, 99]]);
+		expect(resolveSignal(be, managed, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "loss", exitPrice: 100, r: 0 },
+		});
+		// Short mirror.
+		const sm = { ...SHORT, target: 0, manage: { breakevenR: 1, trailAtr: 2 } };
+		const down = bars([SIGNAL_BAR, [100, 101, 88, 89], [89, 89.5, 70, 72], [72, 95, 71, 94]]);
+		expect(resolveSignal(down, sm, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "win", exitPrice: 90, r: 1 },
+		});
+		// Never reaching +1R: the original stop stays.
+		const flat = bars([SIGNAL_BAR, [100, 105, 95, 101], [101, 103, 89, 90]]);
+		expect(resolveSignal(flat, managed, NO_COSTS, 24)).toMatchObject({
+			trade: { outcome: "loss", exitPrice: 90, r: -1 },
+		});
+	});
+
 	it("both touched in the same candle counts as a loss", () => {
 		const c = bars([SIGNAL_BAR, [100, 125, 85, 110]]);
 		expect(resolveSignal(c, LONG, NO_COSTS, 24)).toMatchObject({ trade: { outcome: "loss" } });
