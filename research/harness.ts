@@ -76,6 +76,45 @@ export interface Strategy {
 	readonly decide: Decide;
 	/** Trade management shared by every signal (and by the random benchmark, for fairness). */
 	readonly manage?: Signal["manage"];
+	/**
+	 * Partial exit (batch 5): half the position closes at `firstR` with no management, the
+	 * other half runs as the signal says. The trade's R is the average of the two halves.
+	 */
+	readonly partial?: { readonly firstR: number };
+}
+
+type Leg =
+	{ kind: "trade"; r: number; exitIndex: number } | { kind: "cancelled" } | { kind: "open" };
+
+/** Settles one signal, with the strategy's partial exit if it has one. */
+export function settle(
+	visible: ReadonlyArray<Candle>,
+	sig: Signal,
+	costs: Costs,
+	maxBars: number,
+	partial?: Strategy["partial"],
+): Leg {
+	const one = (s: Signal): Leg => {
+		const res = resolveSignal(visible, s, costs, maxBars);
+		if (res.kind === "trade")
+			return { kind: "trade", r: res.trade.r, exitIndex: res.trade.exitIndex };
+		return res.kind === "cancelled" ? { kind: "cancelled" } : { kind: "open" };
+	};
+	const main = one(sig);
+	if (!partial || main.kind !== "trade") return main;
+	const risk = Math.abs(sig.reference - sig.stop);
+	const t1 =
+		sig.side === "long"
+			? sig.reference + partial.firstR * risk
+			: sig.reference - partial.firstR * risk;
+	const { manage: _m, ...plain } = sig;
+	const first = one({ ...plain, target: t1, rr: partial.firstR });
+	if (first.kind !== "trade") return main;
+	return {
+		kind: "trade",
+		r: (main.r + first.r) / 2,
+		exitIndex: Math.max(main.exitIndex, first.exitIndex),
+	};
 }
 
 export interface Trade {
@@ -104,16 +143,22 @@ export function backtest(
 			i++;
 			continue;
 		}
-		const res = resolveSignal(visible, sig, costs, s.maxBars);
+		const res = settle(
+			visible,
+			s.manage ? { ...sig, manage: s.manage } : sig,
+			costs,
+			s.maxBars,
+			s.partial,
+		);
 		if (res.kind === "trade") {
 			trades.push({
-				r: res.trade.r,
+				r: res.r,
 				index: i,
 				side: sig.side,
 				stopAtr: Math.abs(sig.reference - sig.stop) / sig.atr,
 				rr: sig.rr,
 			});
-			i = res.trade.exitIndex;
+			i = res.exitIndex;
 		} else if (res.kind === "cancelled") i++;
 		else break;
 	}
@@ -162,6 +207,7 @@ export function randomBenchmark(
 	to: number,
 	runs = 200,
 	manage: Signal["manage"] = undefined,
+	partial: Strategy["partial"] = undefined,
 ): number {
 	if (trades.length === 0) return 1;
 	const median = (xs: number[]) => {
@@ -198,8 +244,8 @@ export function randomBenchmark(
 				stepMs,
 				"random",
 			);
-			const res = resolveSignal(visible, manage ? { ...sig, manage } : sig, costs, maxBars);
-			if (res.kind === "trade") rs.push(res.trade.r);
+			const res = settle(visible, manage ? { ...sig, manage } : sig, costs, maxBars, partial);
+			if (res.kind === "trade") rs.push(res.r);
 		}
 		const e = rs.length ? rs.reduce((s, r) => s + r, 0) / rs.length : 0;
 		if (e >= exp) atLeast++;
@@ -262,6 +308,7 @@ export function evaluate(args: {
 		to,
 		200,
 		s.manage,
+		s.partial,
 	);
 	const adjP = Math.min(1, pValue * args.trials);
 

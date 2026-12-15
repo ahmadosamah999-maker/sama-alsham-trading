@@ -379,3 +379,185 @@ export function breakoutPortfolio(
 		};
 	};
 }
+
+const M15 = 15 * 60_000;
+
+/**
+ * Per 15m candle, from today's (UTC) closed candles only: the day's open, high, low and how
+ * many candles have closed today.
+ */
+function dayState(m15: ReadonlyArray<Candle>) {
+	const open: number[] = [];
+	const hi: number[] = [];
+	const lo: number[] = [];
+	const count: number[] = [];
+	let day = -1;
+	let o = 0;
+	let h = 0;
+	let l = 0;
+	let n = 0;
+	for (const c of m15) {
+		const d = c.openTime - (c.openTime % DAY);
+		if (d !== day) {
+			day = d;
+			o = c.open;
+			h = c.high;
+			l = c.low;
+			n = 0;
+		}
+		h = Math.max(h, c.high);
+		l = Math.min(l, c.low);
+		n++;
+		open.push(o);
+		hi.push(h);
+		lo.push(l);
+		count.push(n);
+	}
+	return { open, hi, lo, count };
+}
+
+/**
+ * T18 (batch 5): trend-day mode on the 🟢 V1 rules, 15m. A signal is taken only on a trend
+ * day and in its direction; target 4R, break-even at +1R then a 2 ATR trailing stop.
+ */
+export function t18(m15: ReadonlyArray<Candle>, d1: ReadonlyArray<Candle>) {
+	const ds = dayState(m15);
+	const idx = closedIndex(m15, d1);
+	const dAtr = atr(d1, 14);
+	return (p: Record<string, number>): Strategy => {
+		const trendAtr = p["trendAtr"] ?? 0.6;
+		const minBars = Math.round(p["minBars"] ?? 8);
+		const trailAtr = p["trailAtr"] ?? 2;
+		const params = toV1({});
+		const f = computeFeatures(m15, params, M15);
+		const trendOf = (i: number): "long" | "short" | null => {
+			const j = idx[i] as number;
+			const da = j >= 0 ? dAtr[j] : null;
+			if (da == null || (ds.count[i] as number) < minBars) return null;
+			const c = (m15[i] as Candle).close;
+			const o = ds.open[i] as number;
+			const h = ds.hi[i] as number;
+			const l = ds.lo[i] as number;
+			const span = h - l;
+			if (span <= 0) return null;
+			if (c - o >= trendAtr * da && c >= h - 0.25 * span) return "long";
+			if (o - c >= trendAtr * da && c <= l + 0.25 * span) return "short";
+			return null;
+		};
+		return {
+			name: "T18 trend-day mode on V1 (15m), managed",
+			maxBars: 48,
+			manage: { breakevenR: 1, trailAtr },
+			decide: (i) => {
+				const d = decideAt(f, i, params);
+				if (d.kind !== "signal" || d.signal.side !== trendOf(i)) return null;
+				const s = d.signal;
+				const risk = Math.abs(s.reference - s.stop);
+				const target = s.side === "long" ? s.reference + 4 * risk : s.reference - 4 * risk;
+				return { ...s, target, rr: 4 };
+			},
+		};
+	};
+}
+
+/**
+ * T19 (batch 5): Asian range (00-07 UTC) breakout between 07 and 16 UTC, entered on a retest
+ * of the broken edge within 8 candles, with the daily EMA50 filter; half out at 1R, the rest
+ * managed (break-even at +1R, 2 ATR trail, target 4R). One trade a day.
+ */
+export function t19(m15: ReadonlyArray<Candle>, d1: ReadonlyArray<Candle>) {
+	const a = atr(m15, 14);
+	const idx = closedIndex(m15, d1);
+	return (p: Record<string, number>): Strategy => {
+		const rangeEnd = Math.round(p["rangeEndHour"] ?? 7);
+		const retestBars = Math.round(p["retestBars"] ?? 8);
+		const trailAtr = p["trailAtr"] ?? 2;
+		const dailyE = ema(
+			d1.map((c) => c.close),
+			Math.round(p["dailyEma"] ?? 50),
+		);
+		// Walk the candles once: a signal index → side and the broken edge.
+		const sig = new Map<number, { side: "long" | "short"; edge: number }>();
+		let day = -1;
+		let h = Number.NEGATIVE_INFINITY;
+		let l = Number.POSITIVE_INFINITY;
+		let state: "range" | "wait" | "armed" | "done" = "range";
+		let side: "long" | "short" = "long";
+		let since = 0;
+		for (let i = 0; i < m15.length; i++) {
+			const c = m15[i] as Candle;
+			const d = c.openTime - (c.openTime % DAY);
+			if (d !== day) {
+				day = d;
+				h = Number.NEGATIVE_INFINITY;
+				l = Number.POSITIVE_INFINITY;
+				state = "range";
+			}
+			const hour = (c.openTime - d) / HOUR;
+			if (hour < rangeEnd) {
+				h = Math.max(h, c.high);
+				l = Math.min(l, c.low);
+				continue;
+			}
+			if (state === "range") {
+				const at = a[i];
+				const w = h - l;
+				state = at == null || !(w >= 2 * at && w <= 8 * at) ? "done" : "wait";
+			}
+			if (state === "done" || hour >= 16) {
+				if (state === "wait") state = "done";
+				if (state !== "armed" || hour >= 16 + retestBars / 4) continue;
+			}
+			const at = a[i] as number;
+			if (state === "wait") {
+				if (c.close > h || c.close < l) {
+					side = c.close > h ? "long" : "short";
+					state = "armed";
+					since = 0;
+				}
+				continue;
+			}
+			// armed: waiting for the retest
+			since++;
+			const edge = side === "long" ? h : l;
+			const back = side === "long" ? c.close < h : c.close > l;
+			if (back) {
+				state = "done";
+				continue;
+			}
+			const touched = side === "long" ? c.low <= edge + 0.25 * at : c.high >= edge - 0.25 * at;
+			if (touched) {
+				sig.set(i, { side, edge });
+				state = "done";
+			} else if (since >= retestBars) state = "done";
+		}
+		return {
+			name: "T19 Asian range breakout + retest, half out at 1R (15m)",
+			maxBars: 64,
+			manage: { breakevenR: 1, trailAtr },
+			partial: { firstR: 1 },
+			decide: (i) => {
+				const s = sig.get(i);
+				const at = a[i];
+				if (!s || at == null) return null;
+				const j = idx[i] as number;
+				const ev = j >= 0 ? dailyE[j] : null;
+				if (ev == null || (d1[j] as Candle).close > ev !== (s.side === "long")) return null;
+				const c = m15[i] as Candle;
+				const long = s.side === "long";
+				const stop = long ? Math.min(c.low, s.edge) - at : Math.max(c.high, s.edge) + at;
+				const risk = Math.abs(c.close - stop);
+				return makeSignal(
+					m15,
+					i,
+					s.side,
+					stop,
+					long ? c.close + 4 * risk : c.close - 4 * risk,
+					at,
+					M15,
+					"T19",
+				);
+			},
+		};
+	};
+}

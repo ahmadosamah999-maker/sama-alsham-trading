@@ -11,12 +11,14 @@ import {
 	t10,
 	t11,
 	t13,
+	t18,
+	t19,
 	v1Params,
 } from "./strategies";
 
 const HOUR = 3_600_000;
 const DEV_END = Date.UTC(2023, 0, 1);
-const TRIALS = 17;
+const TRIALS = 19;
 const HOLDOUT = process.env["HOLDOUT"] === "1";
 const ONLY = process.env["ONLY"]?.split(",");
 const costs = { feeRate: 0, slippage: 0.175 };
@@ -137,6 +139,24 @@ const jobs: Array<
 		{ n: 20, stopAtr: 1.5, trailAtr: 2, dailyEma: 50 },
 		["n", "dailyEma"],
 		HOUR,
+		90,
+	],
+	[
+		"T18",
+		m15,
+		t18(m15, d1),
+		{ trendAtr: 0.6, minBars: 8, trailAtr: 2 },
+		["minBars"],
+		15 * 60_000,
+		30,
+	],
+	[
+		"T19",
+		m15,
+		t19(m15, d1),
+		{ rangeEndHour: 7, retestBars: 8, trailAtr: 2, dailyEma: 50 },
+		["rangeEndHour", "retestBars", "dailyEma"],
+		15 * 60_000,
 		90,
 	],
 ];
