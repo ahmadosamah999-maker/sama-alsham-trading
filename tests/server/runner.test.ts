@@ -517,6 +517,35 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		expect(Array.isArray(r.state.reports["1h"]?.patterns)).toBe(true);
 	});
 
+	it("adds the extra readings to the report, with the dollar when the pairs are known", async () => {
+		const fxCandles = (from: number, to: number) =>
+			Array.from({ length: 25 }, (_, k) => ({
+				openTime: k * HOUR,
+				closeTime: (k + 1) * HOUR - 1,
+				open: from,
+				high: from,
+				low: from,
+				close: from + ((to - from) * k) / 24,
+				volume: 0,
+			}));
+		const r = await run(EMPTY_STATE, {
+			fx: async (s) => (s === "EURUSD" ? fxCandles(1.1, 1.089) : fxCandles(150, 151.5)),
+		});
+		const rep = r.state.reports["1h"];
+		expect(rep?.extras?.usd?.changePct).toBeCloseTo(1, 6);
+		expect(rep?.notes?.some((n) => n.startsWith("💵 الدولار يقوى"))).toBe(true);
+		const report = r.messages.find((m) => m.startsWith("📊")) as string;
+		expect(report).toContain("💵 الدولار يقوى");
+		expect(report).toContain("البيفوت اليومي");
+		const broken = await run(EMPTY_STATE, {
+			fx: async () => {
+				throw new Error("fx down");
+			},
+		});
+		expect(broken.log.some((l) => l.includes("fx down"))).toBe(true);
+		expect(broken.state.reports["1h"]?.extras?.usd).toBeNull();
+	});
+
 	it("holds a signal back during a shock pause, a guard stop or too much open risk", async () => {
 		const shock = await run({ ...EMPTY_STATE, shockUntil: now + HOUR });
 		expect(shock.state.journal).toEqual([]);

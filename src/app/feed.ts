@@ -71,6 +71,7 @@ const report = z.object({
 	session: z.enum(["asia", "london", "overlap", "newyork", "late"]),
 	events: z.array(z.object({ at: z.number(), title: z.string() })),
 	patterns: z.array(patternView).default([]),
+	notes: z.array(z.string()).default([]),
 });
 
 const quote = z.object({

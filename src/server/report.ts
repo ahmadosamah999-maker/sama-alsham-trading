@@ -133,6 +133,10 @@ export function reportText(r: MarketReport, signalSent = false): string {
 		...(r.levels.below[0]
 			? [`الدعم القريب: <code>${r.levels.below[0].price.toFixed(2)}</code>`]
 			: []),
+		// The readings that can change the picture: divergences and the dollar.
+		...(r.notes ?? [])
+			.filter((n) => n.startsWith("⚠️ دايفرجنس") || n.startsWith("💵"))
+			.map((n) => fmt.esc(n)),
 		...(r.events.length
 			? [
 					`⚠️ خبر قوي: ${r.events.map((e) => `${fmt.esc(e.title)} ${fmt.esc(fmt.dateTime(e.at))}`).join("، ")}`,
@@ -146,6 +150,9 @@ export function reportText(r: MarketReport, signalSent = false): string {
 		...r.levels.below.map((l) => `↓ ${levelLine(l, r.price, r.atr)}`),
 		`التذبذب: ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$) · الجلسة: ${SESSION_AR[r.session]}`,
 		...(r.patterns ?? []).map(patternLine),
+		...(r.notes ?? [])
+			.filter((n) => !n.startsWith("⚠️ دايفرجنس") && !n.startsWith("💵"))
+			.map((n) => fmt.esc(n)),
 		"؟ = اتجاه ضعيف. «تاريخياً» = على الذهب 2019–2022 بعد التكاليف.",
 	];
 	lines.push("", `<blockquote expandable>${details.join("\n")}</blockquote>`);

@@ -1037,6 +1037,7 @@ function publicView(state, now, updatedAt, quote) {
 import { z as z3 } from "npm:zod@4.6.7";
 var MAX_BARS_PER_BATCH = 1e3;
 var GOLD_SYMBOL = /^(XAU|GOLD)/i;
+var FX_SYMBOL = /^(EURUSD|USDJPY)/i;
 var MIN_HISTORY_RATIO = 0.2;
 var bar = z3.tuple([
   z3.number().int().positive(),
@@ -1064,11 +1065,14 @@ function parseIngest(raw, now) {
   if (!p.success)
     return { ok: false, error: `bad payload: ${p.error.issues[0]?.message ?? "invalid"}` };
   const d = p.data;
-  if (!GOLD_SYMBOL.test(d.symbol))
+  const fxMatch = FX_SYMBOL.exec(d.symbol);
+  const fx = fxMatch ? fxMatch[1].toUpperCase() : null;
+  if (!GOLD_SYMBOL.test(d.symbol) && fx === null)
     return {
       ok: false,
       error: `symbol ${d.symbol} is not gold: attach SamaFeed to the XAUUSD chart`
     };
+  if (fx !== null && d.tf !== "1h") return { ok: false, error: `${d.symbol}: only 1h candles` };
   if (d.ask < d.bid) return { ok: false, error: "ask below bid" };
   const quoteAt = d.time * 1e3;
   if (Math.abs(quoteAt - now) > 10 * 6e4)
@@ -1098,7 +1102,8 @@ function parseIngest(raw, now) {
     batch: {
       quote: { symbol: d.symbol, bid: d.bid, ask: d.ask, digits: d.digits, at: quoteAt },
       tf: d.tf,
-      rows
+      rows,
+      fx
     }
   };
 }
@@ -1162,6 +1167,111 @@ function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
       return { side: "short", rule: "prev_day" };
   }
   return null;
+}
+
+// src/analysis/extras.ts
+function divergences(pivots, rsi2, macdHist) {
+  const out = [];
+  const highs = pivots.filter((p) => p.kind === "high").slice(-2);
+  const lows = pivots.filter((p) => p.kind === "low").slice(-2);
+  const [h1, h2] = highs;
+  const [l1, l2] = lows;
+  for (const [on, series] of [
+    ["RSI", rsi2],
+    ["MACD", macdHist]
+  ]) {
+    if (h1 && h2 && h2.price > h1.price) {
+      const a = series[h1.index];
+      const b = series[h2.index];
+      if (a != null && b != null && b < a) out.push({ kind: "bearish", on });
+    }
+    if (l1 && l2 && l2.price < l1.price) {
+      const a = series[l1.index];
+      const b = series[l2.index];
+      if (a != null && b != null && b > a) out.push({ kind: "bullish", on });
+    }
+  }
+  return out;
+}
+var FIB_RATIOS = [0.382, 0.5, 0.618];
+function fibonacci(pivots, price) {
+  const [a, b] = pivots.slice(-2);
+  if (!a || !b) return null;
+  const up = b.price > a.price;
+  const size = Math.abs(b.price - a.price);
+  return {
+    from: a.price,
+    to: b.price,
+    up,
+    levels: FIB_RATIOS.map((ratio) => ({
+      ratio,
+      price: up ? b.price - ratio * size : b.price + ratio * size
+    })),
+    retraced: (up ? b.price - price : price - b.price) / size
+  };
+}
+function pivotPoints(prevDay) {
+  const { high: h, low: l, close: c } = prevDay;
+  const p = (h + l + c) / 3;
+  return { p, r1: 2 * p - l, s1: 2 * p - h, r2: p + (h - l), s2: p - (h - l) };
+}
+function sessionVwap(candles) {
+  const last = candles.at(-1);
+  if (!last) return null;
+  const dayStart = last.openTime - last.openTime % 864e5;
+  let pv = 0;
+  let v = 0;
+  for (let k = candles.length - 1; k >= 0; k--) {
+    const c = candles[k];
+    if (c.openTime < dayStart) break;
+    pv += (c.high + c.low + c.close) / 3 * c.volume;
+    v += c.volume;
+  }
+  return v > 0 ? pv / v : null;
+}
+function usdStrength(eurusd, usdjpy, hours = 24) {
+  const move = (c) => {
+    const now = c.at(-1);
+    const then = c.at(-1 - hours);
+    return now && then ? (now.close / then.close - 1) * 100 : null;
+  };
+  const e = move(eurusd);
+  const j = move(usdjpy);
+  if (e === null && j === null) return null;
+  const parts = [e === null ? null : -e, j].filter((x) => x !== null);
+  return { changePct: parts.reduce((s, x) => s + x, 0) / parts.length, hours };
+}
+function extrasLines(x, price) {
+  const lines = [];
+  for (const d of x.divergences)
+    lines.push(
+      d.kind === "bearish" ? `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0633\u0644\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0645\u0629 \u0633\u0639\u0631\u064A\u0629 \u0623\u0639\u0644\u0649 \u0628\u0632\u062E\u0645 \u0623\u0636\u0639\u0641 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0635\u0639\u0648\u062F)` : `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0625\u064A\u062C\u0627\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0627\u0639 \u0633\u0639\u0631\u064A \u0623\u062F\u0646\u0649 \u0628\u0632\u062E\u0645 \u0623\u0642\u0648\u0649 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0647\u0628\u0648\u0637)`
+    );
+  if (x.fib) {
+    const zone = x.fib.levels.map((l) => `${Math.round(l.ratio * 1e3) / 10}% ${l.price.toFixed(2)}`).join(" \xB7 ");
+    lines.push(
+      `\u0641\u064A\u0628\u0648\u0646\u0627\u062A\u0634\u064A \u0644\u0622\u062E\u0631 \u0645\u0648\u062C\u0629 ${x.fib.up ? "\u0635\u0627\u0639\u062F\u0629" : "\u0647\u0627\u0628\u0637\u0629"}: ${zone} \xB7 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0622\u0646 ${Math.round(x.fib.retraced * 100)}%`
+    );
+  }
+  if (x.pivots) {
+    const p = x.pivots;
+    lines.push(
+      `\u0627\u0644\u0628\u064A\u0641\u0648\u062A \u0627\u0644\u064A\u0648\u0645\u064A ${p.p.toFixed(2)} \xB7 \u0645\u0642\u0627\u0648\u0645\u0629 ${p.r1.toFixed(2)} / ${p.r2.toFixed(2)} \xB7 \u062F\u0639\u0645 ${p.s1.toFixed(2)} / ${p.s2.toFixed(2)} \xB7 \u0627\u0644\u0633\u0639\u0631 ${price >= p.p ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} \u0627\u0644\u0628\u064A\u0641\u0648\u062A`
+    );
+  }
+  if (x.vwap !== null)
+    lines.push(
+      `VWAP \u0627\u0644\u064A\u0648\u0645 ${x.vwap.toFixed(2)}: \u0627\u0644\u0633\u0639\u0631 ${price >= x.vwap ? "\u0641\u0648\u0642\u0647 (\u0627\u0644\u0645\u0634\u062A\u0631\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)" : "\u062A\u062D\u062A\u0647 (\u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)"}`
+    );
+  if (x.usd) {
+    const c = x.usd.changePct;
+    const word = Math.abs(c) < 0.1 ? "\u0645\u0633\u062A\u0642\u0631" : c > 0 ? "\u064A\u0642\u0648\u0649" : "\u064A\u0636\u0639\u0641";
+    const effect = Math.abs(c) < 0.1 ? "\u0644\u0627 \u0636\u063A\u0637 \u0648\u0627\u0636\u062D \u0645\u0646\u0647" : c > 0 ? "\u0636\u063A\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0633\u0641\u0644" : "\u062F\u0639\u0645 \u0644\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0639\u0644\u0649";
+    lines.push(
+      `\u{1F4B5} \u0627\u0644\u062F\u0648\u0644\u0627\u0631 ${word} (${c >= 0 ? "+" : ""}${c.toFixed(2)}% \u0641\u064A ${x.usd.hours} \u0633\u0627\u0639\u0629): ${effect}`
+    );
+  }
+  return lines;
 }
 
 // src/analysis/session.ts
@@ -2798,6 +2908,8 @@ function reportText(r2, signalSent = false) {
     `\u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r2.bias)} (${r2.bias >= 0 ? "+" : ""}${r2.bias})`,
     ...r2.levels.above[0] ? [`\u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629: <code>${r2.levels.above[0].price.toFixed(2)}</code>`] : [],
     ...r2.levels.below[0] ? [`\u0627\u0644\u062F\u0639\u0645 \u0627\u0644\u0642\u0631\u064A\u0628: <code>${r2.levels.below[0].price.toFixed(2)}</code>`] : [],
+    // The readings that can change the picture: divergences and the dollar.
+    ...(r2.notes ?? []).filter((n) => n.startsWith("\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633") || n.startsWith("\u{1F4B5}")).map((n) => esc(n)),
     ...r2.events.length ? [
       `\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A: ${r2.events.map((e) => `${esc(e.title)} ${esc(dateTime(e.at))}`).join("\u060C ")}`
     ] : []
@@ -2809,6 +2921,7 @@ function reportText(r2, signalSent = false) {
     ...r2.levels.below.map((l) => `\u2193 ${levelLine(l, r2.price, r2.atr)}`),
     `\u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$) \xB7 \u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]}`,
     ...(r2.patterns ?? []).map(patternLine),
+    ...(r2.notes ?? []).filter((n) => !n.startsWith("\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633") && !n.startsWith("\u{1F4B5}")).map((n) => esc(n)),
     "\u061F = \u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641. \xAB\u062A\u0627\u0631\u064A\u062E\u064A\u0627\u064B\xBB = \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 2019\u20132022 \u0628\u0639\u062F \u0627\u0644\u062A\u0643\u0627\u0644\u064A\u0641."
   ];
   lines.push("", `<blockquote expandable>${details.join("\n")}</blockquote>`);
@@ -3047,7 +3160,8 @@ function contextLines(r2) {
     `\u0627\u0644\u0645\u064A\u0644 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r2.bias)} (${r2.bias >= 0 ? "+" : ""}${r2.bias}) \xB7 \u0627\u0644\u0647\u064A\u0643\u0644: ${r2.structure.label}`,
     `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]} \xB7 \u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR2[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$)`,
     ...above ? [`\u0623\u0642\u0631\u0628 \u0645\u0642\u0627\u0648\u0645\u0629: ${above.price.toFixed(2)}`] : [],
-    ...below ? [`\u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${below.price.toFixed(2)}`] : []
+    ...below ? [`\u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${below.price.toFixed(2)}`] : [],
+    ...r2.notes ?? []
   ];
 }
 var VOL_AR2 = { calm: "\u0647\u0627\u062F\u0626", normal: "\u0637\u0628\u064A\u0639\u064A", high: "\u0645\u0631\u062A\u0641\u0639" };
@@ -3140,6 +3254,14 @@ async function runOnce(input, deps) {
     }
     const learned = learnedWeights(journal).weights;
     const soon = eventSoon(now);
+    let usd = null;
+    if (deps.fx) {
+      try {
+        usd = usdStrength(await deps.fx("EURUSD"), await deps.fx("USDJPY"));
+      } catch (err) {
+        log.push(`fx: ${String(err)}`);
+      }
+    }
     const tryAdd = (tf, setup) => {
       const sig = setup.signal;
       const tag = `${tf}: ${sig.tier === "yellow" ? "\u{1F7E1}" : "\u{1F7E2}"} ${sig.side} ${sig.grade ?? ""}`;
@@ -3176,7 +3298,23 @@ async function runOnce(input, deps) {
         learned,
         eventSoon: soon
       });
-      if (report) reports[tf] = { ...report, patterns: reading.views };
+      if (report) {
+        const pv = knownAt(zigzag(snap.candles), snap.candles.length - 1);
+        const prevDay = (set["1d"] ?? []).at(-1);
+        const extras = {
+          divergences: divergences(pv, snap.features.rsi14, snap.features.macdHist),
+          fib: fibonacci(pv, last.close),
+          pivots: prevDay ? pivotPoints(prevDay) : null,
+          vwap: sessionVwap(snap.candles),
+          usd
+        };
+        reports[tf] = {
+          ...report,
+          patterns: reading.views,
+          extras,
+          notes: extrasLines(extras, last.close)
+        };
+      }
       if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
       if (tf === "1h" && quiet) {
         const daily = set["1d"] ?? [];
@@ -3375,6 +3513,16 @@ Deno.serve(async (req) => {
     }
     return rowsToCandles(rows2, tf);
   };
+  const readFx = async (symbol) => {
+    const res = await rest(
+      `sama_fx?symbol=eq.${symbol}&select=open_time,close&order=open_time.desc&limit=30`
+    );
+    const rows2 = await res.json();
+    return rowsToCandles(
+      rows2.map((r2) => [r2.open_time, r2.close, r2.close, r2.close, r2.close, 0]),
+      "1h"
+    );
+  };
   const source = {
     kind: "broker",
     serverTime: async () => Date.now(),
@@ -3454,6 +3602,19 @@ Deno.serve(async (req) => {
     const parsed = parseIngest(await req.json().catch(() => null), Date.now());
     if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
     const { batch } = parsed;
+    if (batch.fx !== null) {
+      if (batch.rows.length) {
+        const res = await rest("sama_fx?on_conflict=symbol,open_time", {
+          method: "POST",
+          headers: { prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify(
+            batch.rows.map((r2) => ({ symbol: batch.fx, open_time: r2.open_time, close: r2.close }))
+          )
+        });
+        if (!res.ok) return json({ ok: false, error: `store failed: ${res.status}` }, 500);
+      }
+      return json({ ok: true, stored: batch.rows.length, fx: batch.fx });
+    }
     if (batch.rows.length) {
       const res = await rest("sama_candles?on_conflict=tf,open_time", {
         method: "POST",
@@ -3500,7 +3661,7 @@ Deno.serve(async (req) => {
     };
     const result = await runOnce(
       { ...parseState(current.state), settings: parseSettings(current.settings) },
-      { source, quote, now: () => Date.now(), send, claim, release }
+      { source, quote, now: () => Date.now(), send, claim, release, fx: readFx }
     );
     if (Math.random() < 0.02)
       await rest(

@@ -1,19 +1,24 @@
 //+------------------------------------------------------------------+
-//| SamaFeed.mq4 - Sama Al-Sham Trading 3.0                          |
+//| SamaFeed.mq4 - Sama Al-Sham Trading 4.3                          |
 //|                                                                  |
-//| READ-ONLY. Sends the closed gold candles (M5, M15, H1, H4, D1)   |
-//| and the current price of YOUR broker to your Sama server.        |
+//| READ-ONLY. Sends the closed gold candles (M5, M15, H1, H4, D1),  |
+//| the current price of YOUR broker, and the hourly closes of       |
+//| EURUSD and USDJPY (the dollar's strength) to your Sama server.   |
 //| It contains no trading function at all: no OrderSend,            |
 //| OrderClose, OrderModify or OrderDelete. It cannot trade.         |
 //+------------------------------------------------------------------+
 #property copyright "Sama Al-Sham Trading"
-#property version   "3.00"
+#property version   "4.30"
 #property strict
 
 input string ServerUrl    = "https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1";
 input string ApiKey       = "";    // the key from the setup guide
 input int    HistoryBars  = 3000;  // candles per timeframe sent on the first start
 input int    HeartbeatSec = 15;    // how often the current price is sent
+input string UsdPairs     = "EURUSD,USDJPY"; // dollar pairs (empty = none)
+
+string   g_pairs[];
+datetime g_pairSent[];
 
 #define TF_COUNT 5
 int      g_periods[TF_COUNT] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4, PERIOD_D1};
@@ -34,6 +39,35 @@ int OnInit()
      }
    for(int i = 0; i < TF_COUNT; i++)
       g_lastSent[i] = 0;
+   // The broker's own names: the gold symbol's suffix (".m", "m", "#") is added to each pair.
+   string suffix = StringSubstr(Symbol(), 6);
+   string parts[];
+   int n = StringSplit(UsdPairs, ',', parts);
+   ArrayResize(g_pairs, 0);
+   for(int k = 0; k < n; k++)
+     {
+      string name = parts[k];
+      StringTrimLeft(name);
+      StringTrimRight(name);
+      if(name == "")
+         continue;
+      string sym = name + suffix;
+      if(!SymbolSelect(sym, true))
+        {
+         sym = name;
+         if(!SymbolSelect(sym, true))
+           {
+            Print("SamaFeed: ", name, " not found at this broker; the dollar reading will skip it.");
+            continue;
+           }
+        }
+      int m = ArraySize(g_pairs);
+      ArrayResize(g_pairs, m + 1);
+      g_pairs[m] = sym;
+     }
+   ArrayResize(g_pairSent, ArraySize(g_pairs));
+   for(int k = 0; k < ArraySize(g_pairSent); k++)
+      g_pairSent[k] = 0;
    EventSetTimer(2);
    Print("SamaFeed started on ", Symbol(), ". Read-only: it has no trading functions.");
    return(INIT_SUCCEEDED);
@@ -71,9 +105,11 @@ void OnTimer()
       if(!SendTimeframe(k))
          return; // try again on the next timer
      }
+   for(int k = 0; k < ArraySize(g_pairs); k++)
+      SendPair(k); // a missing pair must never stop the gold feed
    if(TimeLocal() - g_lastBeat >= HeartbeatSec)
      {
-      if(Post("5m", ""))
+      if(Post(Symbol(), "5m", ""))
          g_lastBeat = TimeLocal();
      }
   }
@@ -115,12 +151,42 @@ bool SendTimeframe(int k)
                  + "," + Px(iClose(Symbol(), period, s))
                  + "," + IntegerToString((long)iVolume(Symbol(), period, s)) + "]";
         }
-      if(!Post(g_names[k], bars))
+      if(!Post(Symbol(), g_names[k], bars))
          return(false);
      }
    g_lastSent[k] = newest;
    g_lastBeat = TimeLocal();
    return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Hourly closed candles of one dollar pair not sent yet (48 on start).|
+//+------------------------------------------------------------------+
+void SendPair(int k)
+  {
+   string sym = g_pairs[k];
+   datetime newest = iTime(sym, PERIOD_H1, 1);
+   if(newest == 0 || newest <= g_pairSent[k])
+      return;
+   int count = (g_pairSent[k] == 0) ? 48 : MathMax(1, iBarShift(sym, PERIOD_H1, g_pairSent[k], false));
+   int digits = (int)MarketInfo(sym, MODE_DIGITS);
+   string bars = "";
+   for(int s = MathMin(count, iBars(sym, PERIOD_H1) - 1); s >= 1; s--)
+     {
+      datetime t = iTime(sym, PERIOD_H1, s);
+      if(t == 0)
+         continue;
+      if(bars != "")
+         bars += ",";
+      bars += "[" + IntegerToString((long)(t - g_offset))
+              + "," + DoubleToString(iOpen(sym, PERIOD_H1, s), digits)
+              + "," + DoubleToString(iHigh(sym, PERIOD_H1, s), digits)
+              + "," + DoubleToString(iLow(sym, PERIOD_H1, s), digits)
+              + "," + DoubleToString(iClose(sym, PERIOD_H1, s), digits)
+              + "," + IntegerToString((long)iVolume(sym, PERIOD_H1, s)) + "]";
+     }
+   if(bars != "" && Post(sym, "1h", bars))
+      g_pairSent[k] = newest;
   }
 
 //+------------------------------------------------------------------+
@@ -132,12 +198,13 @@ string Px(double v)
 //+------------------------------------------------------------------+
 //| One HTTPS POST to the server. Returns true when it was stored.   |
 //+------------------------------------------------------------------+
-bool Post(string tf, string bars)
+bool Post(string sym, string tf, string bars)
   {
-   string body = "{\"symbol\":\"" + Symbol() + "\""
-                 + ",\"digits\":" + IntegerToString(Digits)
-                 + ",\"bid\":" + Px(Bid)
-                 + ",\"ask\":" + Px(Ask)
+   int digits = (int)MarketInfo(sym, MODE_DIGITS);
+   string body = "{\"symbol\":\"" + sym + "\""
+                 + ",\"digits\":" + IntegerToString(digits)
+                 + ",\"bid\":" + DoubleToString(MarketInfo(sym, MODE_BID), digits)
+                 + ",\"ask\":" + DoubleToString(MarketInfo(sym, MODE_ASK), digits)
                  + ",\"time\":" + IntegerToString((long)(TimeCurrent() - g_offset))
                  + ",\"tf\":\"" + tf + "\""
                  + ",\"bars\":[" + bars + "]}";

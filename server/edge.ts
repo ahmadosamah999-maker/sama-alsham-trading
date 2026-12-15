@@ -88,6 +88,17 @@ Deno.serve(async (req) => {
 		}
 		return rowsToCandles(rows, tf);
 	};
+	/** The last 30 hourly closes of a dollar pair, oldest first, as candles. */
+	const readFx = async (symbol: string): Promise<Candle[]> => {
+		const res = await rest(
+			`sama_fx?symbol=eq.${symbol}&select=open_time,close&order=open_time.desc&limit=30`,
+		);
+		const rows = (await res.json()) as Array<{ open_time: number; close: number }>;
+		return rowsToCandles(
+			rows.map((r) => [r.open_time, r.close, r.close, r.close, r.close, 0]),
+			"1h",
+		);
+	};
 	const source: MarketSource = {
 		kind: "broker",
 		serverTime: async () => Date.now(),
@@ -183,6 +194,20 @@ Deno.serve(async (req) => {
 		const parsed = parseIngest(await req.json().catch(() => null), Date.now());
 		if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
 		const { batch } = parsed;
+		// A dollar pair: stored apart (closes only), never analysed as gold, quote untouched.
+		if (batch.fx !== null) {
+			if (batch.rows.length) {
+				const res = await rest("sama_fx?on_conflict=symbol,open_time", {
+					method: "POST",
+					headers: { prefer: "resolution=merge-duplicates,return=minimal" },
+					body: JSON.stringify(
+						batch.rows.map((r) => ({ symbol: batch.fx, open_time: r.open_time, close: r.close })),
+					),
+				});
+				if (!res.ok) return json({ ok: false, error: `store failed: ${res.status}` }, 500);
+			}
+			return json({ ok: true, stored: batch.rows.length, fx: batch.fx });
+		}
 		if (batch.rows.length) {
 			const res = await rest("sama_candles?on_conflict=tf,open_time", {
 				method: "POST",
@@ -241,7 +266,7 @@ Deno.serve(async (req) => {
 
 		const result = await runOnce(
 			{ ...parseState(current.state), settings: parseSettings(current.settings) },
-			{ source, quote, now: () => Date.now(), send, claim, release },
+			{ source, quote, now: () => Date.now(), send, claim, release, fx: readFx },
 		);
 		// Keep the claims table small: keys older than 30 days can never be sent again anyway.
 		if (Math.random() < 0.02)

@@ -677,6 +677,11 @@ function renderMarketReport(reports: Readonly<Record<string, FeedReport>>) {
 			<ul class="sup">${r.levels.below.map((l) => lvl(l, "↓")).join("") || `<li class="muted">لا دعم قريب</li>`}</ul>
 		</div>
 		${
+			r.notes.length
+				? `<h3 class="small">مؤشرات إضافية</h3><ul class="patterns">${r.notes.map((n) => `<li class="small">${fmt.escNums(n)}</li>`).join("")}</ul>`
+				: ""
+		}
+		${
 			r.patterns.length
 				? `<h3 class="small">الأنماط على آخر شمعة</h3><ul class="patterns">${r.patterns.map(patternItem).join("")}</ul>`
 				: `<p class="muted small">لا نمط واضح على آخر شمعة.</p>`

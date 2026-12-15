@@ -77,3 +77,17 @@ wget https://download.terminal.free/cdn/web/metaquotes.software.corp/mt4/mt4debi
 | `...clock`                    | ساعة الكمبيوتر غير مضبوطة. فعّل ضبط الوقت التلقائي في لينكس  |
 
 **عند إغلاق الكمبيوتر:** يتوقف التحليل، وتصلك رسالة "توقفت بيانات وسيطك". عند تشغيله ومعه MT4 يعود كل شيء تلقائياً، وتصلك "عادت بيانات وسيطك".
+
+## تحديث SamaFeed (الإصدار 4.3: قوة الدولار)
+
+1. افتح الطرفية بـ **Ctrl + Alt + T**، والصق هذا الأمر، ثم اضغط Enter:
+
+   ```
+   wget -O ~/SamaFeed.mq4 https://raw.githubusercontent.com/ahmadosamah999-maker/sama-alsham-trading/main/mql4/SamaFeed.mq4 && find ~/.mt4 -type d -path '*MQL4/Experts' -exec cp ~/SamaFeed.mq4 {} \; -print
+   ```
+
+2. في MT4 اضغط **F4** لفتح MetaEditor، ثم افتح **SamaFeed.mq4**، واضغط **F7**. يجب أن يظهر `0 errors`.
+3. ارجع إلى MT4. انقر بالزر الأيمن على رسم الذهب، واختر **Expert Advisors** ثم **Remove**.
+4. أعد وضع SamaFeed على الرسم: انقر بالزر الأيمن عليه في Navigator واختر **Attach to a chart**.
+5. الصق المفتاح نفسه في **Inputs**، وتأكد أن **Allow live trading** عليها علامة، ثم اضغط OK.
+6. في تبويب **Experts** يجب ألا تظهر رسالة «not found». إذا ظهرت لزوج ما، فوسيطك يسمّيه باسم آخر: أرسل لي صورتها.

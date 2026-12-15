@@ -1,6 +1,16 @@
 import { BREAKOUT, breakoutAt } from "../analysis/breakout";
 import type { Signal } from "../analysis/decide";
 import {
+	divergences,
+	type Extras,
+	extrasLines,
+	fibonacci,
+	pivotPoints,
+	sessionVwap,
+	type UsdStrength,
+	usdStrength,
+} from "../analysis/extras";
+import {
 	biasLabel,
 	type CandleSet,
 	CONTEXT_TFS,
@@ -13,6 +23,7 @@ import { PARAMS_V1, type StrategyParams } from "../analysis/params";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
 import { breakoutSetup, gradeGreen, readPatterns, type Setup } from "../analysis/setups";
 import { SHOCK_AR, SHOCK_PAUSE_MS, type Shock, shockAt } from "../analysis/shock";
+import { knownAt, zigzag } from "../analysis/zigzag";
 import * as fmt from "../app/format";
 import { addSignal, type JournalEntry, parseJournal, settle, signalStep } from "../app/journal";
 import { costsFor, type Platform, sizeFor } from "../app/platform";
@@ -191,7 +202,11 @@ export interface RunDeps {
 	readonly claim?: (key: string) => Promise<boolean>;
 	/** Frees a claimed key when the send failed, so the next run tries again. */
 	readonly release?: (key: string) => Promise<void>;
+	/** Hourly candles of the dollar pairs from the broker (for the dollar's strength). */
+	readonly fx?: (symbol: FxSymbol) => Promise<Candle[]>;
 }
+
+export type FxSymbol = "EURUSD" | "USDJPY";
 
 export interface RunResult {
 	readonly state: BotState;
@@ -407,6 +422,7 @@ export function contextLines(r: MarketReport | null): string[] {
 		`الجلسة: ${SESSION_AR[r.session]} · التذبذب: ${VOL_AR[r.volatility]} (ATR ${r.atr.toFixed(2)}$)`,
 		...(above ? [`أقرب مقاومة: ${above.price.toFixed(2)}`] : []),
 		...(below ? [`أقرب دعم: ${below.price.toFixed(2)}`] : []),
+		...(r.notes ?? []),
 	];
 }
 
@@ -513,6 +529,14 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		}
 		const learned = learnedWeights(journal).weights;
 		const soon = eventSoon(now);
+		let usd: UsdStrength | null = null;
+		if (deps.fx) {
+			try {
+				usd = usdStrength(await deps.fx("EURUSD"), await deps.fx("USDJPY"));
+			} catch (err) {
+				log.push(`fx: ${String(err)}`);
+			}
+		}
 		const tryAdd = (tf: Timeframe, setup: Setup) => {
 			const sig: Signal = setup.signal;
 			const tag = `${tf}: ${sig.tier === "yellow" ? "🟡" : "🟢"} ${sig.side} ${sig.grade ?? ""}`;
@@ -553,7 +577,23 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				learned,
 				eventSoon: soon,
 			});
-			if (report) reports[tf] = { ...report, patterns: reading.views };
+			if (report) {
+				const pv = knownAt(zigzag(snap.candles), snap.candles.length - 1);
+				const prevDay = (set["1d"] ?? []).at(-1);
+				const extras: Extras = {
+					divergences: divergences(pv, snap.features.rsi14, snap.features.macdHist),
+					fib: fibonacci(pv, last.close),
+					pivots: prevDay ? pivotPoints(prevDay) : null,
+					vwap: sessionVwap(snap.candles),
+					usd,
+				};
+				reports[tf] = {
+					...report,
+					patterns: reading.views,
+					extras,
+					notes: extrasLines(extras, last.close),
+				};
+			}
 			if (quiet) for (const setup of reading.setups) tryAdd(tf, setup);
 			// The breakout portfolio (experimental 🟡), on the hourly candle in the daily trend.
 			if (tf === "1h" && quiet) {

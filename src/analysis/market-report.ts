@@ -1,5 +1,6 @@
 import type { Candle } from "../core/types";
 import { atr, dmi, ema } from "../indicators";
+import type { Extras } from "./extras";
 import { trailingPercentile } from "./features";
 import {
 	type Level,
@@ -101,6 +102,10 @@ export interface MarketReport {
 	readonly events: ReadonlyArray<EconEvent>;
 	/** Patterns on the newest candle (added by the server, see analysis/setups). */
 	readonly patterns?: ReadonlyArray<PatternView> | undefined;
+	/** Divergences, Fibonacci, pivots, VWAP, dollar (added by the server, analysis/extras). */
+	readonly extras?: Extras | undefined;
+	/** The extras as short Arabic lines, for Telegram and the page. */
+	readonly notes?: ReadonlyArray<string> | undefined;
 }
 
 export type CandleSet = Partial<Record<ContextTf, ReadonlyArray<Candle>>>;
