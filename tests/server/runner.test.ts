@@ -684,33 +684,30 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	});
 
 	it("can send a 🟡 pattern signal when one is graded A or B", async () => {
-		// Find a candle of the fixture where a 15m-style reading sends a setup on 1h.
-		let found: number | null = null;
-		for (let k = 1600; k < all.length && found === null; k++) {
-			const c = all.slice(0, k);
-			const t = (c.at(-1) as Candle).closeTime + 1;
-			const rep = marketReport(
+		// In the fixture (seed 5), the candle ending the first 1881 sends a graded 🟡 setup on
+		// 1h. Checked here directly, so the test fails loudly if the fixture or rules change.
+		const found = 1881;
+		const at = all.slice(0, found);
+		const t0 = (at.at(-1) as Candle).closeTime + 1;
+		const rd = readPatterns({
+			candles: at.slice(-1500),
+			tf: "1h",
+			stepMs: HOUR,
+			costs: brokerCosts(quoteAt(t0), t0),
+			maxBars: 24,
+			report: marketReport(
 				"1h",
 				{
-					"5m": c.slice(-300),
-					"15m": c.slice(-300),
-					"1h": c.slice(-600),
-					"4h": c.slice(-300),
-					"1d": c.slice(-120),
+					"5m": at.slice(-300),
+					"15m": at.slice(-300),
+					"1h": at.slice(-600),
+					"4h": at.slice(-300),
+					"1d": at.slice(-120),
 				},
-				t,
-			);
-			const rd = readPatterns({
-				candles: c.slice(-1500),
-				tf: "1h",
-				stepMs: HOUR,
-				costs: brokerCosts(quoteAt(t), t),
-				maxBars: 24,
-				report: rep,
-			});
-			if (rd.setups.some((s) => s.send)) found = k;
-		}
-		expect(found).not.toBeNull();
+				t0,
+			),
+		});
+		expect(rd.setups.some((s) => s.send)).toBe(true);
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
