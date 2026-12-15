@@ -1104,11 +1104,20 @@ function isBrokerBreak(utcMs) {
   const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
   return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
 }
+var MAX_HOLIDAY_MS = 4 * 24 * 36e5;
 function gapDuringClosedMarket(prevOpen, nextOpen, stepMs) {
+  if (nextOpen - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen)) return true;
   for (let t = prevOpen + stepMs; t < nextOpen; t += stepMs) {
     if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
   }
   return true;
+}
+function isSessionReopen(utcMs) {
+  const p = Object.fromEntries(
+    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
+  );
+  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+  return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
 
 // src/app/journal.ts

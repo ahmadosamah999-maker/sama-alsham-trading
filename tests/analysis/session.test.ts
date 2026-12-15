@@ -32,9 +32,34 @@ describe("gapDuringClosedMarket", () => {
 		expect(
 			gapDuringClosedMarket(Date.UTC(2026, 11, 15, 21, 55), Date.UTC(2026, 11, 15, 23, 5), M5),
 		).toBe(true);
+		// A gap inside the break that ends before the reopen (17:15 New York).
+		expect(
+			gapDuringClosedMarket(Date.UTC(2026, 11, 15, 21, 55), Date.UTC(2026, 11, 15, 22, 15), M5),
+		).toBe(true);
 		// Missing 10:05 and 10:10 on a Tuesday morning: a real fault.
 		expect(
 			gapDuringClosedMarket(Date.UTC(2026, 11, 15, 10, 0), Date.UTC(2026, 11, 15, 10, 15), M5),
 		).toBe(false);
+	});
+
+	it("accepts a holiday early close that resumes at the 18:00 New York reopen", async () => {
+		const { gapDuringClosedMarket } = await import("../../src/analysis/session");
+		const H1 = 3600_000;
+		// Thanksgiving 2026: last bar 19:00 UTC, reopen 23:00 UTC (18:00 New York).
+		expect(gapDuringClosedMarket(Date.UTC(2026, 10, 26, 19), Date.UTC(2026, 10, 26, 23), H1)).toBe(
+			true,
+		);
+		// Summer: the reopen is 22:00 UTC.
+		expect(gapDuringClosedMarket(Date.UTC(2026, 6, 3, 17), Date.UTC(2026, 6, 3, 22), H1)).toBe(
+			true,
+		);
+		// Same gap resuming at 21:00 UTC (16:00 New York, open hours): a real fault.
+		expect(gapDuringClosedMarket(Date.UTC(2026, 10, 26, 15), Date.UTC(2026, 10, 26, 21), H1)).toBe(
+			false,
+		);
+		// A week-long hole ending at the reopen is still a fault.
+		expect(gapDuringClosedMarket(Date.UTC(2026, 10, 16, 10), Date.UTC(2026, 10, 23, 23), H1)).toBe(
+			false,
+		);
 	});
 });

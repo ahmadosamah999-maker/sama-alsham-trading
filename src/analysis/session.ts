@@ -34,13 +34,28 @@ export function isBrokerBreak(utcMs: number): boolean {
 	return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
 }
 
+/** Longest closure a holiday can explain (Christmas: early close, a closed day, reopen). */
+const MAX_HOLIDAY_MS = 4 * 24 * 3600_000;
+
 /**
- * True when every missing candle of a gap falls while gold is closed (the weekend or the
- * broker's daily break): such a gap is normal on broker data, not a data fault.
+ * True when the market was closed for the whole gap, so it is normal on broker data and not
+ * a data fault: every missing candle falls in the weekend or the broker's daily break, or
+ * the gap is a holiday early close (Thanksgiving, Christmas Eve...), which always resumes
+ * at the session reopen, 18:00 New York time, within a few days.
  */
 export function gapDuringClosedMarket(prevOpen: number, nextOpen: number, stepMs: number): boolean {
+	if (nextOpen - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen)) return true;
 	for (let t = prevOpen + stepMs; t < nextOpen; t += stepMs) {
 		if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
 	}
 	return true;
+}
+
+/** 18:00 to 18:15 New York time: the first candles after the daily break. DST-safe. */
+function isSessionReopen(utcMs: number): boolean {
+	const p = Object.fromEntries(
+		nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value]),
+	);
+	const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+	return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
