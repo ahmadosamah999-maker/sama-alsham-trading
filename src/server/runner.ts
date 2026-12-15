@@ -51,7 +51,7 @@ import {
 } from "../data/source";
 import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
-import type { UserSettings } from "./commands";
+import { KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
 
@@ -101,6 +101,13 @@ export const WELCOME = [
 	"الأوامر: /status حالة السوق الآن · /price سعر وسيطك · /balance رصيدك لحساب اللوت · /help",
 	"",
 	"<i>مساعد تحليل احتمالي، والقرار لك. النظام لا ينفذ صفقات أبداً.</i>",
+].join("\n");
+
+export const KEYS_TEXT = [
+	"⌨️ <b>أزرار التحليل جاهزة أسفل المحادثة</b>",
+	"🕯 اضغط أي فريم لتحليل آخر شمعة مغلقة عليه، مع الشمعة المفتوحة الآن.",
+	"📊 «الذهب اليوم» للتحليل الكامل لليوم · 💰 السعر · 🧮 الحاسبة",
+	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد",
 ].join("\n");
 
 export interface DecisionView {
@@ -205,8 +212,11 @@ export interface RunDeps {
 	/** Latest broker quote, or null if the EA never sent one. */
 	readonly quote: BrokerQuote | null;
 	readonly now: () => number;
-	/** Sends one HTML message; resolves true only when Telegram confirmed delivery. */
-	readonly send: (text: string) => Promise<boolean>;
+	/**
+	 * Sends one HTML message; resolves true only when Telegram confirmed delivery. `keyboard`
+	 * attaches the reply keyboard (the buttons under the chat).
+	 */
+	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
 	readonly params?: StrategyParams;
 	/**
@@ -307,7 +317,7 @@ export function resultText(e: JournalEntry, _u: UserSettings = EMPTY_SETTINGS): 
 		return `⚪️ أُلغيت إشارة ${side} · فريم ${tfAr}\nفتحت الشمعة التالية خارج منطقة الدخول، فلا تدخل.`;
 	}
 	const r = e.r ?? 0;
-	const tier = e.signal.tier ? { green: "🟢 ", yellow: "🟡 ", hot: "🔥 " }[e.signal.tier] : "";
+	const tier = e.signal.tier ? { green: "⭐ ", yellow: "🔸 ", hot: "🔥 " }[e.signal.tier] : "";
 	const lines = [
 		`${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b> · نتيجة إشارة ${side}`,
 		`${tier}فريم ${fmt.esc(tfAr)}${e.signal.grade ? ` · الدرجة ${e.signal.grade}` : ""}${e.signal.pattern ? ` · ${fmt.esc(e.signal.pattern)}` : ""}`,
@@ -369,8 +379,8 @@ export function dailyReport(state: BotState, now: number, quote: BrokerQuote | n
 		guard.active ? `⛔️ الحماية متوقفة: ${guard.reason}` : "الحماية: لا قيود حالياً.",
 		"",
 		"<b>السجل الكامل</b> (كل نوع وحده)",
-		tierLine("green", "🟢"),
-		tierLine("yellow", "🟡"),
+		tierLine("green", "⭐"),
+		tierLine("yellow", "🔸"),
 		tierLine("hot", "🔥"),
 		...(top.length
 			? [
@@ -651,14 +661,14 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 
 	// Deliver every message that is due and not yet delivered.
 	let sent = [...state.sent];
-	const deliver = async (key: string, text: string): Promise<boolean> => {
+	const deliver = async (key: string, text: string, keyboard?: unknown): Promise<boolean> => {
 		if (sent.includes(key)) return true;
 		if (deps.claim && !(await deps.claim(key))) {
 			// Another run already sent it (or is sending it now).
 			sent.push(key);
 			return true;
 		}
-		if (await deps.send(text)) {
+		if (await deps.send(text, keyboard)) {
 			sent.push(key);
 			return true;
 		}
@@ -667,6 +677,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		return false;
 	};
 	await deliver("welcome:4", WELCOME);
+	await deliver("keys:1", KEYS_TEXT, KEYBOARD);
 	for (const sh of shocks)
 		await deliver(
 			`shock:${sh.at}`,

@@ -9,7 +9,7 @@ const TF_AR: Record<TfReading["tf"], string> = {
 	"30m": "30د",
 	"1h": "1س",
 };
-const ARROW: Record<Dir, string> = { up: "▲", down: "▼", flat: "◆" };
+const ARROW: Record<Dir, string> = { up: "🟢", down: "🔴", flat: "⚪" };
 const p2 = (x: number) => x.toFixed(2);
 
 export function storyOf(d: DayReport): string {
@@ -96,13 +96,13 @@ export function dayText(d: DayReport, notes: ReadonlyArray<string> = []): string
 				: "في منتصف نطاق اليوم";
 	return [
 		`📊 <b>الذهب اليوم · ${fmt.esc(fmt.clock(d.at + 1).slice(0, 5))} · السعر <code>${p2(d.price)}</code></b>`,
-		`🕯 شمعة اليوم: ${red ? "حمراء ▼" : "خضراء ▲"} ${d.changePct >= 0 ? "+" : ""}${d.changePct.toFixed(2)}% منذ الافتتاح (${d.price - d.open >= 0 ? "+" : "−"}${p2(Math.abs(d.price - d.open))}$)`,
+		`🕯 شمعة اليوم: ${red ? "🔴 حمراء" : "🟢 خضراء"} ${d.changePct >= 0 ? "+" : ""}${d.changePct.toFixed(2)}% منذ الافتتاح (${d.price - d.open >= 0 ? "+" : "−"}${p2(Math.abs(d.price - d.open))}$)`,
 		`📍 الافتتاح ${p2(d.open)} · الأعلى ${p2(d.high)} · الأقل ${p2(d.low)}`,
 		`السعر ${where} (${Math.round(d.position * 100)}% من المدى)`,
 		"",
 		`📖 <b>قصة اليوم:</b> ${fmt.esc(storyOf(d))}`,
 		"",
-		"🧭 <b>الاتجاه</b> (شموع اليوم)",
+		"🧭 <b>الاتجاه</b> (شموع اليوم) · 🟢 صاعد · 🔴 هابط · ⚪ محايد",
 		d.readings.map((r) => `${TF_AR[r.tf]} ${ARROW[r.dir]}`).join(" · "),
 		"",
 		"📈 <b>المؤشرات</b>",

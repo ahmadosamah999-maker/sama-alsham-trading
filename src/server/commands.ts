@@ -4,6 +4,7 @@ import * as fmt from "../app/format";
 import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
+import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
@@ -27,13 +28,63 @@ export interface CommandContext {
 export interface CommandResult {
 	readonly settings: UserSettings;
 	readonly reply: string;
+	/** Set when the reply needs the candles of this timeframe (read by the caller). */
+	readonly analyze?: AskTf | undefined;
 }
+
+/** The buttons that always stay under the chat (Telegram reply keyboard). */
+export const BUTTONS = {
+	"5m": "🕯 5 دقائق",
+	"15m": "🕯 15 دقيقة",
+	"30m": "🕯 30 دقيقة",
+	"1h": "🕯 ساعة",
+	"4h": "🕯 4 ساعات",
+	"1d": "🕯 يوم",
+	day: "📊 الذهب اليوم",
+	price: "💰 السعر",
+	calc: "🧮 الحاسبة",
+} as const;
+
+export const KEYBOARD = {
+	keyboard: [
+		[{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
+		[{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
+		[{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
+	],
+	resize_keyboard: true,
+	is_persistent: true,
+} as const;
+
+/** The bot's command menu (the "/" list in Telegram). */
+export const MENU = [
+	{ command: "scan", description: "الذهب اليوم: المستويات والاتجاه والمؤشرات" },
+	{ command: "m5", description: "تحليل آخر شمعة 5 دقائق" },
+	{ command: "m15", description: "تحليل آخر شمعة 15 دقيقة" },
+	{ command: "m30", description: "تحليل آخر شمعة 30 دقيقة" },
+	{ command: "h1", description: "تحليل آخر شمعة ساعة" },
+	{ command: "h4", description: "تحليل آخر شمعة 4 ساعات" },
+	{ command: "d1", description: "تحليل آخر شمعة يومية" },
+	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
+	{ command: "calc", description: "حاسبة اللوت والخسارة" },
+	{ command: "status", description: "حالة النظام" },
+	{ command: "help", description: "كل الأوامر" },
+] as const;
+
+const SLASH_TF: Record<string, AskTf> = {
+	"/m5": "5m",
+	"/m15": "15m",
+	"/m30": "30m",
+	"/h1": "1h",
+	"/h4": "4h",
+	"/d1": "1d",
+};
 
 export const HELP = [
 	"<b>أوامر سما الشام</b>",
 	"/status — حالة السوق الآن على كل فريم، ولماذا لا توجد إشارة",
 	"/price — سعر الذهب الآن عند وسيطك، والسبريد",
 	"/scan — تحليل «الذهب اليوم» الآن: المستويات والاتجاه والمؤشرات والخلاصة",
+	"/m5 /m15 /m30 /h1 /h4 /d1 — تحليل آخر شمعة مغلقة على الفريم (أو الأزرار أسفل المحادثة)",
 	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
 	"/help — هذه القائمة",
@@ -45,10 +96,20 @@ const TFS: ReadonlyArray<Timeframe> = ["5m", "15m", "1h"];
 
 export function handleCommand(text: string, ctx: CommandContext): CommandResult {
 	const s = ctx.state.settings;
+	// The buttons send their label as text.
+	const button = (Object.keys(BUTTONS) as Array<keyof typeof BUTTONS>).find(
+		(k) => BUTTONS[k] === text.trim(),
+	);
+	if (button === "day") text = "/scan";
+	else if (button === "price") text = "/price";
+	else if (button === "calc") text = "/calc";
+	else if (button) return { settings: s, reply: "", analyze: button };
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
 	const keep = (reply: string): CommandResult => ({ settings: s, reply });
 
+	const tf = SLASH_TF[cmd];
+	if (tf) return { settings: s, reply: "", analyze: tf };
 	switch (cmd) {
 		case "/balance": {
 			const v = arg.replace(",", ".");

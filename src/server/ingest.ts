@@ -36,7 +36,19 @@ const payload = z.object({
 	time: z.number().int().positive(),
 	tf: z.enum(CONTEXT_TFS),
 	bars: z.array(bar).max(MAX_BARS_PER_BATCH),
+	/** The candles open right now: [open time UTC seconds, open price] per timeframe. */
+	forming: z
+		.partialRecord(
+			z.enum(["5m", "15m", "30m", "1h", "4h", "1d"]),
+			z.tuple([z.number().int().positive(), z.number().positive()]),
+		)
+		.optional(),
 });
+
+/** The open candles: open time (UTC ms) and open price, per timeframe. */
+export type Forming = Partial<
+	Record<"5m" | "15m" | "30m" | "1h" | "4h" | "1d", readonly [number, number]>
+>;
 
 export interface CandleRow {
 	readonly tf: ContextTf;
@@ -54,6 +66,7 @@ export interface IngestBatch {
 	readonly rows: ReadonlyArray<CandleRow>;
 	/** Set for a dollar pair: its candles are stored apart and never analysed as gold. */
 	readonly fx: "EURUSD" | "USDJPY" | null;
+	readonly forming: Forming | null;
 }
 
 export type IngestResult =
@@ -114,6 +127,11 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 			tf: d.tf,
 			rows,
 			fx,
+			forming: d.forming
+				? (Object.fromEntries(
+						Object.entries(d.forming).map(([k, v]) => [k, [v[0] * 1000, v[1]] as const]),
+					) as Forming)
+				: null,
 		},
 	};
 }

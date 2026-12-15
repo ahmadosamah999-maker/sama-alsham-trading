@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SamaFeed.mq4 - Sama Al-Sham Trading 4.3                          |
+//| SamaFeed.mq4 - Sama Al-Sham Trading 4.5                          |
 //|                                                                  |
 //| READ-ONLY. Sends the closed gold candles (M5, M15, H1, H4, D1),  |
 //| the current price of YOUR broker, and the hourly closes of       |
@@ -8,7 +8,7 @@
 //| OrderClose, OrderModify or OrderDelete. It cannot trade.         |
 //+------------------------------------------------------------------+
 #property copyright "Sama Al-Sham Trading"
-#property version   "4.30"
+#property version   "4.50"
 #property strict
 
 input string ServerUrl    = "https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1";
@@ -190,6 +190,26 @@ void SendPair(int k)
   }
 
 //+------------------------------------------------------------------+
+//| The candles open right now: open time (UTC) and open price.      |
+//+------------------------------------------------------------------+
+string Forming()
+  {
+   int    periods[6] = {PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4, PERIOD_D1};
+   string names[6]   = {"5m", "15m", "30m", "1h", "4h", "1d"};
+   string out = "{";
+   for(int k = 0; k < 6; k++)
+     {
+      datetime t = iTime(Symbol(), periods[k], 0);
+      if(t == 0)
+         continue;
+      if(out != "{")
+         out += ",";
+      out += "\"" + names[k] + "\":[" + IntegerToString((long)(t - g_offset)) + "," + Px(iOpen(Symbol(), periods[k], 0)) + "]";
+     }
+   return(out + "}");
+  }
+
+//+------------------------------------------------------------------+
 string Px(double v)
   {
    return(DoubleToString(v, Digits));
@@ -207,6 +227,7 @@ bool Post(string sym, string tf, string bars)
                  + ",\"ask\":" + DoubleToString(MarketInfo(sym, MODE_ASK), digits)
                  + ",\"time\":" + IntegerToString((long)(TimeCurrent() - g_offset))
                  + ",\"tf\":\"" + tf + "\""
+                 + (sym == Symbol() ? ",\"forming\":" + Forming() : "")
                  + ",\"bars\":[" + bars + "]}";
    char data[];
    char result[];

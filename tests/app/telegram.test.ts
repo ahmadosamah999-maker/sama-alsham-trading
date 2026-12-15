@@ -71,7 +71,7 @@ describe("messages", () => {
 			issued: "الاثنين 15:00",
 			expires: "الاثنين 16:00",
 		});
-		expect(text.split("\n")[0]).toBe("🚨 <b>إشارة دخول: شراء 📈 الذهب</b>");
+		expect(text.split("\n")[0]).toBe("🚨 <b>إشارة دخول: 🟢 شراء الذهب</b>");
 		expect(text).toContain("احتمال النجاح: غير محسوب بعد (التعادل يحتاج 33%)");
 		expect(text).not.toContain("معها");
 		// Until the strategy passes on real data, every signal says it is experimental.
@@ -92,7 +92,7 @@ describe("messages", () => {
 			issued: "a",
 			expires: "b",
 		});
-		expect(short).toContain("بيع 📉");
+		expect(short).toContain("🔴 بيع");
 	});
 
 	it("shows the tier, grade, reasons for and against, and the market context", () => {
@@ -118,7 +118,7 @@ describe("messages", () => {
 			expires: "b",
 			context: ["الجلسة: لندن"],
 		});
-		expect(text).toContain("🟡 متوسطة الثقة · الدرجة B جيدة");
+		expect(text).toContain("🔸 متوسطة الثقة · الدرجة B جيدة");
 		expect(text).toContain("قمة مزدوجة");
 		expect(text).toContain("<b>لماذا؟</b>\n✅ الفريمات الأكبر معك\n⚠️ جلسة سيولة ضعيفة");
 		expect(text).toContain("<blockquote expandable>");
@@ -136,7 +136,7 @@ describe("messages", () => {
 				issued: "",
 				expires: "",
 			}),
-		).toContain("🟢 رئيسية");
+		).toContain("⭐ رئيسية");
 	});
 	it("formats results", () => {
 		expect(resultMessage({ side: "long", timeframe: "ساعة", status: "ربح", r: 1.5 })).toContain(

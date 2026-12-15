@@ -31,7 +31,7 @@ describe("dayText", () => {
 		expect(text.split("\n")[0]).toMatch(
 			/^📊 <b>الذهب اليوم · \d\d:\d\d · السعر <code>3682\.00<\/code><\/b>$/,
 		);
-		expect(text).toContain("🕯 شمعة اليوم: حمراء ▼");
+		expect(text).toContain("🕯 شمعة اليوم: 🔴 حمراء");
 		expect(text).toContain("السعر قرب قاع اليوم");
 		expect(text).toContain("📖 <b>قصة اليوم:</b> صعد من الافتتاح");
 		expect(text).toContain("🧭 <b>الاتجاه</b>");
@@ -64,7 +64,7 @@ describe("dayText", () => {
 		expect(storyOf(up)).toContain("هبط من الافتتاح");
 		expect(storyOf(up)).toContain("فوق الافتتاح");
 		const text = dayText(up);
-		expect(text).toContain("🕯 شمعة اليوم: خضراء ▲ +0.10%");
+		expect(text).toContain("🕯 شمعة اليوم: 🟢 خضراء +0.10%");
 		expect(text).toContain("في منتصف نطاق اليوم");
 		expect(text).toContain("لا مقاومة فوق السعر اليوم (قمة جديدة)");
 		expect(text).toContain("لا دعم تحت السعر اليوم (قاع جديد)");

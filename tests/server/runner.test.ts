@@ -19,6 +19,7 @@ import {
 	eventSoon,
 	FALLBACK_SPREAD,
 	FEED_DOWN_MS,
+	KEYS_TEXT,
 	lastClosedOpen,
 	parseSettings,
 	parseState,
@@ -140,6 +141,7 @@ describe("runOnce", () => {
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(messages[0]).toBe(WELCOME);
+		expect(messages[1]).toBe(KEYS_TEXT);
 		const sig = messages.find((m) => m.includes("إشارة دخول"));
 		expect(sig).toContain("سعر وسيطك في MT4");
 		expect(sig).toContain("0.30$");
@@ -165,7 +167,7 @@ describe("runOnce", () => {
 	it("writes a market report on new 15m/1h candles", async () => {
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4"] },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"] },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -295,7 +297,7 @@ describe("runOnce", () => {
 			},
 			timeframes: [] as const,
 		};
-		const start = { ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(tue) };
+		const start = { ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(tue) };
 		const down = await runOnce(start, {
 			...base,
 			quote: quoteAt(tue - FEED_DOWN_MS - 1),
@@ -328,7 +330,7 @@ describe("runOnce", () => {
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];
-		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4"] };
+		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4", "keys:1"] };
 		const deps = {
 			source: fakeSource(() => []),
 			quote: null,
@@ -351,7 +353,7 @@ describe("runOnce", () => {
 	it("caps the sent list", async () => {
 		const sent = Array.from({ length: 1200 }, (_, i) => `k${i}`);
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", ...sent], lastDaily: damascusDate(now) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1", ...sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => []),
 				quote: null,
@@ -457,7 +459,7 @@ describe("messages from journal entries", () => {
 		const state: BotState = {
 			...EMPTY_STATE,
 			journal: losses,
-			sent: ["welcome:4"],
+			sent: ["welcome:4", "keys:1"],
 			lastDaily: damascusDate(t),
 		};
 		expect(dailyReport(state, t, null)).toContain("نتائج مغلقة: 8");
@@ -487,7 +489,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	const run = (state: BotState, patch: Partial<Parameters<typeof runOnce>[1]> = {}) => {
 		const messages: string[] = [];
 		return runOnce(
-			{ ...state, sent: ["welcome:4", ...state.sent], lastDaily: damascusDate(now) },
+			{ ...state, sent: ["welcome:4", "keys:1", ...state.sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -507,7 +509,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const e = r.state.journal[0] as JournalEntry;
 		expect(e.signal.tier).toBe("green");
 		expect(e.signal.grade).toMatch(/[ABC]/);
-		const text = r.messages.find((m) => m.includes("🟢 رئيسية")) as string;
+		const text = r.messages.find((m) => m.includes("⭐ رئيسية")) as string;
 		expect(text).toContain("احتمال النجاح المقدّر");
 		expect(text).toContain("الميل العام");
 		// The page's report carries the patterns of the candle.
@@ -591,7 +593,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				release: async (k) => {
 					released.push(k);
 				},
-				send: async (m) => !m.includes("🟢 رئيسية"),
+				send: async (m) => !m.includes("⭐ رئيسية"),
 			},
 		);
 		// A message someone else already claimed is marked sent without sending it again.
@@ -637,7 +639,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			{
 				...EMPTY_STATE,
 				journal: [openEntry],
-				sent: ["welcome:4", "sig:x"],
+				sent: ["welcome:4", "keys:1", "sig:x"],
 				lastDaily: damascusDate(t),
 			},
 			{
@@ -668,7 +670,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			why: [{ key: "news", text: "خبر قوي أثناء الصفقة: CPI" }],
 		} as unknown as JournalEntry;
 		const text = resultText(base);
-		expect(text).toContain("🟡 فريم");
+		expect(text).toContain("🔸 فريم");
 		expect(text).toContain("الدرجة B");
 		expect(text).toContain("علم صاعد");
 		expect(text).toContain("<b>🔍 لماذا خسرت</b>\n• خبر قوي أثناء الصفقة: CPI");
@@ -681,10 +683,10 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			signal: { ...base.signal, tier: undefined },
 		} as JournalEntry;
 		const daily = dailyReport({ ...EMPTY_STATE, journal: [base, win] }, now, null);
-		expect(daily).toContain("🟢 1 صفقة · نجاح 100%");
-		expect(daily).toContain("🟡 1 صفقة · نجاح 0%");
+		expect(daily).toContain("⭐ 1 صفقة · نجاح 100%");
+		expect(daily).toContain("🔸 1 صفقة · نجاح 0%");
 		expect(daily).toContain("أكثر أسباب الخسارة: خبر اقتصادي (1)");
-		expect(dailyReport(EMPTY_STATE, now, null)).toContain("🟡 لا نتائج بعد");
+		expect(dailyReport(EMPTY_STATE, now, null)).toContain("🔸 لا نتائج بعد");
 		const lessons = Array.from({ length: 20 }, (_, k) => ({
 			...base,
 			id: `k${k}`,
@@ -746,7 +748,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
 			{
 				source: fakeSource(() => c),
 				quote: quoteAt(t),
@@ -809,7 +811,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 		const r = await runOnce(
 			{
 				...EMPTY_STATE,
-				sent: ["welcome:4"],
+				sent: ["welcome:4", "keys:1"],
 				lastDaily: damascusDate(t),
 				settings: { balance: "10000" },
 			},
@@ -926,9 +928,9 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 			timeframes: [] as const,
 		};
 		const base = { ...EMPTY_STATE, journal: [open], lastDaily: damascusDate(t) };
-		await runOnce({ ...base, sent: ["welcome:4"] }, deps);
+		await runOnce({ ...base, sent: ["welcome:4", "keys:1"] }, deps);
 		expect(messages).toEqual([]);
-		const r = await runOnce({ ...base, sent: ["welcome:4", "sig:m1"] }, deps);
+		const r = await runOnce({ ...base, sent: ["welcome:4", "keys:1", "sig:m1"] }, deps);
 		expect(messages[0]).toContain("حرّك وقف الخسارة إلى <code>4001.50</code>");
 		expect(r.state.sent).toContain("mgmt:m1:4001.50");
 	});
@@ -959,7 +961,7 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		const t = (c5.at(-1) as Candle).closeTime + 1 + 30_000;
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
 			{
 				source,
 				quote: quoteAt(t),
@@ -976,7 +978,7 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		expect(r.state.day?.report.open).toBe((c5[300] as Candle).open);
 		const hot = r.state.journal.find((e) => e.signal.tier === "hot");
 		expect(hot?.signal).toMatchObject({ strategy: "day_setup", side: "long", maxBars: 24 });
-		expect(messages.some((m) => m.startsWith("🔥 <b>فرصة ذهبية: شراء 📈 الذهب</b>"))).toBe(true);
+		expect(messages.some((m) => m.startsWith("🔥 <b>فرصة ذهبية: 🟢 شراء الذهب</b>"))).toBe(true);
 		// The day report is kept: parsed back from storage, it serves /scan.
 		expect(parseState(JSON.parse(JSON.stringify(r.state))).day?.report.at).toBe(
 			r.state.day?.report.at,

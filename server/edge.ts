@@ -11,10 +11,20 @@
  * No exchange or trading keys exist anywhere; nothing here can place an order.
  * The bot token is a secret or the locked state row's bot_token; never in code.
  */
+
+import { to30m } from "../src/analysis/day";
 import { CONTEXT_TFS } from "../src/analysis/market-report";
+import { closedCandles } from "../src/core/candles";
 import type { Candle, Interval } from "../src/core/types";
-import { type BrokerQuote, type MarketSource, parseQuote, rowsToCandles } from "../src/data/source";
-import { handleCommand, publicView } from "../src/server/commands";
+import {
+	type BrokerQuote,
+	freshQuote,
+	type MarketSource,
+	parseQuote,
+	rowsToCandles,
+} from "../src/data/source";
+import { candleAnalysis } from "../src/server/candle-analysis";
+import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
 import { parseIngest } from "../src/server/ingest";
 import { parseSettings, parseState, runOnce } from "../src/server/runner";
 
@@ -147,7 +157,7 @@ Deno.serve(async (req) => {
 	if (!fromEa && !fromTelegram && !fromCron) return json({ error: "unauthorized" }, 401);
 
 	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
-	const send = async (text: string): Promise<boolean> => {
+	const send = async (text: string, keyboard?: unknown): Promise<boolean> => {
 		if (!token) return false;
 		try {
 			const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -158,12 +168,23 @@ Deno.serve(async (req) => {
 					text,
 					parse_mode: "HTML",
 					disable_web_page_preview: true,
+					...(keyboard ? { reply_markup: keyboard } : {}),
 				}),
 			});
 			return ((await res.json()) as { ok?: boolean }).ok === true;
 		} catch {
 			return false;
 		}
+	};
+	/** Claims a key in the sama_sent table: true only the first time (atomic). */
+	const claimKey = async (k: string): Promise<boolean> => {
+		const res = await rest("sama_sent", {
+			method: "POST",
+			headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+			body: JSON.stringify({ key: k }),
+		});
+		if (!res.ok) return true;
+		return ((await res.json()) as unknown[]).length > 0;
 	};
 	const settings = parseSettings(row.settings);
 	let quote: BrokerQuote | null = parseQuote(row.broker);
@@ -179,7 +200,27 @@ Deno.serve(async (req) => {
 			now: Date.now(),
 			quote,
 		});
-		await send(out.reply);
+		let reply = out.reply;
+		if (out.analyze) {
+			const tf = out.analyze;
+			const raw = tf === "30m" ? to30m(await readCandles("15m", 1000)) : await readCandles(tf, 500);
+			const forming = (row.broker as { forming?: Record<string, [number, number]> } | null)
+				?.forming?.[tf];
+			const live = freshQuote(quote, Date.now());
+			reply = candleAnalysis(tf, closedCandles(raw, Date.now()), {
+				forming,
+				price: live ? live.bid : undefined,
+			});
+		}
+		// The buttons go with every reply, so they never disappear.
+		await send(reply, KEYBOARD);
+		// The "/" menu of the bot, set once.
+		if (token && (await claimKey("menu:1")))
+			await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ commands: MENU }),
+			}).catch(() => undefined);
 		if (out.settings !== settings)
 			await rest("sama_trading_bot_state?id=eq.1", {
 				method: "PATCH",
@@ -219,9 +260,11 @@ Deno.serve(async (req) => {
 		}
 		if (quote === null || batch.quote.at >= quote.at) {
 			quote = batch.quote;
+			// The open candles' opens travel with the quote (for the candle buttons).
+			const prev = (row.broker as { forming?: unknown } | null)?.forming;
 			await rest("sama_trading_bot_state?id=eq.1", {
 				method: "PATCH",
-				body: JSON.stringify({ broker: quote }),
+				body: JSON.stringify({ broker: { ...quote, forming: batch.forming ?? prev ?? null } }),
 			});
 		}
 		// A heartbeat without candles needs no analysis.
@@ -250,16 +293,8 @@ Deno.serve(async (req) => {
 
 		// Each message key is claimed in its own table before sending: the primary key makes the
 		// claim atomic, so a message cannot go out twice even across overlapping or crashed runs.
-		const claim = async (k: string): Promise<boolean> => {
-			const res = await rest("sama_sent", {
-				method: "POST",
-				headers: { prefer: "resolution=ignore-duplicates,return=representation" },
-				body: JSON.stringify({ key: k }),
-			});
-			// If the claim cannot be recorded, fall back to the state list rather than stay silent.
-			if (!res.ok) return true;
-			return ((await res.json()) as unknown[]).length > 0;
-		};
+		// If a claim cannot be recorded, it falls back to the state list rather than stay silent.
+		const claim = claimKey;
 		const release = async (k: string): Promise<void> => {
 			await rest(`sama_sent?key=eq.${encodeURIComponent(k)}`, { method: "DELETE" });
 		};

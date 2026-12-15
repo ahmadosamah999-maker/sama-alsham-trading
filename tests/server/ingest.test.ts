@@ -58,6 +58,15 @@ describe("parseIngest", () => {
 		);
 		expect(fx.ok && fx.batch.fx).toBe("EURUSD");
 		expect(r.ok && r.batch.fx).toBeNull();
+		expect(r.ok && r.batch.forming).toBeNull();
+		const live = parseIngest(
+			{ ...base, bars: [], forming: { "5m": [T + 300, 3667.1], "1d": [T - 36000, 3650] } },
+			NOW,
+		);
+		expect(live.ok && live.batch.forming).toEqual({
+			"5m": [(T + 300) * 1000, 3667.1],
+			"1d": [(T - 36000) * 1000, 3650],
+		});
 	});
 
 	it("refuses anything doubtful, with a reason", () => {

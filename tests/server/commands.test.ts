@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { JournalEntry } from "../../src/app/journal";
 import type { BrokerQuote } from "../../src/data/source";
 import {
+	BUTTONS,
 	feedLine,
 	HELP,
 	handleCommand,
+	KEYBOARD,
+	MENU,
 	priceText,
 	publicView,
 	statusText,
@@ -195,5 +198,24 @@ describe("/calc and /scan", () => {
 		expect(r).toContain("💵 الدولار يقوى");
 		expect(HELP).toContain("/calc");
 		expect(HELP).toContain("/scan");
+	});
+});
+
+describe("buttons", () => {
+	it("turn a button or a timeframe command into a candle analysis request", () => {
+		expect(handleCommand(BUTTONS["15m"], ctx())).toMatchObject({ analyze: "15m", reply: "" });
+		expect(handleCommand(`  ${BUTTONS["1d"]} `, ctx()).analyze).toBe("1d");
+		expect(handleCommand("/h4", ctx()).analyze).toBe("4h");
+		expect(handleCommand("/m30@SamaBot", ctx()).analyze).toBe("30m");
+		expect(handleCommand(BUTTONS.price, ctx()).reply).toContain("3667.22");
+		expect(handleCommand(BUTTONS.calc, ctx()).reply).toContain("حاسبة اللوت");
+		expect(handleCommand(BUTTONS.day, ctx()).reply).toContain("لا يوجد تحليل لليوم بعد");
+		expect(handleCommand("/status", ctx()).analyze).toBeUndefined();
+	});
+
+	it("always stay under the chat, with the menu of commands", () => {
+		expect(KEYBOARD.is_persistent).toBe(true);
+		expect(KEYBOARD.keyboard.flat().map((b) => b.text)).toEqual(Object.values(BUTTONS));
+		expect(MENU.map((m) => m.command)).toContain("m15");
 	});
 });
