@@ -1679,6 +1679,8 @@ function candleAnalysis(tf, candles, live = {}) {
   }
   const bbText = up === null || lo === null ? null : c.close >= up ? "\u0641\u0648\u0642 \u0627\u0644\u062D\u062F \u0627\u0644\u0639\u0644\u0648\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : c.close <= lo ? "\u062A\u062D\u062A \u0627\u0644\u062D\u062F \u0627\u0644\u0633\u0641\u0644\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : "\u062F\u0627\u062E\u0644 \u0627\u0644\u0646\u0637\u0627\u0642";
   return [
+    `\u{1F50D} <b>\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629</b> \xB7 \u23F1 ${ASK_TF_AR[tf]}`,
+    "",
     ...nowLines,
     `\u{1F56F} <b>\u0622\u062E\u0631 \u0634\u0645\u0639\u0629 ${ASK_TF_AR[tf]} \u0645\u063A\u0644\u0642\u0629</b> \xB7 ${esc(dateTimeSec(c.closeTime + 1))}`,
     `\u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D ${p2(c.open)} \xB7 \u0627\u0644\u0623\u0639\u0644\u0649 ${p2(c.high)} \xB7 \u0627\u0644\u0623\u0642\u0644 ${p2(c.low)} \xB7 \u0627\u0644\u0625\u063A\u0644\u0627\u0642 <code>${p2(c.close)}</code>`,
@@ -1699,6 +1701,149 @@ function candleAnalysis(tf, candles, live = {}) {
     `\u0642\u0645\u0629 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0633\u0627\u0628\u0642\u0629 ${p2(candles[n - 2].high)} \xB7 \u0642\u0627\u0639\u0647\u0627 ${p2(candles[n - 2].low)}`,
     "",
     `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict)}`
+  ].join("\n");
+}
+function readMarket(candles) {
+  const n = candles.length;
+  const c = candles[n - 1];
+  if (!c || n < 60) return null;
+  const closes = candles.map((x) => x.close);
+  const series = seriesOf(candles);
+  const a = series.atr[n - 1];
+  const e21 = series.e21[n - 1];
+  const e50 = series.e50[n - 1];
+  const r2 = rsi(closes, 14)[n - 1] ?? null;
+  const hist = macd(closes).histogram[n - 1] ?? null;
+  const d = dmi(candles, 14, 14);
+  const adx = d.adx[n - 1] ?? null;
+  const pdi = d.plusDI[n - 1] ?? null;
+  const mdi = d.minusDI[n - 1] ?? null;
+  const mid = bollinger(closes, 20, 2).middle[n - 1] ?? null;
+  const reasons = [];
+  const votes = [];
+  const vote = (v, up2, down2) => {
+    votes.push(v);
+    if (v !== "flat") reasons.push(v === "up" ? up2 : down2);
+  };
+  vote(
+    c.close > e21 ? "up" : c.close < e21 ? "down" : "flat",
+    "\u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 \u0645\u062A\u0648\u0633\u0637 21",
+    "\u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A \u0645\u062A\u0648\u0633\u0637 21"
+  );
+  vote(
+    e21 > e50 ? "up" : e21 < e50 ? "down" : "flat",
+    "\u0627\u0644\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0642\u0635\u064A\u0631 \u0641\u0648\u0642 \u0627\u0644\u0637\u0648\u064A\u0644 (21 \u0641\u0648\u0642 50)",
+    "\u0627\u0644\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0642\u0635\u064A\u0631 \u062A\u062D\u062A \u0627\u0644\u0637\u0648\u064A\u0644 (21 \u062A\u062D\u062A 50)"
+  );
+  if (r2 !== null)
+    vote(r2 > 55 ? "up" : r2 < 45 ? "down" : "flat", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0635\u0639\u0648\u062F", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0647\u0628\u0648\u0637");
+  if (hist !== null)
+    vote(hist > 0 ? "up" : hist < 0 ? "down" : "flat", "MACD \u0632\u062E\u0645\u0647 \u0635\u0627\u0639\u062F", "MACD \u0632\u062E\u0645\u0647 \u0647\u0627\u0628\u0637");
+  if (pdi !== null && mdi !== null)
+    vote(
+      pdi - mdi > 2 ? "up" : mdi - pdi > 2 ? "down" : "flat",
+      "\u0636\u063A\u0637 \u0627\u0644\u0634\u0631\u0627\u0621 \u0623\u0642\u0648\u0649 \u0645\u0646 \u0627\u0644\u0628\u064A\u0639 (DI)",
+      "\u0636\u063A\u0637 \u0627\u0644\u0628\u064A\u0639 \u0623\u0642\u0648\u0649 \u0645\u0646 \u0627\u0644\u0634\u0631\u0627\u0621 (DI)"
+    );
+  if (mid !== null)
+    vote(
+      c.close > mid ? "up" : c.close < mid ? "down" : "flat",
+      "\u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 \u0645\u0646\u062A\u0635\u0641 Bollinger",
+      "\u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A \u0645\u0646\u062A\u0635\u0641 Bollinger"
+    );
+  const up = votes.filter((v) => v === "up").length;
+  const down = votes.filter((v) => v === "down").length;
+  const total = votes.length;
+  const agreement = up >= total - 1 && down === 0 ? "\u062A\u0648\u0627\u0641\u0642 \u0635\u0639\u0648\u062F\u064A" : down >= total - 1 && up === 0 ? "\u062A\u0648\u0627\u0641\u0642 \u0647\u0628\u0648\u0637\u064A" : up >= 4 && down <= 1 ? "\u0645\u064A\u0644 \u0635\u0639\u0648\u062F\u064A" : down >= 4 && up <= 1 ? "\u0645\u064A\u0644 \u0647\u0628\u0648\u0637\u064A" : "\u062A\u0639\u0627\u0631\u0636 \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A";
+  const strength = adx === null ? null : adx >= 25 ? "\u0642\u0648\u064A" : adx >= 20 ? "\u0645\u062A\u0648\u0633\u0637" : "\u0636\u0639\u064A\u0641";
+  if (adx !== null) reasons.push(`ADX ${adx.toFixed(0)}: \u0627\u0644\u0627\u062A\u062C\u0627\u0647 ${strength}`);
+  const read = readCandle(c, a);
+  const diGap = pdi !== null && mdi !== null ? pdi - mdi : 0;
+  const control = diGap > 5 || diGap > 0 && read.side === "buyers" ? { side: "up", text: diGap > 12 ? "\u0627\u0644\u0645\u0634\u062A\u0631\u0648\u0646 \u0623\u0642\u0648\u0649 \u0628\u0648\u0636\u0648\u062D" : "\u0627\u0644\u0645\u0634\u062A\u0631\u0648\u0646 \u0644\u062F\u064A\u0647\u0645 \u0623\u0641\u0636\u0644\u064A\u0629 \u0628\u0633\u064A\u0637\u0629" } : diGap < -5 || diGap < 0 && read.side === "sellers" ? {
+    side: "down",
+    text: diGap < -12 ? "\u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0623\u0642\u0648\u0649 \u0628\u0648\u0636\u0648\u062D" : "\u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0644\u062F\u064A\u0647\u0645 \u0623\u0641\u0636\u0644\u064A\u0629 \u0628\u0633\u064A\u0637\u0629"
+  } : { side: "flat", text: "\u062A\u0648\u0627\u0632\u0646 \u0628\u064A\u0646 \u0627\u0644\u0645\u0634\u062A\u0631\u064A\u0646 \u0648\u0627\u0644\u0628\u0627\u0626\u0639\u064A\u0646" };
+  const pivots = knownAt(zigzag(candles), n - 1);
+  const highAbove = [...pivots].reverse().find((p) => p.kind === "high" && p.price > c.close);
+  const lowBelow = [...pivots].reverse().find((p) => p.kind === "low" && p.price < c.close);
+  return {
+    close: c.close,
+    atr: a,
+    dir: c.close > e21 && e21 > e50 ? "up" : c.close < e21 && e21 < e50 ? "down" : "flat",
+    strength,
+    adx,
+    control,
+    votes: { up, down, flat: total - up - down, total },
+    agreement,
+    reasons,
+    resistance: highAbove?.price ?? null,
+    support: lowBelow?.price ?? null,
+    wide: c.high - c.low >= 2 * a
+  };
+}
+var DIR_AR = { up: "\u{1F7E2} \u0635\u0627\u0639\u062F", down: "\u{1F534} \u0647\u0627\u0628\u0637", flat: "\u26AA \u0639\u0631\u0636\u064A" };
+function simpleAnalysis(tf, candles, live = {}, system = {}) {
+  const m = readMarket(candles);
+  const c = candles.at(-1);
+  if (!m || !c) return `\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 ${ASK_TF_AR[tf]} \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644.`;
+  const oc = openCandle(c, live);
+  const price = oc ? oc.price : m.close;
+  const at2 = oc ? live.now ?? oc.start : c.closeTime + 1;
+  const step = c.closeTime + 1 - c.openTime;
+  const nextClose = c.closeTime + 1 + step;
+  const weak = m.strength === "\u0636\u0639\u064A\u0641";
+  const trend = m.dir === "flat" ? "\u26AA \u0639\u0631\u0636\u064A: \u0627\u0644\u0633\u0639\u0631 \u0628\u064A\u0646 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0627\u062A\u060C \u0628\u0644\u0627 \u0627\u062A\u062C\u0627\u0647 \u0648\u0627\u0636\u062D." : `${DIR_AR[m.dir]}${weak ? " \u0645\u0628\u062F\u0626\u064A\u0627\u064B" : ""}.`;
+  const sig = system.signal;
+  const decision = sig ? `${sig.side === "long" ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} (\u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0645)` : "\u23F3 \u0627\u0646\u062A\u0638\u0627\u0631";
+  const why = [];
+  if (!sig) {
+    if (m.agreement === "\u062A\u0639\u0627\u0631\u0636 \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A") why.push("\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0645\u062A\u0639\u0627\u0631\u0636\u0629.");
+    if (m.dir === "flat") why.push("\u0627\u0644\u0633\u0639\u0631 \u064A\u062A\u062D\u0631\u0643 \u0628\u0634\u0643\u0644 \u0639\u0631\u0636\u064A.");
+    else if (weak) why.push("\u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641.");
+    if (m.wide) why.push("\u0627\u0644\u062A\u0642\u0644\u0628\u0627\u062A \u0645\u0631\u062A\u0641\u0639\u0629: \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0636\u0639\u0641 \u0627\u0644\u0645\u0639\u062A\u0627\u062F.");
+    if (oc) why.push("\u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0644\u0645 \u062A\u064F\u063A\u0644\u0642 \u0628\u0639\u062F\u060C \u0641\u062D\u0631\u0643\u062A\u0647\u0627 \u063A\u064A\u0631 \u0645\u0624\u0643\u062F\u0629.");
+    if (system.reason) why.push(`\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0646\u0638\u0627\u0645: ${system.reason}`);
+    if (!why.length) why.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0641\u0631\u0635\u0629 \u062A\u0633\u062A\u0648\u0641\u064A \u0634\u0631\u0648\u0637 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u0622\u0646.");
+  }
+  const R = m.resistance;
+  const S = m.support;
+  const lv = (x, word) => x === null ? `${word} \u062C\u062F\u064A\u062F\u0629 (\u0644\u0627 \u0645\u0633\u062A\u0648\u0649 \u0623\u0642\u0631\u0628)` : p2(x);
+  const scenarios = m.dir === "down" ? [
+    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0627\u0644\u0647\u0628\u0648\u0637 \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`,
+    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`
+  ] : m.dir === "up" ? [
+    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0627\u0644\u0635\u0639\u0648\u062F \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
+    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
+  ] : [
+    `1\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0639\u0644\u0649</b>: \u0625\u063A\u0644\u0627\u0642 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0635\u0639\u0648\u062F. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
+    `2\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0633\u0641\u0644</b>: \u0625\u063A\u0644\u0627\u0642 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0647\u0628\u0648\u0637. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
+  ];
+  const dist = (x) => x === null ? "" : ` (\u0639\u0644\u0649 \u0628\u064F\u0639\u062F ${p2(Math.abs(x - price))}$\u060C ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
+  const v = m.votes;
+  return [
+    `\u{1F947} <b>\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 GOLD</b> \xB7 \u23F1 ${ASK_TF_AR[tf]}`,
+    "",
+    `\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 ${oc ? "\u0627\u0644\u0622\u0646" : "\u0639\u0646\u062F \u0627\u0644\u0625\u063A\u0644\u0627\u0642"}: <code>${p2(price)}</code> \xB7 ${esc(clock(at2))}`,
+    `\u{1F4CA} \u0627\u0644\u0627\u062A\u062C\u0627\u0647: ${trend}`,
+    `\u{1F4C9} \u0627\u0644\u0642\u0648\u0629: ${m.strength ?? "\u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0628\u0629 \u0628\u0639\u062F"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
+    `\u2696\uFE0F \u0627\u0644\u0633\u064A\u0637\u0631\u0629: ${m.control.side === "up" ? "\u{1F7E2}" : m.control.side === "down" ? "\u{1F534}" : "\u26AA"} ${m.control.text}`,
+    "",
+    "\u{1F3AF} <b>\u0623\u0647\u0645 \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A</b>",
+    `\u2022 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629: ${R === null ? "\u0644\u0627 \u0642\u0645\u0629 \u0623\u0639\u0644\u0649\u060C \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629" : p2(R)}${dist(R)}`,
+    `\u2022 \u0627\u0644\u062F\u0639\u0645: ${S === null ? "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649\u060C \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629" : p2(S)}${dist(S)}`,
+    "",
+    `\u{1F50D} <b>\u0644\u0645\u0627\u0630\u0627\u061F</b> ${m.agreement}: ${v.up} \u0635\u0627\u0639\u062F\u0629 \xB7 ${v.down} \u0647\u0627\u0628\u0637\u0629 \xB7 ${v.flat} \u0645\u062D\u0627\u064A\u062F\u0629 \u0645\u0646 ${v.total} \u0645\u0624\u0634\u0631\u0627\u062A`,
+    ...m.reasons.map((x) => `\u2022 ${esc(x)}`),
+    "<i>\u0639\u062F\u062F \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0627\u0644\u0645\u062A\u0641\u0642\u0629 \u0648\u062D\u062F\u0647 \u0644\u0627 \u064A\u0643\u0641\u064A \u062F\u0644\u064A\u0644\u0627\u064B \u0639\u0644\u0649 \u0635\u0641\u0642\u0629.</i>",
+    "",
+    `\u{1F916} <b>\u0642\u0631\u0627\u0631 \u0627\u0644\u0646\u0638\u0627\u0645: ${decision}</b>`,
+    ...sig ? [`\u{1F4CC} \u0627\u0644\u0648\u0642\u0641 ${p2(sig.stop)}: \u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0635\u0641\u0642\u0629 \u0641\u064A \u0631\u0633\u0627\u0644\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629.`] : why.map((x, k) => `${k === 0 ? "\u{1F4CC} \u0627\u0644\u0633\u0628\u0628: " : "\u2022 "}${esc(x)}`),
+    "",
+    "\u{1F500} <b>\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646</b>",
+    ...scenarios,
+    "",
+    oc ? `\u23F3 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0645\u0641\u062A\u0648\u062D\u0629: \u062D\u0631\u0643\u062A\u0647\u0627 \u063A\u064A\u0631 \u0645\u0624\u0643\u062F\u0629. \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642\u0647\u0627 ${esc(clock(nextClose))}.` : `\u23F3 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 ${esc(clock(nextClose))}.`,
+    "<i>\u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A: \u0632\u0631 \xAB\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629\xBB. \u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629.</i>"
   ].join("\n");
 }
 
@@ -2361,7 +2506,8 @@ function ideaText(e, newsSoon) {
     `\u0627\u0644\u062F\u062E\u0648\u0644 \u0642\u0631\u0628 <code>${s.reference.toFixed(2)}</code>`,
     `\u0627\u0644\u0648\u0642\u0641 <code>${s.stop.toFixed(2)}</code> (${risk.toFixed(2)}$) \xB7 \u0627\u0644\u0647\u062F\u0641 <code>${s.target.toFixed(2)}</code>`,
     `\u0644\u0643\u0644 0.01 \u0644\u0648\u062A: \u062E\u0633\u0627\u0631\u0629 \u2248 ${(risk + spread).toFixed(2)}$ \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641\u060C \u0648\u0631\u0628\u062D \u2248 ${(Math.abs(s.target - s.reference) - spread).toFixed(2)}$ \u0639\u0646\u062F \u0627\u0644\u0647\u062F\u0641.`,
-    "\u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0642\u0635\u0648\u0649 \u0633\u0627\u0639\u062A\u0627\u0646.",
+    `\u23F3 \u0635\u0627\u0644\u062D \u0644\u0644\u062F\u062E\u0648\u0644 \u062D\u062A\u0649 ${esc(clock(s.expiresAt))}\u060C \u0648\u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0642\u0635\u0648\u0649 \u0633\u0627\u0639\u062A\u0627\u0646.`,
+    `\u{1F6AB} \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0628\u0639\u064A\u062F\u0627\u064B \u0639\u0646 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0648\u0627\u0644\u0641\u0643\u0631\u0629 \u062E\u0627\u0637\u0626\u0629 \u0625\u0630\u0627 \u0644\u0645\u0633 \u0627\u0644\u0633\u0639\u0631 ${s.stop.toFixed(2)}.`,
     ...newsSoon ? [`\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${esc(newsSoon)}`] : [],
     "",
     "<i>\u0644\u0644\u062A\u062C\u0631\u0628\u0629 \u0641\u0642\u0637: \u0641\u0643\u0631\u0629 \u0628\u0633\u064A\u0637\u0629 \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631\u0629\u060C \u0648\u0644\u064A\u0633\u062A \u062A\u0648\u0635\u064A\u0629. \u0633\u0623\u062E\u0628\u0631\u0643 \u0628\u0646\u062A\u064A\u062C\u062A\u0647\u0627.</i>"
@@ -2395,6 +2541,28 @@ function ideaLines(ideas, from) {
     return done.length ? `\u{1F9EA} ${PRACTICE_AR[k]}: ${done.length} \u0635\u0641\u0642\u0629 \xB7 \u0631\u0628\u062D\u062A ${wins} (${Math.round(100 * wins / done.length)}%) \xB7 ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ \u0644\u0643\u0644 0.01 \u0644\u0648\u062A` : `\u{1F9EA} ${PRACTICE_AR[k]}: \u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0628\u0639\u062F`;
   });
 }
+var STATUS_ICON = {
+  open: "\u23F3 \u0645\u0641\u062A\u0648\u062D\u0629",
+  win: "\u2705 \u0631\u0628\u062D\u062A",
+  loss: "\u274C \u062E\u0633\u0631\u062A",
+  expired: "\u23F1 \u0627\u0646\u062A\u0647\u062A \u0627\u0644\u0645\u062F\u0629",
+  cancelled: "\u26AA \u0644\u0645 \u062A\u064F\u062F\u062E\u0644"
+};
+function signalsText(state, now) {
+  const start = damascusDayStart(now);
+  const row2 = (e, tag) => `\u2022 ${esc(clock(e.signal.issuedAt + 1))} \xB7 ${tag} ${SIDE_AR[e.signal.side]} ${e.signal.reference.toFixed(2)} \u2192 ${STATUS_ICON[e.status]}${e.r === null || e.status === "open" ? "" : ` (${r(e.r)})`}`;
+  const sent = state.journal.filter((e) => e.signal.issuedAt + 1 >= start);
+  const ideas = state.ideas.filter((e) => e.signal.issuedAt + 1 >= start);
+  return [
+    "\u{1F3AF} <b>\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645</b>",
+    ...sent.length ? sent.map((e) => row2(e, "")) : ["\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u0631\u0633\u0645\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
+    "",
+    "\u{1F9EA} <b>\u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645</b>",
+    ...ideas.length ? ideas.map((e) => row2(e, "\u{1F9EA}")) : ["\u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
+    "",
+    whyText(state, now)
+  ].join("\n");
+}
 
 // src/server/commands.ts
 var BUTTONS = {
@@ -2409,14 +2577,26 @@ var BUTTONS = {
   calc: "\u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
   why: "\u{1F50D} \u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u0625\u0634\u0627\u0631\u0629\u061F",
   check: "\u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
-  status: "\u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629"
+  status: "\u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629",
+  detail: "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629",
+  signals: "\u{1F3AF} \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A",
+  market: "\u{1F4C8} \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642"
 };
 var KEYBOARD = {
   keyboard: [
-    [{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
-    [{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
-    [{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
-    [{ text: BUTTONS.why }, { text: BUTTONS.check }, { text: BUTTONS.status }]
+    [
+      { text: BUTTONS["5m"] },
+      { text: BUTTONS["15m"] },
+      { text: BUTTONS["1h"] },
+      { text: BUTTONS["4h"] }
+    ],
+    [{ text: BUTTONS.detail }, { text: BUTTONS.signals }, { text: BUTTONS.market }],
+    [
+      { text: BUTTONS.price },
+      { text: BUTTONS.calc },
+      { text: BUTTONS.status },
+      { text: BUTTONS.check }
+    ]
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -2431,6 +2611,8 @@ var MENU = [
   { command: "d1", description: "\u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u064A\u0648\u0645\u064A\u0629" },
   { command: "price", description: "\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643" },
   { command: "calc", description: "\u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629" },
+  { command: "signals", description: "\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627" },
+  { command: "detail", description: "\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647" },
   { command: "why", description: "\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629\u061F \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0627\u0644\u064A\u0648\u0645 \u0648\u0633\u0628\u0628\u0647\u0627" },
   { command: "check", description: "\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627" },
   { command: "status", description: "\u062D\u0627\u0644\u0629 \u0627\u0644\u0646\u0638\u0627\u0645" },
@@ -2452,6 +2634,8 @@ var HELP = [
   "/m5 /m15 /m30 /h1 /h4 /d1 \u2014 \u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0645\u063A\u0644\u0642\u0629 \u0639\u0644\u0649 \u0627\u0644\u0641\u0631\u064A\u0645 (\u0623\u0648 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629)",
   "/calc 3697 3712 10000 1 \u2014 \u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629 (\u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0627\u0644\u0648\u0642\u0641\u060C \u0627\u0644\u0631\u0635\u064A\u062F\u060C \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629%)",
   "/balance 10000 \u2014 \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0644\u062A\u0633\u062A\u062E\u062F\u0645\u0647 \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
+  "/signals \u2014 \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627",
+  "/detail \u2014 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 (\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627) \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647",
   "/why \u2014 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u064A \u0623\u0648\u0642\u0641\u0647\u0627 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0644\u0645\u0627\u0630\u0627",
   "/check \u0634\u0631\u0627\u0621 3670 3660 3690 \u2014 \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627 (\u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0623\u062E\u0628\u0627\u0631\u060C \u0627\u0644\u0639\u0627\u0626\u062F)",
   "/help \u2014 \u0647\u0630\u0647 \u0627\u0644\u0642\u0627\u0626\u0645\u0629",
@@ -2465,18 +2649,20 @@ function handleCommand(text, ctx) {
   const button = Object.keys(BUTTONS).find(
     (k) => BUTTONS[k] === text.trim()
   );
-  if (button === "day") text = "/scan";
+  if (button === "day" || button === "market") text = "/scan";
+  else if (button === "signals") text = "/signals";
+  else if (button === "detail") text = "/detail";
   else if (button === "price") text = "/price";
   else if (button === "calc") text = "/calc";
   else if (button === "why") text = "/why";
   else if (button === "check") text = "/check";
   else if (button === "status") text = "/status";
-  else if (button) return { settings: s, reply: "", analyze: button };
+  else if (button) return { settings: { ...s, lastTf: button }, reply: "", analyze: button };
   const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
   const keep = (reply) => ({ settings: s, reply });
   const tf = SLASH_TF[cmd];
-  if (tf) return { settings: s, reply: "", analyze: tf };
+  if (tf) return { settings: { ...s, lastTf: tf }, reply: "", analyze: tf };
   switch (cmd) {
     case "/balance": {
       const v = arg.replace(",", ".");
@@ -2497,6 +2683,10 @@ function handleCommand(text, ctx) {
       return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
     case "/why":
       return keep(whyText(ctx.state, ctx.now));
+    case "/signals":
+      return keep(signalsText(ctx.state, ctx.now));
+    case "/detail":
+      return { settings: s, reply: "", analyze: s.lastTf ?? "15m", detail: true };
     case "/check":
       return keep(checkText(text.trim().split(/\s+/).slice(1), ctx.state, ctx.now, spreadNow(ctx)));
     case "/offset":
@@ -3721,7 +3911,8 @@ function signalMessage(m) {
     ] : [],
     odds,
     ...m.size ? [`\u{1F4B0} ${escapeHtml(m.size)}`] : [],
-    `\u23F3 \u0635\u0627\u0644\u062D\u0629 \u062D\u062A\u0649 ${escapeHtml(m.expires)}`,
+    `\u23F3 \u0635\u0627\u0644\u062D\u0629 \u0644\u0644\u062F\u062E\u0648\u0644 \u062D\u062A\u0649 ${escapeHtml(m.expires)}`,
+    `\u{1F6AB} \u062A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0648\u0627\u0644\u0641\u0643\u0631\u0629 \u062E\u0627\u0637\u0626\u0629 \u0625\u0630\u0627 \u0644\u0645\u0633 \u0627\u0644\u0633\u0639\u0631 ${escapeHtml(m.stop)}.`,
     "",
     "<b>\u0644\u0645\u0627\u0630\u0627\u061F</b>",
     ...pros.map((f2) => `\u2705 ${escapeHtml(f2.text)}`),
@@ -3792,15 +3983,15 @@ var WELCOME = [
   "",
   "<i>\u0645\u0633\u0627\u0639\u062F \u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
-var KEYS_KEY = "keys:3";
+var KEYS_KEY = "keys:4";
 var KEYS_TEXT = [
-  "\u2328\uFE0F <b>\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u062C\u0627\u0647\u0632\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
-  "\u{1F56F} \u0627\u0636\u063A\u0637 \u0623\u064A \u0641\u0631\u064A\u0645 \u0644\u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0645\u063A\u0644\u0642\u0629 \u0639\u0644\u064A\u0647\u060C \u0645\u0639 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0645\u0641\u062A\u0648\u062D\u0629 \u0627\u0644\u0622\u0646.",
-  "\u{1F4CA} \xAB\u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u064A\u0648\u0645\xBB \u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0643\u0627\u0645\u0644 \u0644\u0644\u064A\u0648\u0645 \xB7 \u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
-  "\u{1F50D} \xAB\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u0625\u0634\u0627\u0631\u0629\u061F\xBB \u064A\u0639\u0631\u0636 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u064A \u0623\u0648\u0642\u0641\u0647\u0627 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645 \u0648\u0633\u0628\u0628\u0647\u0627.",
-  "\u{1F9ED} \xAB\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A\xBB \u064A\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627: /check \u0634\u0631\u0627\u0621 3670 3660 3690",
-  "\u{1FA7A} \xAB\u0627\u0644\u062D\u0627\u0644\u0629\xBB \u064A\u0642\u0648\u0644 \u0644\u0643 \u0647\u0644 MT4 \u0645\u062A\u0635\u0644 \u0627\u0644\u0622\u0646\u060C \u0648\u0622\u062E\u0631 \u0642\u0631\u0627\u0621\u0629 \u0644\u0643\u0644 \u0641\u0631\u064A\u0645.",
-  "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F"
+  "\u2328\uFE0F <b>\u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
+  "\u{1F56F} 5 \u062F \xB7 15 \u062F \xB7 \u0633\u0627\u0639\u0629 \xB7 4 \u0633\u0627\u0639\u0627\u062A: \u062A\u062D\u0644\u064A\u0644 \u0645\u0628\u0633\u0637: \u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0642\u0648\u0629\u060C \u0627\u0644\u0633\u064A\u0637\u0631\u0629\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0642\u0631\u0627\u0631 \u0648\u0633\u0628\u0628\u0647\u060C \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646.",
+  "\u{1F50D} \xAB\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629\xBB: \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627 \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647.",
+  "\u{1F3AF} \xAB\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A\xBB: \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627.",
+  "\u{1F4C8} \xAB\u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642\xBB: \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u064A\u0648\u0645 \u0643\u0644\u0647.",
+  "\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629 \xB7 \u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629 (\u0647\u0644 MT4 \u0645\u062A\u0635\u0644) \xB7 \u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
+  "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F \u0623\u0648 \u0627\u0646\u062A\u0638\u0627\u0631"
 ].join("\n");
 var EMPTY_SETTINGS = { balance: null };
 var EMPTY_STATE = {
@@ -3821,7 +4012,12 @@ var EMPTY_STATE = {
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
   const s = isObject(raw) ? raw : {};
-  return { balance: typeof s["balance"] === "string" ? s["balance"] : null };
+  const tfs = ["5m", "15m", "30m", "1h", "4h", "1d"];
+  const lastTf = tfs.find((t) => t === s["lastTf"]);
+  return {
+    balance: typeof s["balance"] === "string" ? s["balance"] : null,
+    ...lastTf ? { lastTf } : {}
+  };
 }
 function parseState(raw) {
   if (!isObject(raw)) return EMPTY_STATE;
@@ -4398,6 +4594,13 @@ function stopText(e, tickSize) {
     "<i>\u0625\u0630\u0627 \u0644\u0645 \u062A\u062F\u062E\u0644 \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u0642\u0629\u060C \u062A\u062C\u0627\u0647\u0644 \u0627\u0644\u0631\u0633\u0627\u0644\u0629.</i>"
   ].join("\n");
 }
+function systemDecision(state, tf) {
+  const step = INTERVALS[tf];
+  const open = [...state.journal].reverse().find((e) => e.status === "open" && signalStep(e.signal) === step);
+  if (open) return { signal: { side: open.signal.side, stop: open.signal.stop } };
+  const d = state.decisions[tf];
+  return d && d.kind !== "signal" ? { reason: d.reason } : {};
+}
 
 // server/edge.ts
 var CORS = { "access-control-allow-origin": "*", "cache-control": "no-store" };
@@ -4540,16 +4743,18 @@ Deno.serve(async (req) => {
       const forming = row2.broker?.forming?.[tf];
       const live = freshQuote(quote, Date.now());
       const now = Date.now();
-      reply = candleAnalysis(tf, closedCandles(raw, now), {
+      const liveCandle = {
         forming,
         price: live ? live.bid : void 0,
         now,
         // The open candle so far is built from the 5-minute candles since it opened.
         sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now)
-      });
+      };
+      const candles = closedCandles(raw, now);
+      reply = out.detail ? candleAnalysis(tf, candles, liveCandle) : simpleAnalysis(tf, candles, liveCandle, systemDecision(parseState(row2.state), tf));
     }
     await send(reply, KEYBOARD);
-    if (token && await claimKey("menu:2"))
+    if (token && await claimKey("menu:3"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
         method: "POST",
         headers: { "content-type": "application/json" },

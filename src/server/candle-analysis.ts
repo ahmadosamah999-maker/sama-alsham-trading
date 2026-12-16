@@ -185,6 +185,8 @@ export function candleAnalysis(
 					? "تحت الحد السفلي (اندفاع قوي أو تشبع)"
 					: "داخل النطاق";
 	return [
+		`🔍 <b>التفاصيل الفنية</b> · ⏱ ${ASK_TF_AR[tf]}`,
+		"",
 		...nowLines,
 		`🕯 <b>آخر شمعة ${ASK_TF_AR[tf]} مغلقة</b> · ${fmt.esc(fmt.dateTimeSec(c.closeTime + 1))}`,
 		`الافتتاح ${p2(c.open)} · الأعلى ${p2(c.high)} · الأقل ${p2(c.low)} · الإغلاق <code>${p2(c.close)}</code>`,
@@ -207,5 +209,233 @@ export function candleAnalysis(
 		`قمة الشمعة السابقة ${p2((candles[n - 2] as Candle).high)} · قاعها ${p2((candles[n - 2] as Candle).low)}`,
 		"",
 		`💡 <b>الخلاصة:</b> ${fmt.esc(verdict)}`,
+	].join("\n");
+}
+
+/** What the system itself decided on this timeframe, passed in by the caller. */
+export interface SystemDecision {
+	/** An open signal of the system on this timeframe, if any. */
+	readonly signal?: { readonly side: "long" | "short"; readonly stop: number } | undefined;
+	/** The rules' last reading (Arabic), when there is no signal. */
+	readonly reason?: string | undefined;
+}
+
+export type Vote = "up" | "down" | "flat";
+
+/** The plain reading of one timeframe, from its closed candles (no open candle in it). */
+export interface MarketRead {
+	readonly close: number;
+	readonly atr: number;
+	readonly dir: Vote;
+	readonly strength: "قوي" | "متوسط" | "ضعيف" | null;
+	readonly adx: number | null;
+	readonly control: { readonly side: Vote; readonly text: string };
+	readonly votes: {
+		readonly up: number;
+		readonly down: number;
+		readonly flat: number;
+		readonly total: number;
+	};
+	readonly agreement: "توافق صعودي" | "توافق هبوطي" | "ميل صعودي" | "ميل هبوطي" | "تعارض المؤشرات";
+	readonly reasons: ReadonlyArray<string>;
+	readonly resistance: number | null;
+	readonly support: number | null;
+	readonly wide: boolean;
+}
+
+/**
+ * Six directional votes (price vs EMA21, EMA21 vs EMA50, RSI vs 50, MACD histogram, +DI vs
+ * −DI, price vs the Bollinger middle), ADX for strength, ATR for size. Display only: the
+ * strength limits (ADX 20 / 25) are the common ones, NOT tested on gold here.
+ */
+export function readMarket(candles: ReadonlyArray<Candle>): MarketRead | null {
+	const n = candles.length;
+	const c = candles[n - 1];
+	if (!c || n < 60) return null;
+	const closes = candles.map((x) => x.close);
+	const series = seriesOf(candles);
+	const a = series.atr[n - 1] as number;
+	const e21 = series.e21[n - 1] as number;
+	const e50 = series.e50[n - 1] as number;
+	const r = rsi(closes, 14)[n - 1] ?? null;
+	const hist = macd(closes).histogram[n - 1] ?? null;
+	const d = dmi(candles, 14, 14);
+	const adx = d.adx[n - 1] ?? null;
+	const pdi = d.plusDI[n - 1] ?? null;
+	const mdi = d.minusDI[n - 1] ?? null;
+	const mid = bollinger(closes, 20, 2).middle[n - 1] ?? null;
+	const reasons: string[] = [];
+	const votes: Vote[] = [];
+	const vote = (v: Vote, up: string, down: string) => {
+		votes.push(v);
+		if (v !== "flat") reasons.push(v === "up" ? up : down);
+	};
+	vote(
+		c.close > e21 ? "up" : c.close < e21 ? "down" : "flat",
+		"السعر فوق متوسط 21",
+		"السعر تحت متوسط 21",
+	);
+	vote(
+		e21 > e50 ? "up" : e21 < e50 ? "down" : "flat",
+		"المتوسط القصير فوق الطويل (21 فوق 50)",
+		"المتوسط القصير تحت الطويل (21 تحت 50)",
+	);
+	if (r !== null)
+		vote(r > 55 ? "up" : r < 45 ? "down" : "flat", "RSI يميل للصعود", "RSI يميل للهبوط");
+	if (hist !== null)
+		vote(hist > 0 ? "up" : hist < 0 ? "down" : "flat", "MACD زخمه صاعد", "MACD زخمه هابط");
+	if (pdi !== null && mdi !== null)
+		vote(
+			pdi - mdi > 2 ? "up" : mdi - pdi > 2 ? "down" : "flat",
+			"ضغط الشراء أقوى من البيع (DI)",
+			"ضغط البيع أقوى من الشراء (DI)",
+		);
+	if (mid !== null)
+		vote(
+			c.close > mid ? "up" : c.close < mid ? "down" : "flat",
+			"السعر فوق منتصف Bollinger",
+			"السعر تحت منتصف Bollinger",
+		);
+	const up = votes.filter((v) => v === "up").length;
+	const down = votes.filter((v) => v === "down").length;
+	const total = votes.length;
+	const agreement =
+		up >= total - 1 && down === 0
+			? "توافق صعودي"
+			: down >= total - 1 && up === 0
+				? "توافق هبوطي"
+				: up >= 4 && down <= 1
+					? "ميل صعودي"
+					: down >= 4 && up <= 1
+						? "ميل هبوطي"
+						: "تعارض المؤشرات";
+	const strength = adx === null ? null : adx >= 25 ? "قوي" : adx >= 20 ? "متوسط" : "ضعيف";
+	if (adx !== null) reasons.push(`ADX ${adx.toFixed(0)}: الاتجاه ${strength}`);
+	const read = readCandle(c, a);
+	const diGap = pdi !== null && mdi !== null ? pdi - mdi : 0;
+	const control: MarketRead["control"] =
+		diGap > 5 || (diGap > 0 && read.side === "buyers")
+			? { side: "up", text: diGap > 12 ? "المشترون أقوى بوضوح" : "المشترون لديهم أفضلية بسيطة" }
+			: diGap < -5 || (diGap < 0 && read.side === "sellers")
+				? {
+						side: "down",
+						text: diGap < -12 ? "البائعون أقوى بوضوح" : "البائعون لديهم أفضلية بسيطة",
+					}
+				: { side: "flat", text: "توازن بين المشترين والبائعين" };
+	const pivots = knownAt(zigzag(candles), n - 1);
+	const highAbove = [...pivots].reverse().find((p) => p.kind === "high" && p.price > c.close);
+	const lowBelow = [...pivots].reverse().find((p) => p.kind === "low" && p.price < c.close);
+	return {
+		close: c.close,
+		atr: a,
+		dir: c.close > e21 && e21 > e50 ? "up" : c.close < e21 && e21 < e50 ? "down" : "flat",
+		strength,
+		adx,
+		control,
+		votes: { up, down, flat: total - up - down, total },
+		agreement,
+		reasons,
+		resistance: highAbove?.price ?? null,
+		support: lowBelow?.price ?? null,
+		wide: c.high - c.low >= 2 * a,
+	};
+}
+
+const DIR_AR = { up: "🟢 صاعد", down: "🔴 هابط", flat: "⚪ عرضي" } as const;
+
+/**
+ * The simple analysis (the timeframe buttons): price and time, direction, strength, who
+ * controls, the nearest levels, why, the system's decision and why, two scenarios with the
+ * level that cancels each, and until when the analysis holds. The indicator values are
+ * behind the «🔍 التفاصيل الفنية» button (candleAnalysis).
+ */
+export function simpleAnalysis(
+	tf: AskTf,
+	candles: ReadonlyArray<Candle>,
+	live: LiveCandle = {},
+	system: SystemDecision = {},
+): string {
+	const m = readMarket(candles);
+	const c = candles.at(-1);
+	if (!m || !c) return `لا توجد شموع ${ASK_TF_AR[tf]} كافية بعد للتحليل.`;
+	const oc = openCandle(c, live);
+	const price = oc ? oc.price : m.close;
+	const at = oc ? (live.now ?? oc.start) : c.closeTime + 1;
+	const step = c.closeTime + 1 - c.openTime;
+	const nextClose = c.closeTime + 1 + step;
+	const weak = m.strength === "ضعيف";
+	const trend =
+		m.dir === "flat"
+			? "⚪ عرضي: السعر بين المتوسطات، بلا اتجاه واضح."
+			: `${DIR_AR[m.dir]}${weak ? " مبدئياً" : ""}.`;
+
+	// The decision is the system's own: buy or sell only with a real signal on this timeframe.
+	const sig = system.signal;
+	const decision = sig
+		? `${sig.side === "long" ? "🟢 شراء" : "🔴 بيع"} (إشارة النظام التجريبية على هذا الفريم)`
+		: "⏳ انتظار";
+	const why: string[] = [];
+	if (!sig) {
+		if (m.agreement === "تعارض المؤشرات") why.push("المؤشرات متعارضة.");
+		if (m.dir === "flat") why.push("السعر يتحرك بشكل عرضي.");
+		else if (weak) why.push("الاتجاه ضعيف.");
+		if (m.wide) why.push("التقلبات مرتفعة: آخر شمعة أكبر من ضعف المعتاد.");
+		if (oc) why.push("الشمعة الحالية لم تُغلق بعد، فحركتها غير مؤكدة.");
+		if (system.reason) why.push(`قواعد النظام: ${system.reason}`);
+		if (!why.length) why.push("لا توجد فرصة تستوفي شروط النظام الآن.");
+	}
+
+	const R = m.resistance;
+	const S = m.support;
+	const lv = (x: number | null, word: string) =>
+		x === null ? `${word} جديدة (لا مستوى أقرب)` : p2(x);
+	const scenarios =
+		m.dir === "down"
+			? [
+					`1️⃣ <b>استمرار الهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فالهبوط مرجّح أن يستمر. يُلغى إذا أغلق السعر فوق ${lv(R, "قمم")}.`,
+					`2️⃣ <b>انعكاس للصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فقد ينعكس الاتجاه. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
+				]
+			: m.dir === "up"
+				? [
+						`1️⃣ <b>استمرار الصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فالصعود مرجّح أن يستمر. يُلغى إذا أغلق السعر تحت ${lv(S, "قيعان")}.`,
+						`2️⃣ <b>انعكاس للهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فقد ينعكس الاتجاه. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
+					]
+				: [
+						`1️⃣ <b>كسر للأعلى</b>: إغلاق فوق ${lv(R, "قمم")} يفتح الطريق للصعود. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
+						`2️⃣ <b>كسر للأسفل</b>: إغلاق تحت ${lv(S, "قيعان")} يفتح الطريق للهبوط. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
+					];
+	const dist = (x: number | null) =>
+		x === null
+			? ""
+			: ` (على بُعد ${p2(Math.abs(x - price))}$، ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
+	const v = m.votes;
+	return [
+		`🥇 <b>تحليل الذهب GOLD</b> · ⏱ ${ASK_TF_AR[tf]}`,
+		"",
+		`💰 السعر ${oc ? "الآن" : "عند الإغلاق"}: <code>${p2(price)}</code> · ${fmt.esc(fmt.clock(at))}`,
+		`📊 الاتجاه: ${trend}`,
+		`📉 القوة: ${m.strength ?? "غير محسوبة بعد"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
+		`⚖️ السيطرة: ${m.control.side === "up" ? "🟢" : m.control.side === "down" ? "🔴" : "⚪"} ${m.control.text}`,
+		"",
+		"🎯 <b>أهم المستويات</b>",
+		`• المقاومة: ${R === null ? "لا قمة أعلى، السعر عند قمم جديدة" : p2(R)}${dist(R)}`,
+		`• الدعم: ${S === null ? "لا قاع أدنى، السعر عند قيعان جديدة" : p2(S)}${dist(S)}`,
+		"",
+		`🔍 <b>لماذا؟</b> ${m.agreement}: ${v.up} صاعدة · ${v.down} هابطة · ${v.flat} محايدة من ${v.total} مؤشرات`,
+		...m.reasons.map((x) => `• ${fmt.esc(x)}`),
+		"<i>عدد المؤشرات المتفقة وحده لا يكفي دليلاً على صفقة.</i>",
+		"",
+		`🤖 <b>قرار النظام: ${decision}</b>`,
+		...(sig
+			? [`📌 الوقف ${p2(sig.stop)}: تفاصيل الصفقة في رسالة الإشارة.`]
+			: why.map((x, k) => `${k === 0 ? "📌 السبب: " : "• "}${fmt.esc(x)}`)),
+		"",
+		"🔀 <b>السيناريوهان</b>",
+		...scenarios,
+		"",
+		oc
+			? `⏳ الشمعة الحالية مفتوحة: حركتها غير مؤكدة. التحليل صالح حتى إغلاقها ${fmt.esc(fmt.clock(nextClose))}.`
+			: `⏳ صالح حتى إغلاق الشمعة التالية ${fmt.esc(fmt.clock(nextClose))}.`,
+		"<i>للأرقام والمؤشرات: زر «🔍 التفاصيل الفنية». تحليل فقط، ليس توصية.</i>",
 	].join("\n");
 }

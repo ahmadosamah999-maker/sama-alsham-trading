@@ -328,7 +328,8 @@ export function ideaText(e: JournalEntry, newsSoon: string | null): string {
 		`الدخول قرب <code>${s.reference.toFixed(2)}</code>`,
 		`الوقف <code>${s.stop.toFixed(2)}</code> (${risk.toFixed(2)}$) · الهدف <code>${s.target.toFixed(2)}</code>`,
 		`لكل 0.01 لوت: خسارة ≈ ${(risk + spread).toFixed(2)}$ عند الوقف، وربح ≈ ${(Math.abs(s.target - s.reference) - spread).toFixed(2)}$ عند الهدف.`,
-		"المدة القصوى ساعتان.",
+		`⏳ صالح للدخول حتى ${fmt.esc(fmt.clock(s.expiresAt))}، والمدة القصوى ساعتان.`,
+		`🚫 يُلغى إذا فتحت الشمعة التالية بعيداً عن الدخول، والفكرة خاطئة إذا لمس السعر ${s.stop.toFixed(2)}.`,
 		...(newsSoon ? [`⚠️ خبر قوي قريب: ${fmt.esc(newsSoon)}`] : []),
 		"",
 		"<i>للتجربة فقط: فكرة بسيطة غير مختبرة، وليست توصية. سأخبرك بنتيجتها.</i>",
@@ -369,4 +370,30 @@ export function ideaLines(ideas: ReadonlyArray<JournalEntry>, from: number): str
 			? `🧪 ${PRACTICE_AR[k]}: ${done.length} صفقة · ربحت ${wins} (${Math.round((100 * wins) / done.length)}%) · ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ لكل 0.01 لوت`
 			: `🧪 ${PRACTICE_AR[k]}: لا نتائج بعد`;
 	});
+}
+
+const STATUS_ICON = {
+	open: "⏳ مفتوحة",
+	win: "✅ ربحت",
+	loss: "❌ خسرت",
+	expired: "⏱ انتهت المدة",
+	cancelled: "⚪ لم تُدخل",
+} as const;
+
+/** 🎯 Today's signals and practice ideas with their outcome, then what the gate held. */
+export function signalsText(state: BotState, now: number): string {
+	const start = damascusDayStart(now);
+	const row = (e: JournalEntry, tag: string) =>
+		`• ${fmt.esc(fmt.clock(e.signal.issuedAt + 1))} · ${tag} ${SIDE_AR[e.signal.side]} ${e.signal.reference.toFixed(2)} → ${STATUS_ICON[e.status]}${e.r === null || e.status === "open" ? "" : ` (${fmt.r(e.r)})`}`;
+	const sent = state.journal.filter((e) => e.signal.issuedAt + 1 >= start);
+	const ideas = state.ideas.filter((e) => e.signal.issuedAt + 1 >= start);
+	return [
+		"🎯 <b>إشارات اليوم</b>",
+		...(sent.length ? sent.map((e) => row(e, "")) : ["لا إشارات رسمية اليوم."]),
+		"",
+		"🧪 <b>الاقتراحات التجريبية اليوم</b>",
+		...(ideas.length ? ideas.map((e) => row(e, "🧪")) : ["لا اقتراحات تجريبية اليوم."]),
+		"",
+		whyText(state, now),
+	].join("\n");
 }

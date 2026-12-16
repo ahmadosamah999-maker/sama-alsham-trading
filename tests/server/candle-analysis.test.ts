@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Candle } from "../../src/core/types";
-import { ASK_TF_AR, candleAnalysis, readCandle } from "../../src/server/candle-analysis";
+import {
+	ASK_TF_AR,
+	candleAnalysis,
+	readCandle,
+	readMarket,
+	simpleAnalysis,
+} from "../../src/server/candle-analysis";
 import { legs, pathCandles, syntheticCandles } from "../fixtures/synthetic";
 
 const k = (open: number, high: number, low: number, close: number): Candle => ({
@@ -32,7 +38,8 @@ describe("candleAnalysis", () => {
 
 	it("reads the last closed candle with its indicators, levels and a conclusion", () => {
 		const text = candleAnalysis("15m", up);
-		expect(text.split("\n")[0]).toContain("🕯 <b>آخر شمعة 15 دقيقة مغلقة</b>");
+		expect(text.split("\n")[0]).toBe("🔍 <b>التفاصيل الفنية</b> · ⏱ 15 دقيقة");
+		expect(text.split("\n")[2]).toContain("🕯 <b>آخر شمعة 15 دقيقة مغلقة</b>");
 		expect(text).toContain("🟢 خضراء");
 		expect(text).toContain("الاتجاه 🟢 صاعد");
 		expect(text).toContain("RSI");
@@ -71,7 +78,7 @@ describe("candleAnalysis", () => {
 			},
 		];
 		const text = candleAnalysis("15m", up, { price: 129.8, now: start + 11 * 60_000, sub });
-		const lines = text.split("\n");
+		const lines = text.split("\n").slice(2);
 		expect(lines[0]).toContain("⏳ <b>شمعة 15 دقيقة الحالية</b>");
 		expect(lines[0]).toContain("مضى 11 د وبقي 4 د");
 		expect(lines[1]).toBe("الافتتاح 130.10 · السعر الآن <code>129.80</code>");
@@ -97,5 +104,101 @@ describe("candleAnalysis", () => {
 		expect(candleAnalysis("1d", up.slice(0, 20))).toBe(
 			`لا توجد شموع ${ASK_TF_AR["1d"]} كافية بعد للتحليل.`,
 		);
+	});
+});
+
+describe("simple analysis (the timeframe buttons)", () => {
+	const T = Date.UTC(2026, 11, 15);
+	const M15 = 15 * 60_000;
+	// Down with swings: a level above and below the price.
+	const down = pathCandles(legs([140, 120, 130, 105, 112, 100, 104], 20), M15, T);
+	const up = pathCandles(legs([100, 120, 110, 135, 128, 140, 136], 20), M15, T);
+	const flat = pathCandles(
+		Array.from({ length: 160 }, (_, i) => 100 + Math.sin(i / 3) * 2),
+		M15,
+		T,
+	);
+
+	it("gives the plain reading: price, direction, strength, control, levels, why", () => {
+		const t = simpleAnalysis("15m", down);
+		const lines = t.split("\n");
+		expect(lines[0]).toBe("🥇 <b>تحليل الذهب GOLD</b> · ⏱ 15 دقيقة");
+		expect(t).toContain("💰 السعر عند الإغلاق: <code>104.00</code>");
+		expect(t).toMatch(/📊 الاتجاه: (🔴 هابط|⚪ عرضي)/);
+		expect(t).toMatch(/📉 القوة: (قوي|متوسط|ضعيف) \(ADX \d+\)/);
+		expect(t).toContain("⚖️ السيطرة:");
+		expect(t).toContain("🎯 <b>أهم المستويات</b>");
+		expect(t).toMatch(/🔍 <b>لماذا؟<\/b> .+: \d صاعدة · \d هابطة · \d محايدة من 6 مؤشرات/);
+		expect(t).toContain("عدد المؤشرات المتفقة وحده لا يكفي");
+		expect(t).toContain("🤖 <b>قرار النظام: ⏳ انتظار</b>");
+		expect(t).toContain("📌 السبب:");
+		expect(t).toContain("🔀 <b>السيناريوهان</b>");
+		expect(t).toContain("يُلغى إذا");
+		expect(t).toContain("⏳ صالح حتى إغلاق الشمعة التالية");
+		expect(t).toContain("🔍 التفاصيل الفنية");
+	});
+
+	it("names the scenarios after the trend, and says when price is at new highs or lows", () => {
+		const d = readMarket(pathCandles(legs([140, 100], 120), M15, T));
+		expect(d?.dir).toBe("down");
+		expect(d?.support).toBeNull();
+		expect(d?.agreement).toMatch(/هبوطي/);
+		expect(d?.control.side).toBe("down");
+		const dt = simpleAnalysis("15m", pathCandles(legs([140, 100], 120), M15, T));
+		expect(dt).toContain("1️⃣ <b>استمرار الهبوط</b>");
+		expect(dt).toContain("لا قاع أدنى، السعر عند قيعان جديدة");
+		expect(dt).toContain("قيعان جديدة (لا مستوى أقرب)");
+		const ut = simpleAnalysis("15m", pathCandles(legs([100, 140], 120), M15, T));
+		expect(ut).toContain("1️⃣ <b>استمرار الصعود</b>");
+		expect(ut).toContain("📊 الاتجاه: 🟢 صاعد");
+		expect(ut).toContain("لا قمة أعلى، السعر عند قمم جديدة");
+		expect(readMarket(pathCandles(legs([100, 140], 120), M15, T))?.agreement).toMatch(/صعودي/);
+		// A moment of the sideways path where the price sits between its averages.
+		const n = Array.from({ length: 80 }, (_, k) => 80 + k).find(
+			(k) => readMarket(flat.slice(0, k))?.dir === "flat",
+		) as number;
+		const ft = simpleAnalysis("15m", flat.slice(0, n));
+		expect(ft).toContain("⚪ عرضي");
+		expect(ft).toContain("1️⃣ <b>كسر للأعلى</b>");
+		expect(ft).toContain("السعر يتحرك بشكل عرضي.");
+		expect(simpleAnalysis("15m", up)).toContain("السيناريوهان");
+	});
+
+	it("shows the system's own signal as the decision, and its reason otherwise", () => {
+		const sig = simpleAnalysis("15m", down, {}, { signal: { side: "short", stop: 108 } });
+		expect(sig).toContain("🤖 <b>قرار النظام: 🔴 بيع (إشارة النظام التجريبية على هذا الفريم)</b>");
+		expect(sig).toContain("📌 الوقف 108.00");
+		expect(simpleAnalysis("15m", down, {}, { signal: { side: "long", stop: 99 } })).toContain(
+			"🟢 شراء",
+		);
+		expect(simpleAnalysis("15m", down, {}, { reason: "لا يوجد ارتداد" })).toContain(
+			"قواعد النظام: لا يوجد ارتداد",
+		);
+	});
+
+	it("marks the open candle as not confirmed, and the analysis valid until it closes", () => {
+		const last = down.at(-1) as Candle;
+		const t = simpleAnalysis("15m", down, { price: 103.5, now: last.closeTime + 1 + 5 * 60_000 });
+		expect(t).toContain("💰 السعر الآن: <code>103.50</code>");
+		expect(t).toContain("الشمعة الحالية لم تُغلق بعد");
+		expect(t).toContain("⏳ الشمعة الحالية مفتوحة: حركتها غير مؤكدة");
+		const wide = [...down.slice(0, -1), { ...last, high: last.close + 30, low: last.close - 30 }];
+		expect(simpleAnalysis("15m", wide)).toContain("التقلبات مرتفعة");
+	});
+
+	it("says when a trend is there but weak", () => {
+		const path = syntheticCandles(600, 7, T);
+		const k = Array.from({ length: 500 }, (_, i) => 100 + i).find((i) => {
+			const m = readMarket(path.slice(0, i));
+			return m !== null && m.dir !== "flat" && m.strength === "ضعيف";
+		}) as number;
+		const t = simpleAnalysis("1h", path.slice(0, k));
+		expect(t).toContain("الاتجاه ضعيف.");
+		expect(t).toContain("مبدئياً");
+	});
+
+	it("needs enough candles", () => {
+		expect(simpleAnalysis("1h", down.slice(0, 30))).toContain("لا توجد شموع ساعة كافية");
+		expect(readMarket([])).toBeNull();
 	});
 });

@@ -24,10 +24,10 @@ import {
 	rowsToCandles,
 } from "../src/data/source";
 import { secretMatches } from "../src/server/auth";
-import { candleAnalysis } from "../src/server/candle-analysis";
+import { candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
 import { parseIngest } from "../src/server/ingest";
-import { parseSettings, parseState, runOnce } from "../src/server/runner";
+import { parseSettings, parseState, runOnce, systemDecision } from "../src/server/runner";
 
 declare const Deno: {
 	env: { get(name: string): string | undefined };
@@ -213,18 +213,22 @@ Deno.serve(async (req) => {
 				?.forming?.[tf];
 			const live = freshQuote(quote, Date.now());
 			const now = Date.now();
-			reply = candleAnalysis(tf, closedCandles(raw, now), {
+			const liveCandle = {
 				forming,
 				price: live ? live.bid : undefined,
 				now,
 				// The open candle so far is built from the 5-minute candles since it opened.
 				sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now),
-			});
+			};
+			const candles = closedCandles(raw, now);
+			reply = out.detail
+				? candleAnalysis(tf, candles, liveCandle)
+				: simpleAnalysis(tf, candles, liveCandle, systemDecision(parseState(row.state), tf));
 		}
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
 		// The "/" menu of the bot, set once.
-		if (token && (await claimKey("menu:2")))
+		if (token && (await claimKey("menu:3")))
 			await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },

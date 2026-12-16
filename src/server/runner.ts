@@ -61,6 +61,7 @@ import {
 } from "../data/source";
 import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
+import type { AskTf, SystemDecision } from "./candle-analysis";
 import { KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
 import {
@@ -139,16 +140,16 @@ export const WELCOME = [
 ].join("\n");
 
 /** Bumped when the keyboard changes, so the new buttons reach the chat once. */
-export const KEYS_KEY = "keys:3";
+export const KEYS_KEY = "keys:4";
 
 export const KEYS_TEXT = [
-	"⌨️ <b>أزرار التحليل جاهزة أسفل المحادثة</b>",
-	"🕯 اضغط أي فريم لتحليل آخر شمعة مغلقة عليه، مع الشمعة المفتوحة الآن.",
-	"📊 «الذهب اليوم» للتحليل الكامل لليوم · 💰 السعر · 🧮 الحاسبة",
-	"🔍 «لماذا لا إشارة؟» يعرض الإشارات التي أوقفها البرنامج اليوم وسببها.",
-	"🧭 «افحص صفقتي» يفحص صفقة تنوي دخولها: /check شراء 3670 3660 3690",
-	"🩺 «الحالة» يقول لك هل MT4 متصل الآن، وآخر قراءة لكل فريم.",
-	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد",
+	"⌨️ <b>الأزرار الجديدة أسفل المحادثة</b>",
+	"🕯 5 د · 15 د · ساعة · 4 ساعات: تحليل مبسط: الاتجاه، القوة، السيطرة، المستويات، القرار وسببه، والسيناريوهان.",
+	"🔍 «التفاصيل الفنية»: المؤشرات وقيمها لآخر فريم طلبته.",
+	"🎯 «الإشارات»: إشارات اليوم ونتائجها، والموقوفة وسببها.",
+	"📈 «حالة السوق»: تحليل اليوم كله.",
+	"💰 السعر · 🧮 الحاسبة · 🩺 الحالة (هل MT4 متصل) · 🧭 افحص صفقتي",
+	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد أو انتظار",
 ].join("\n");
 
 export interface DecisionView {
@@ -215,7 +216,12 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 export function parseSettings(raw: unknown): UserSettings {
 	const s = isObject(raw) ? raw : {};
-	return { balance: typeof s["balance"] === "string" ? s["balance"] : null };
+	const tfs = ["5m", "15m", "30m", "1h", "4h", "1d"] as const;
+	const lastTf = tfs.find((t) => t === s["lastTf"]);
+	return {
+		balance: typeof s["balance"] === "string" ? s["balance"] : null,
+		...(lastTf ? { lastTf } : {}),
+	};
 }
 
 /** Reads stored state; anything unreadable starts fresh rather than crashing the server. */
@@ -984,4 +990,20 @@ export function stopText(e: JournalEntry, tickSize: string): string {
 			: "الوقف يتبع السعر ليحمي الربح، وأرسل لك كل تحريك جديد.",
 		"<i>إذا لم تدخل هذه الصفقة، تجاهل الرسالة.</i>",
 	].join("\n");
+}
+
+/**
+ * The system's own decision on one timeframe, for the simple analysis: an open signal of the
+ * journal on that timeframe (waiting for its entry or in the trade), else the rules' last
+ * reading.
+ */
+export function systemDecision(state: BotState, tf: AskTf): SystemDecision {
+	const step = INTERVALS[tf as Timeframe];
+	// Open = still waiting for its entry or in the trade (settle closes it otherwise).
+	const open = [...state.journal]
+		.reverse()
+		.find((e) => e.status === "open" && signalStep(e.signal) === step);
+	if (open) return { signal: { side: open.signal.side, stop: open.signal.stop } };
+	const d = state.decisions[tf as Timeframe];
+	return d && d.kind !== "signal" ? { reason: d.reason } : {};
 }

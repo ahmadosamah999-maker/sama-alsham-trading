@@ -16,6 +16,7 @@ import {
 	lotOf,
 	MAX_HELD,
 	parseHeld,
+	signalsText,
 	weeklyDue,
 	weeklyReport,
 	whyText,
@@ -385,5 +386,25 @@ describe("🩺 status button", () => {
 		expect(press(q(NOW - 30 * 60_000))).toContain("(30 دقيقة)");
 		expect(press(q(NOW - 170 * 60_000))).toContain("(2 ساعة و50 دقيقة)");
 		expect(press(null)).toContain("🔴 لم تصل أي بيانات");
+	});
+});
+
+describe("🎯 today's signals", () => {
+	it("lists today's signals and ideas with their outcome, then what was held", () => {
+		const today = state({
+			journal: [entry(NOW - HOUR, 1.5), entry(NOW - 30 * HOUR, -1), entry(NOW - 2 * HOUR, null)],
+			ideas: [{ ...entry(NOW - HOUR, -1), status: "loss" }],
+			held: [held()],
+		});
+		const t = signalsText(today, NOW);
+		expect(t).toContain("🎯 <b>إشارات اليوم</b>");
+		expect(t).toContain("🟢 شراء 100.00 → ✅ ربحت (+1.50R)");
+		expect(t).toContain("→ ⏳ مفتوحة");
+		expect(t.match(/→ /g)).toHaveLength(3);
+		expect(t).toContain("🧪 🟢 شراء 100.00 → ❌ خسرت (-1.00R)");
+		expect(t).toContain("وجد البرنامج اليوم 1 إشارة");
+		const empty = signalsText(state(), NOW);
+		expect(empty).toContain("لا إشارات رسمية اليوم.");
+		expect(empty).toContain("لا اقتراحات تجريبية اليوم.");
 	});
 });

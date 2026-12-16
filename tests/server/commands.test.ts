@@ -214,6 +214,15 @@ describe("/calc and /scan", () => {
 describe("buttons", () => {
 	it("turn a button or a timeframe command into a candle analysis request", () => {
 		expect(handleCommand(BUTTONS["15m"], ctx())).toMatchObject({ analyze: "15m", reply: "" });
+		// The timeframe asked is remembered for the details button.
+		expect(handleCommand(BUTTONS["1h"], ctx()).settings.lastTf).toBe("1h");
+		expect(handleCommand("/h4", ctx()).settings.lastTf).toBe("4h");
+		expect(handleCommand(BUTTONS.detail, ctx())).toMatchObject({ analyze: "15m", detail: true });
+		const asked = {
+			...ctx(),
+			state: { ...ctx().state, settings: { balance: null, lastTf: "4h" as const } },
+		};
+		expect(handleCommand("/detail", asked)).toMatchObject({ analyze: "4h", detail: true });
 		expect(handleCommand(`  ${BUTTONS["1d"]} `, ctx()).analyze).toBe("1d");
 		expect(handleCommand("/h4", ctx()).analyze).toBe("4h");
 		expect(handleCommand("/m30@SamaBot", ctx()).analyze).toBe("30m");
@@ -225,7 +234,27 @@ describe("buttons", () => {
 
 	it("always stay under the chat, with the menu of commands", () => {
 		expect(KEYBOARD.is_persistent).toBe(true);
-		expect(KEYBOARD.keyboard.flat().map((b) => b.text)).toEqual(Object.values(BUTTONS));
+		const shown = KEYBOARD.keyboard.flat().map((b) => b.text);
+		expect(shown).toEqual([
+			BUTTONS["5m"],
+			BUTTONS["15m"],
+			BUTTONS["1h"],
+			BUTTONS["4h"],
+			BUTTONS.detail,
+			BUTTONS.signals,
+			BUTTONS.market,
+			BUTTONS.price,
+			BUTTONS.calc,
+			BUTTONS.status,
+			BUTTONS.check,
+		]);
+		// Labels of an older keyboard still answer.
+		for (const old of [BUTTONS["30m"], BUTTONS["1d"], BUTTONS.day, BUTTONS.why])
+			expect(shown).not.toContain(old);
+		expect(handleCommand(BUTTONS.why, ctx()).reply).toContain("لماذا لا توجد إشارة");
+		expect(handleCommand(BUTTONS.market, ctx()).reply).toContain("لا يوجد تحليل لليوم بعد");
+		expect(handleCommand(BUTTONS.signals, ctx()).reply).toContain("🎯 <b>إشارات اليوم</b>");
+		expect(MENU.map((m) => m.command)).toContain("detail");
 		expect(MENU.map((m) => m.command)).toContain("m15");
 	});
 });

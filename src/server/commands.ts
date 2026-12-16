@@ -7,7 +7,7 @@ import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
-import { checkText, lotOf, whyText } from "./insights";
+import { checkText, lotOf, signalsText, whyText } from "./insights";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -19,6 +19,8 @@ import type { BotState } from "./runner";
 export interface UserSettings {
 	/** Account balance in USD as typed (exact decimal string), for lot sizes. */
 	readonly balance: string | null;
+	/** The last timeframe analysed, for the «🔍 التفاصيل الفنية» button. */
+	readonly lastTf?: AskTf | undefined;
 }
 
 export interface CommandContext {
@@ -32,6 +34,8 @@ export interface CommandResult {
 	readonly reply: string;
 	/** Set when the reply needs the candles of this timeframe (read by the caller). */
 	readonly analyze?: AskTf | undefined;
+	/** With analyze: the technical details instead of the simple analysis. */
+	readonly detail?: boolean | undefined;
 }
 
 /** The buttons that always stay under the chat (Telegram reply keyboard). */
@@ -48,14 +52,26 @@ export const BUTTONS = {
 	why: "🔍 لماذا لا إشارة؟",
 	check: "🧭 افحص صفقتي",
 	status: "🩺 الحالة",
+	detail: "🔍 التفاصيل الفنية",
+	signals: "🎯 الإشارات",
+	market: "📈 حالة السوق",
 } as const;
 
 export const KEYBOARD = {
 	keyboard: [
-		[{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
-		[{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
-		[{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
-		[{ text: BUTTONS.why }, { text: BUTTONS.check }, { text: BUTTONS.status }],
+		[
+			{ text: BUTTONS["5m"] },
+			{ text: BUTTONS["15m"] },
+			{ text: BUTTONS["1h"] },
+			{ text: BUTTONS["4h"] },
+		],
+		[{ text: BUTTONS.detail }, { text: BUTTONS.signals }, { text: BUTTONS.market }],
+		[
+			{ text: BUTTONS.price },
+			{ text: BUTTONS.calc },
+			{ text: BUTTONS.status },
+			{ text: BUTTONS.check },
+		],
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -72,6 +88,8 @@ export const MENU = [
 	{ command: "d1", description: "تحليل آخر شمعة يومية" },
 	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
 	{ command: "calc", description: "حاسبة اللوت والخسارة" },
+	{ command: "signals", description: "إشارات اليوم، والموقوفة وسببها" },
+	{ command: "detail", description: "التفاصيل الفنية لآخر فريم طلبته" },
 	{ command: "why", description: "لماذا لا توجد إشارة؟ الإشارات الموقوفة اليوم وسببها" },
 	{ command: "check", description: "افحص صفقة تنوي دخولها" },
 	{ command: "status", description: "حالة النظام" },
@@ -95,6 +113,8 @@ export const HELP = [
 	"/m5 /m15 /m30 /h1 /h4 /d1 — تحليل آخر شمعة مغلقة على الفريم (أو الأزرار أسفل المحادثة)",
 	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
+	"/signals — إشارات اليوم ونتائجها، والموقوفة وسببها",
+	"/detail — التفاصيل الفنية (المؤشرات وقيمها) لآخر فريم طلبته",
 	"/why — الإشارات التي أوقفها البرنامج اليوم، ولماذا",
 	"/check شراء 3670 3660 3690 — افحص صفقة تنوي دخولها (الاتجاه، المستويات، الأخبار، العائد)",
 	"/help — هذه القائمة",
@@ -114,19 +134,22 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	const button = (Object.keys(BUTTONS) as Array<keyof typeof BUTTONS>).find(
 		(k) => BUTTONS[k] === text.trim(),
 	);
-	if (button === "day") text = "/scan";
+	// Older labels (a keyboard sent before) still work.
+	if (button === "day" || button === "market") text = "/scan";
+	else if (button === "signals") text = "/signals";
+	else if (button === "detail") text = "/detail";
 	else if (button === "price") text = "/price";
 	else if (button === "calc") text = "/calc";
 	else if (button === "why") text = "/why";
 	else if (button === "check") text = "/check";
 	else if (button === "status") text = "/status";
-	else if (button) return { settings: s, reply: "", analyze: button };
+	else if (button) return { settings: { ...s, lastTf: button }, reply: "", analyze: button };
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
 	const keep = (reply: string): CommandResult => ({ settings: s, reply });
 
 	const tf = SLASH_TF[cmd];
-	if (tf) return { settings: s, reply: "", analyze: tf };
+	if (tf) return { settings: { ...s, lastTf: tf }, reply: "", analyze: tf };
 	switch (cmd) {
 		case "/balance": {
 			const v = arg.replace(",", ".");
@@ -148,6 +171,10 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 			return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
 		case "/why":
 			return keep(whyText(ctx.state, ctx.now));
+		case "/signals":
+			return keep(signalsText(ctx.state, ctx.now));
+		case "/detail":
+			return { settings: s, reply: "", analyze: s.lastTf ?? "15m", detail: true };
 		case "/check":
 			return keep(checkText(text.trim().split(/\s+/).slice(1), ctx.state, ctx.now, spreadNow(ctx)));
 		case "/offset":
