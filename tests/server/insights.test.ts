@@ -374,3 +374,16 @@ describe("🧪 practice idea messages", () => {
 		expect(long[0]).toContain("+12.00$");
 	});
 });
+
+describe("🩺 status button", () => {
+	it("says plainly whether MT4 is connected, and for how long it has been down", () => {
+		const q = (at: number) => ({ symbol: "XAUUSD", bid: 3655, ask: 3655.3, digits: 2, at });
+		const press = (quote: ReturnType<typeof q> | null) =>
+			handleCommand("🩺 الحالة", { state: state(), now: NOW, quote }).reply;
+		expect(press(q(NOW - 5_000))).toContain("🟢 <b>MT4 متصل</b>: آخر سعر قبل 5 ثانية");
+		expect(press(q(NOW - 30 * 60_000))).toContain("🔴 <b>MT4 متوقف</b>");
+		expect(press(q(NOW - 30 * 60_000))).toContain("(30 دقيقة)");
+		expect(press(q(NOW - 170 * 60_000))).toContain("(2 ساعة و50 دقيقة)");
+		expect(press(null)).toContain("🔴 لم تصل أي بيانات");
+	});
+});

@@ -139,7 +139,7 @@ export const WELCOME = [
 ].join("\n");
 
 /** Bumped when the keyboard changes, so the new buttons reach the chat once. */
-export const KEYS_KEY = "keys:2";
+export const KEYS_KEY = "keys:3";
 
 export const KEYS_TEXT = [
 	"⌨️ <b>أزرار التحليل جاهزة أسفل المحادثة</b>",
@@ -147,6 +147,7 @@ export const KEYS_TEXT = [
 	"📊 «الذهب اليوم» للتحليل الكامل لليوم · 💰 السعر · 🧮 الحاسبة",
 	"🔍 «لماذا لا إشارة؟» يعرض الإشارات التي أوقفها البرنامج اليوم وسببها.",
 	"🧭 «افحص صفقتي» يفحص صفقة تنوي دخولها: /check شراء 3670 3660 3690",
+	"🩺 «الحالة» يقول لك هل MT4 متصل الآن، وآخر قراءة لكل فريم.",
 	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد",
 ].join("\n");
 
@@ -879,7 +880,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	if (fresh && feedDownSince !== null) {
 		await deliver(
 			`feed:up:${feedDownSince}`,
-			"✅ <b>عادت بيانات وسيطك</b>\nالتحليل والإشارات يعملان من جديد.",
+			"🟢 <b>MT4 متصل من جديد</b>\nالتحليل والإشارات يعملان، والشموع الفائتة تُعوَّض تلقائياً.",
 		);
 		feedDownSince = null;
 	} else if (
@@ -892,7 +893,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		feedDownSince = quote.at;
 		await deliver(
 			`feed:down:${quote.at}`,
-			`⚠️ <b>توقفت بيانات وسيطك</b> منذ ${fmt.esc(fmt.clock(quote.at))}\nهل أُغلق الكمبيوتر أو MT4؟ لا تحليل ولا إشارات حتى تعود.`,
+			`🔴 <b>MT4 متوقف</b> منذ ${fmt.esc(fmt.clock(quote.at))}\nشغّل MT4 على الكمبيوتر وتأكد من SamaFeed 🙂 على رسم الذهب. لا تحليل ولا إشارات حتى يعود.`,
 		);
 	}
 

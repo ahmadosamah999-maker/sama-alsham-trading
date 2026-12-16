@@ -47,6 +47,7 @@ export const BUTTONS = {
 	calc: "🧮 الحاسبة",
 	why: "🔍 لماذا لا إشارة؟",
 	check: "🧭 افحص صفقتي",
+	status: "🩺 الحالة",
 } as const;
 
 export const KEYBOARD = {
@@ -54,7 +55,7 @@ export const KEYBOARD = {
 		[{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
 		[{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
 		[{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
-		[{ text: BUTTONS.why }, { text: BUTTONS.check }],
+		[{ text: BUTTONS.why }, { text: BUTTONS.check }, { text: BUTTONS.status }],
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -118,6 +119,7 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	else if (button === "calc") text = "/calc";
 	else if (button === "why") text = "/why";
 	else if (button === "check") text = "/check";
+	else if (button === "status") text = "/status";
 	else if (button) return { settings: s, reply: "", analyze: button };
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
@@ -220,11 +222,21 @@ export function calcText(
 	].join("\n");
 }
 
+/** A duration in plain Arabic: seconds, minutes or hours. */
+export function ago(ms: number): string {
+	const s = Math.round(ms / 1000);
+	if (s < 60) return `${s} ثانية`;
+	const m = Math.round(s / 60);
+	if (m < 60) return `${m} دقيقة`;
+	return `${Math.floor(m / 60)} ساعة و${m % 60} دقيقة`;
+}
+
 export function feedLine(quote: BrokerQuote | null, now: number): string {
-	if (quote === null) return "⚠️ لم تصل أي بيانات من وسيطك بعد: ثبّت برنامج SamaFeed في MT4.";
+	if (quote === null) return "🔴 لم تصل أي بيانات من وسيطك بعد: ثبّت برنامج SamaFeed في MT4.";
+	const age = Math.max(0, now - quote.at);
 	if (!isQuoteFresh(quote, now))
-		return `⚠️ آخر بيانات من وسيطك ${fmt.esc(fmt.dateTime(quote.at))}: الكمبيوتر أو MT4 مغلق.`;
-	return `🟢 بيانات وسيطك تصل (${fmt.esc(quote.symbol)})`;
+		return `🔴 <b>MT4 متوقف</b> منذ ${fmt.esc(fmt.dateTime(quote.at))} (${ago(age)}): شغّله على الكمبيوتر، وتأكد من SamaFeed 🙂 على رسم الذهب.`;
+	return `🟢 <b>MT4 متصل</b>: آخر سعر قبل ${ago(age)} (${fmt.esc(quote.symbol)})`;
 }
 
 export function priceText(quote: BrokerQuote | null, now: number): string {
