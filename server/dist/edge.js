@@ -1703,7 +1703,7 @@ function candleAnalysis(tf, candles, live = {}) {
 }
 
 // src/server/commands.ts
-import Decimal2 from "npm:decimal.js@10.6.0";
+import Decimal3 from "npm:decimal.js@10.6.0";
 
 // src/analysis/params.ts
 var PARAMS_V1 = {
@@ -1939,6 +1939,97 @@ function dayText(d, notes = []) {
   ].join("\n");
 }
 
+// src/server/insights.ts
+import Decimal2 from "npm:decimal.js@10.6.0";
+
+// src/learning/failure.ts
+var SHOCK_ATR = 2.5;
+function failureReasons(e, candles, stepMs, maxBars, events = EVENTS) {
+  const f2 = e.fill;
+  if (e.status !== "loss" || !f2) return [];
+  const s = e.signal;
+  const long = s.side === "long";
+  const out = [];
+  const atr2 = s.atr;
+  const slip = long ? s.stop - f2.exitPrice : f2.exitPrice - s.stop;
+  if (slip > 0.25 * atr2)
+    out.push({
+      key: "gap_stop",
+      text: `\u0641\u062C\u0648\u0629 \u0633\u0639\u0631\u064A\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641: \u062E\u0631\u062C\u062A \u0639\u0644\u0649 ${f2.exitPrice.toFixed(2)} \u0628\u062F\u0644 ${s.stop.toFixed(2)}`
+    });
+  const during = candles.filter((c) => c.openTime >= f2.entryTime && c.openTime <= f2.exitBarOpen);
+  const biggest = during.reduce(
+    (m, c) => m === null || c.high - c.low > m.high - m.low ? c : m,
+    null
+  );
+  if (biggest && biggest.high - biggest.low >= SHOCK_ATR * atr2)
+    out.push({
+      key: "shock",
+      text: `\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0639\u0646\u064A\u0641\u0629 \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: \u0634\u0645\u0639\u0629 \u0628\u0637\u0648\u0644 ${(biggest.high - biggest.low).toFixed(2)}$ (${((biggest.high - biggest.low) / atr2).toFixed(1)} ATR)`
+    });
+  const ev = events.find((x) => x.at >= f2.entryTime - 30 * 6e4 && x.at <= f2.exitTime + 1);
+  if (ev) out.push({ key: "news", text: `\u062E\u0628\u0631 \u0642\u0648\u064A \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: ${ev.title}` });
+  if (f2.exitBarOpen - f2.entryTime < 2 * stepMs)
+    out.push({
+      key: "instant_reversal",
+      text: "\u0627\u0646\u0639\u0643\u0633 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0631 \u0627\u0644\u062F\u062E\u0648\u0644 (\u062E\u0644\u0627\u0644 \u0634\u0645\u0639\u062A\u064A\u0646): \u062A\u0648\u0642\u064A\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u0636\u0639\u064A\u0641"
+    });
+  const after = candles.filter(
+    (c) => c.openTime > f2.exitBarOpen && c.openTime <= f2.exitBarOpen + maxBars * stepMs
+  );
+  if (after.some((c) => long ? c.high >= s.target : c.low <= s.target))
+    out.push({
+      key: "tight_stop",
+      text: "\u0627\u0644\u0641\u0643\u0631\u0629 \u0643\u0627\u0646\u062A \u0635\u062D\u064A\u062D\u0629: \u0628\u0644\u063A \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0647\u062F\u0641 \u0628\u0639\u062F \u0636\u0631\u0628 \u0627\u0644\u0648\u0642\u0641. \u0627\u0644\u0648\u0642\u0641 \u0643\u0627\u0646 \u0642\u0631\u064A\u0628\u0627\u064B \u0645\u0646 \u0627\u0644\u0636\u062C\u064A\u062C"
+    });
+  if (s.grade === "C") out.push({ key: "weak_grade", text: "\u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0643\u0627\u0646\u062A \u0628\u062F\u0631\u062C\u0629 C (\u0636\u0639\u064A\u0641\u0629)" });
+  for (const x of (s.factors ?? []).filter((x2) => x2.weight < 0).slice(0, 2))
+    out.push({ key: "factor", text: `\u0643\u0627\u0646 \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644: ${x.text}` });
+  if (out.length === 0)
+    out.push({
+      key: "normal",
+      text: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0636\u0645\u0646 \u0627\u0644\u0627\u062D\u062A\u0645\u0627\u0644: \u0644\u0627 \u062E\u0628\u0631 \u0648\u0644\u0627 \u0641\u062C\u0648\u0629 \u0648\u0644\u0627 \u0633\u0628\u0628 \u0648\u0627\u0636\u062D \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644"
+    });
+  return out;
+}
+var MIN_LESSON_TRADES = 8;
+var LESSON_GAP = 0.2;
+function learnedWeights(journal) {
+  const done = journal.filter((e) => e.status === "win" || e.status === "loss");
+  const losses = done.filter((e) => e.status === "loss");
+  const wins = done.filter((e) => e.status === "win");
+  const keys = new Set(
+    done.flatMap((e) => (e.signal.factors ?? []).filter((x) => x.weight < 0).map((x) => x.key))
+  );
+  const has = (e, k) => (e.signal.factors ?? []).some((x) => x.key === k && x.weight < 0);
+  const stats = [];
+  const weights = {};
+  for (const k of keys) {
+    const inLosses = losses.length ? losses.filter((e) => has(e, k)).length / losses.length : 0;
+    const inWins = wins.length ? wins.filter((e) => has(e, k)).length / wins.length : 0;
+    stats.push({ key: k, inLosses, inWins, losses: losses.length, wins: wins.length });
+    if (losses.length >= MIN_LESSON_TRADES && wins.length >= MIN_LESSON_TRADES && inLosses - inWins >= LESSON_GAP)
+      weights[k] = -1;
+  }
+  return { weights, stats };
+}
+function topFailures(journal, limit = 3) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const e of journal.filter((x) => x.status === "loss"))
+    for (const w of e.why ?? []) counts.set(w.key, (counts.get(w.key) ?? 0) + 1);
+  return [...counts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count).slice(0, limit);
+}
+var FAILURE_AR = {
+  gap_stop: "\u0641\u062C\u0648\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641",
+  shock: "\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629",
+  news: "\u062E\u0628\u0631 \u0627\u0642\u062A\u0635\u0627\u062F\u064A",
+  instant_reversal: "\u0627\u0646\u0639\u0643\u0627\u0633 \u0641\u0648\u0631\u064A",
+  tight_stop: "\u0648\u0642\u0641 \u0642\u0631\u064A\u0628",
+  weak_grade: "\u0625\u0634\u0627\u0631\u0629 \u0636\u0639\u064A\u0641\u0629 (C)",
+  factor: "\u0639\u0627\u0645\u0644 \u0636\u062F \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644",
+  normal: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629"
+};
+
 // src/server/labels.ts
 var TF_AR2 = {
   "5m": "5 \u062F\u0642\u0627\u0626\u0642",
@@ -1958,6 +2049,205 @@ var STATUS_AR = {
   expired: "\u0627\u0646\u062A\u0647\u062A \u0645\u062F\u062A\u0647\u0627"
 };
 
+// src/server/insights.ts
+var HOUR = 36e5;
+var DAY2 = 24 * HOUR;
+var DAMASCUS = 3 * HOUR;
+var HELD_KEEP_MS = 7 * DAY2;
+var MAX_HELD = 300;
+function parseHeld(raw) {
+  if (!Array.isArray(raw)) return [];
+  const tfs = /* @__PURE__ */ new Set(["5m", "15m", "30m", "1h", "4h", "1d"]);
+  return raw.filter(
+    (h) => typeof h === "object" && h !== null && typeof h.at === "number" && tfs.has(h.tf) && (h.side === "long" || h.side === "short") && (h.tier === "green" || h.tier === "yellow" || h.tier === "hot") && typeof h.price === "number" && typeof h.why === "string"
+  );
+}
+function keepHeld(held, added, now) {
+  return [...held, ...added].filter((h) => h.at >= now - HELD_KEEP_MS).slice(-MAX_HELD);
+}
+function heldReasonAr(why) {
+  if (why.startsWith("grade")) return "\u0627\u0644\u0623\u062F\u0644\u0629 \u0644\u0635\u0627\u0644\u062D\u0647\u0627 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 (\u062F\u0631\u062C\u0629 \u0636\u0639\u064A\u0641\u0629)";
+  if (why === "market closing or closed") return "\u0627\u0644\u0633\u0648\u0642 \u064A\u063A\u0644\u0642 \u0623\u0648 \u0641\u064A \u0627\u0633\u062A\u0631\u0627\u062D\u062A\u0647 \u0627\u0644\u064A\u0648\u0645\u064A\u0629";
+  if (why.startsWith("news ")) return `\u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${why.slice(5)}`;
+  if (why === "shock") return "\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0642\u0628\u0644 \u0642\u0644\u064A\u0644: \u062A\u0648\u0642\u0641 \u0645\u0624\u0642\u062A";
+  if (why === "daily" || why === "weekly" || why === "drawdown") return "\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062D\u0633\u0627\u0628 \u0645\u0646 \u0627\u0644\u062E\u0633\u0627\u0626\u0631";
+  return why;
+}
+var SIDE_AR = { long: "\u{1F7E2} \u0634\u0631\u0627\u0621", short: "\u{1F534} \u0628\u064A\u0639" };
+var TIER_AR = { green: "\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0623\u0635\u0644\u064A\u0629", yellow: "\u0646\u0645\u0637", hot: "\u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u064A\u0648\u0645" };
+var damascusDayStart = (now) => now - (now + DAMASCUS) % DAY2;
+function whyText(state, now) {
+  const today = state.held.filter((h) => h.at >= damascusDayStart(now)).reverse();
+  const lines = ["\u{1F50D} <b>\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629\u061F</b>", ""];
+  if (today.length) {
+    lines.push(`\u0648\u062C\u062F \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645 ${today.length} \u0625\u0634\u0627\u0631\u0629 \u0645\u0631\u0634\u062D\u0629 \u0648\u0623\u0648\u0642\u0641\u0647\u0627:`);
+    for (const h of today.slice(0, 10))
+      lines.push(
+        `\u2022 ${esc(clock(h.at))} \xB7 ${TF_AR2[h.tf]} \xB7 ${SIDE_AR[h.side]} \u0639\u0646\u062F ${h.price.toFixed(2)} (${TIER_AR[h.tier]})`,
+        `  \u21B3 ${esc(heldReasonAr(h.why))}`
+      );
+    if (today.length > 10) lines.push(`\u2026 \u0648${today.length - 10} \u063A\u064A\u0631\u0647\u0627.`);
+  } else {
+    lines.push("\u0644\u0645 \u064A\u062C\u062F \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645 \u0623\u064A \u0625\u0634\u0627\u0631\u0629 \u0645\u0631\u0634\u062D\u0629: \u0627\u0644\u0633\u0648\u0642 \u0644\u0645 \u064A\u0639\u0637\u0650 \u0625\u0639\u062F\u0627\u062F\u0627\u064B \u0645\u0646\u0627\u0633\u0628\u0627\u064B \u0628\u0639\u062F.");
+  }
+  const waiting = ["15m", "1h"].map(
+    (tf) => state.decisions[tf] ? `\u2022 ${TF_AR2[tf]}: ${esc(state.decisions[tf].reason)}` : ""
+  ).filter(Boolean);
+  if (waiting.length) lines.push("", "<b>\u0622\u062E\u0631 \u0642\u0631\u0627\u0621\u0629 \u0644\u0644\u0642\u0648\u0627\u0639\u062F</b>", ...waiting);
+  lines.push(
+    "",
+    "<i>\u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u064A\u0648\u0642\u0641 \u0623\u064A \u0625\u0634\u0627\u0631\u0629 \u0644\u0627 \u064A\u063A\u0637\u064A \u0631\u0628\u062D\u0647\u0627 \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0645\u0646 \u0623\u0633\u0648\u0623 \u0633\u0639\u0631 \u062F\u062E\u0648\u0644\u060C \u0623\u0648 \u0648\u0642\u0641\u0647\u0627 \u0642\u0631\u064A\u0628 \u062C\u062F\u0627\u064B\u060C \u0623\u0648 \u0642\u0628\u0644 \u062E\u0628\u0631 \u0642\u0648\u064A. \u0647\u0630\u0627 \u0645\u0642\u0635\u0648\u062F: \u0625\u0634\u0627\u0631\u0629 \u0623\u0642\u0644 \u0623\u0641\u0636\u0644 \u0645\u0646 \u0625\u0634\u0627\u0631\u0629 \u062E\u0627\u0633\u0631\u0629.</i>"
+  );
+  return lines.join("\n");
+}
+function lotOf(entry, stop, riskUsd, spread, commissionPerLot = 0) {
+  const perLot = entry.minus(stop).abs().plus(spread).times(100).plus(commissionPerLot);
+  return { lots: riskUsd.div(perLot).times(100).floor().div(100), perLot };
+}
+var CHECK_HELP = [
+  "\u{1F9ED} <b>\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u0643 \u0642\u0628\u0644 \u0627\u0644\u062F\u062E\u0648\u0644</b>",
+  "\u0627\u0643\u062A\u0628: <code>/check \u0634\u0631\u0627\u0621 \u0627\u0644\u062F\u062E\u0648\u0644 \u0627\u0644\u0648\u0642\u0641 \u0627\u0644\u0647\u062F\u0641</code>",
+  "\u0645\u062B\u0627\u0644: <code>/check \u0634\u0631\u0627\u0621 3670 3660 3690</code>",
+  "\u0623\u0648: <code>/check \u0628\u064A\u0639 3670 3680</code> (\u0627\u0644\u0647\u062F\u0641 \u0627\u062E\u062A\u064A\u0627\u0631\u064A)",
+  "<i>\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637: \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A.</i>"
+].join("\n");
+function checkText(args, state, now, spread) {
+  const sideWord = (args[0] ?? "").toLowerCase();
+  const side = ["\u0634\u0631\u0627\u0621", "buy", "long"].includes(sideWord) ? "long" : ["\u0628\u064A\u0639", "sell", "short"].includes(sideWord) ? "short" : null;
+  const num = (x) => {
+    const v = Number((x ?? "").replace(",", "."));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  };
+  const entry = num(args[1]);
+  const stop = num(args[2]);
+  const target = args[3] === void 0 ? null : num(args[3]);
+  if (!side || entry === null || stop === null || args[3] !== void 0 && target === null)
+    return CHECK_HELP;
+  const long = side === "long";
+  if (long ? stop >= entry : stop <= entry)
+    return `\u26A0\uFE0F \u0627\u0644\u0648\u0642\u0641 \u0641\u064A \u0627\u0644\u062C\u0647\u0629 \u0627\u0644\u062E\u0637\u0623: \u0641\u064A ${long ? "\u0627\u0644\u0634\u0631\u0627\u0621 \u064A\u0643\u0648\u0646 \u0627\u0644\u0648\u0642\u0641 \u062A\u062D\u062A \u0627\u0644\u062F\u062E\u0648\u0644" : "\u0627\u0644\u0628\u064A\u0639 \u064A\u0643\u0648\u0646 \u0627\u0644\u0648\u0642\u0641 \u0641\u0648\u0642 \u0627\u0644\u062F\u062E\u0648\u0644"}.`;
+  if (target !== null && (long ? target <= entry : target >= entry))
+    return `\u26A0\uFE0F \u0627\u0644\u0647\u062F\u0641 \u0641\u064A \u0627\u0644\u062C\u0647\u0629 \u0627\u0644\u062E\u0637\u0623: \u0641\u064A ${long ? "\u0627\u0644\u0634\u0631\u0627\u0621 \u064A\u0643\u0648\u0646 \u0627\u0644\u0647\u062F\u0641 \u0641\u0648\u0642 \u0627\u0644\u062F\u062E\u0648\u0644" : "\u0627\u0644\u0628\u064A\u0639 \u064A\u0643\u0648\u0646 \u0627\u0644\u0647\u062F\u0641 \u062A\u062D\u062A \u0627\u0644\u062F\u062E\u0648\u0644"}.`;
+  const risk = Math.abs(entry - stop);
+  const lines = [
+    `\u{1F9ED} <b>\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u0643: ${SIDE_AR[side]} ${entry.toFixed(2)} \xB7 \u0627\u0644\u0648\u0642\u0641 ${stop.toFixed(2)}${target === null ? "" : ` \xB7 \u0627\u0644\u0647\u062F\u0641 ${target.toFixed(2)}`}</b>`,
+    ""
+  ];
+  const good = [];
+  const bad = [];
+  const day = state.day && now - state.day.report.at < 2 * HOUR ? state.day.report : null;
+  if (!day) {
+    bad.push("\u0644\u0627 \u064A\u0648\u062C\u062F \u062A\u062D\u0644\u064A\u0644 \u062D\u062F\u064A\u062B \u0644\u0644\u064A\u0648\u0645: \u062A\u0623\u0643\u062F \u0623\u0646 MT4 \u064A\u0639\u0645\u0644.");
+  } else {
+    const p = day.price;
+    const away = Math.abs(entry - p);
+    if (away > 2 * risk)
+      lines.push(
+        `\u2139\uFE0F \u0627\u0644\u062F\u062E\u0648\u0644 \u064A\u0628\u0639\u062F ${away.toFixed(2)}$ \u0639\u0646 \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0622\u0646 (${p.toFixed(2)}): \u0647\u0630\u0627 \u0623\u0645\u0631 \u0645\u0639\u0644\u0651\u0642.`
+      );
+    const want = long ? "up" : "down";
+    if (day.bias === want) good.push(`\u0645\u0639 \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 (${long ? "\u0635\u0627\u0639\u062F" : "\u0647\u0627\u0628\u0637"}).`);
+    else if (day.bias === "flat") lines.push("\u26AA \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 \u063A\u064A\u0631 \u0648\u0627\u0636\u062D.");
+    else bad.push(`\u0636\u062F \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 (${day.bias === "up" ? "\u0635\u0627\u0639\u062F" : "\u0647\u0627\u0628\u0637"}).`);
+    const agree = day.readings.filter((r2) => r2.dir === want).length;
+    lines.push(`\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u0639\u0643: ${agree} \u0645\u0646 ${day.readings.length}.`);
+    const levels = (long ? day.resistances : day.supports).filter(
+      (l) => long ? l > entry : l < entry
+    );
+    const next = levels[0];
+    if (next === void 0) good.push("\u0644\u0627 \u0645\u0633\u062A\u0648\u0649 \u0642\u0631\u064A\u0628 \u0645\u0646 \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u064A\u0639\u064A\u0642 \u0627\u0644\u0635\u0641\u0642\u0629.");
+    else {
+      const inR = Math.abs(next - entry) / risk;
+      const msg = `\u0623\u0642\u0631\u0628 ${long ? "\u0645\u0642\u0627\u0648\u0645\u0629" : "\u062F\u0639\u0645"} ${next.toFixed(2)}\u060C \u0639\u0644\u0649 \u0628\u064F\u0639\u062F ${inR.toFixed(1)}R.`;
+      if (inR < 1) bad.push(`${msg} \u0642\u0631\u064A\u0628 \u062C\u062F\u0627\u064B: \u0642\u062F \u064A\u0631\u062A\u062F \u0627\u0644\u0633\u0639\u0631 \u0642\u0628\u0644 \u0623\u0646 \u062A\u0631\u0628\u062D \u0645\u0627 \u062A\u062E\u0627\u0637\u0631 \u0628\u0647.`);
+      else if (target !== null && (long ? next < target : next > target))
+        lines.push(`\u26AA ${msg} \u064A\u0642\u0639 \u0642\u0628\u0644 \u0647\u062F\u0641\u0643.`);
+      else good.push(msg);
+    }
+  }
+  if (risk < 3 * spread)
+    bad.push(`\u0627\u0644\u0648\u0642\u0641 \u0642\u0631\u064A\u0628 \u062C\u062F\u0627\u064B: ${risk.toFixed(2)}$ \u0623\u0642\u0644 \u0645\u0646 3 \u0623\u0636\u0639\u0627\u0641 \u0627\u0644\u0633\u0628\u0631\u064A\u062F (${spread.toFixed(2)}$).`);
+  if (target !== null) {
+    const rr = (Math.abs(target - entry) - spread) / (risk + spread);
+    const be = rr > 0 ? 1 / (1 + rr) : 1;
+    const msg = `\u0627\u0644\u0639\u0627\u0626\u062F \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 \u0628\u0639\u062F \u0627\u0644\u0633\u0628\u0631\u064A\u062F ${rr.toFixed(2)}:1\u060C \u0648\u062A\u062D\u062A\u0627\u062C \u0623\u0646 \u062A\u0646\u062C\u062D ${Math.round(be * 100)}% \u0645\u0646 \u0645\u062B\u0644\u0647\u0627 \u0644\u062A\u062A\u0639\u0627\u062F\u0644.`;
+    if (rr < 1) bad.push(msg);
+    else good.push(msg);
+  }
+  const soon = upcomingEvents(now, 1).filter((e) => e.at - now <= 2 * HOUR);
+  if (soon.length)
+    bad.push(
+      `\u062E\u0628\u0631 \u0642\u0648\u064A \u062E\u0644\u0627\u0644 \u0633\u0627\u0639\u062A\u064A\u0646: ${soon.map((e) => `${e.title} (${clock(e.at)})`).join("\u060C ")}.`
+    );
+  const guard = guardState(state.journal, now);
+  if (guard.active) bad.push(`\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062D\u0633\u0627\u0628: ${guard.reason}`);
+  lines.push(...good.map((g) => `\u2705 ${esc(g)}`), ...bad.map((b) => `\u274C ${esc(b)}`));
+  const balance = state.settings.balance;
+  if (balance !== null) {
+    const riskUsd = new Decimal2(balance).times(0.01);
+    const { lots, perLot } = lotOf(new Decimal2(entry), new Decimal2(stop), riskUsd, spread);
+    lines.push(
+      "",
+      lots.lt(0.01) ? `\u{1F9EE} \u0631\u0635\u064A\u062F\u0643 ${balance}$ \u0644\u0627 \u064A\u0643\u0641\u064A \u0644\u0623\u0635\u063A\u0631 \u062D\u062C\u0645 0.01 \u0644\u0648\u062A \u0628\u0645\u062E\u0627\u0637\u0631\u0629 1% \u0645\u0639 \u0647\u0630\u0627 \u0627\u0644\u0648\u0642\u0641.` : `\u{1F9EE} \u0627\u0644\u062D\u062C\u0645 \u0644\u0645\u062E\u0627\u0637\u0631\u0629 1% \u0645\u0646 ${balance}$: <b>${lots.toFixed(2)} \u0644\u0648\u062A</b> (\u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 ${lots.times(perLot).toFixed(2)}$)`
+    );
+  } else lines.push("", "\u{1F9EE} \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0628\u0640 <code>/balance 1000</code> \u0644\u064A\u0638\u0647\u0631 \u062D\u062C\u0645 \u0627\u0644\u0644\u0648\u062A.");
+  const verdict = bad.length === 0 ? "\u{1F7E2} \u0644\u0627 \u0645\u0648\u0627\u0646\u0639 \u0648\u0627\u0636\u062D\u0629 \u0641\u064A \u0627\u0644\u062A\u062D\u0644\u064A\u0644." : bad.length === 1 ? "\u26AA \u0635\u0641\u0642\u0629 \u0645\u0645\u0643\u0646\u0629 \u0645\u0639 \u062A\u062D\u0641\u0651\u0638: \u0627\u0646\u062A\u0628\u0647 \u0644\u0644\u0646\u0642\u0637\u0629 \u0627\u0644\u0645\u0639\u0644\u0651\u0645\u0629 \u274C." : "\u{1F534} \u0635\u0641\u0642\u0629 \u0636\u0639\u064A\u0641\u0629: \u0623\u0643\u062B\u0631 \u0645\u0646 \u0633\u0628\u0628 \u0636\u062F\u0647\u0627.";
+  lines.push("", `<b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629: ${verdict}</b>`, "<i>\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629. \u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643.</i>");
+  return lines.join("\n");
+}
+function weeklyDue(now) {
+  const local = new Date(now + DAMASCUS);
+  if (local.getUTCDay() !== 6 || local.getUTCHours() < 10) return null;
+  return `week:${local.toISOString().slice(0, 10)}`;
+}
+var settled = (e) => e.status === "win" || e.status === "loss" || e.status === "expired";
+function weeklyReport(state, now) {
+  const from = now - 7 * DAY2;
+  const week = state.journal.filter((e) => e.signal.issuedAt + 1 >= from);
+  const done = week.filter(settled);
+  const line = (label, list) => {
+    const d = list.filter(settled);
+    if (!list.length) return `${label}: \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A`;
+    const wins = d.filter((e) => (e.r ?? 0) > 0).length;
+    const total = d.reduce((s, e) => s + (e.r ?? 0), 0);
+    const open = list.filter((e) => e.status === "open").length;
+    return `${label}: ${list.length} \u0625\u0634\u0627\u0631\u0629 \xB7 \u0623\u064F\u063A\u0644\u0642\u062A ${d.length}${d.length ? ` \xB7 \u0631\u0628\u062D\u062A ${wins} \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(total)}` : ""}${open ? ` \xB7 \u0645\u0641\u062A\u0648\u062D\u0629 ${open}` : ""}`;
+  };
+  const tier = (t) => week.filter((e) => (e.signal.tier ?? "green") === t);
+  const sum = done.reduce((s, e) => s + (e.r ?? 0), 0);
+  const held = state.held.filter((h) => h.at >= from);
+  const reasons = /* @__PURE__ */ new Map();
+  for (const h of held) {
+    const k = heldReasonAr(h.why).replace(/:.*$/, "");
+    reasons.set(k, (reasons.get(k) ?? 0) + 1);
+  }
+  const top = topFailures(week, 2);
+  const all = state.journal.filter(settled);
+  const allSum = all.reduce((s, e) => s + (e.r ?? 0), 0);
+  return [
+    "\u{1F4D2} <b>\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u0623\u0633\u0628\u0648\u0639</b>",
+    "",
+    `\u0623\u0631\u0633\u0644 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C ${week.length} \u0625\u0634\u0627\u0631\u0629\u060C \u0648\u0623\u064F\u063A\u0644\u0642\u062A ${done.length}.`,
+    done.length ? `\u0627\u0644\u0646\u062A\u064A\u062C\u0629: <b>${r(sum)}</b> (\u2248 ${(sum * 0.5).toFixed(2)}% \u0645\u0646 \u0627\u0644\u062D\u0633\u0627\u0628 \u0628\u0645\u062E\u0627\u0637\u0631\u0629 0.5% \u0644\u0644\u0635\u0641\u0642\u0629).` : "\u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0645\u063A\u0644\u0642\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639.",
+    "",
+    line("\u2B50 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0623\u0635\u0644\u064A\u0629", tier("green")),
+    line("\u{1F538} \u0627\u0644\u0623\u0646\u0645\u0627\u0637", tier("yellow")),
+    line("\u{1F525} \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u064A\u0648\u0645", tier("hot")),
+    ...top.length ? [
+      "",
+      "<b>\u0623\u0643\u062B\u0631 \u0623\u0633\u0628\u0627\u0628 \u0627\u0644\u062E\u0633\u0627\u0631\u0629</b>",
+      ...top.map(
+        (t) => `\u2022 ${FAILURE_AR[t.key] ?? t.key} (${t.count})`
+      )
+    ] : [],
+    "",
+    held.length ? `\u0623\u0648\u0642\u0641\u062A \u0627\u0644\u0628\u0648\u0627\u0628\u0629 ${held.length} \u0625\u0634\u0627\u0631\u0629 \u0645\u0631\u0634\u062D\u0629: ${[...reasons].map(([k, n]) => `${esc(k)} (${n})`).join("\u060C ")}.` : "\u0644\u0645 \u062A\u0648\u0642\u0641 \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0623\u064A \u0625\u0634\u0627\u0631\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639.",
+    "",
+    all.length ? `\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: ${all.length} \u0635\u0641\u0642\u0629 \u0645\u063A\u0644\u0642\u0629 \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(allSum)}.` : "\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: \u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0628\u0639\u062F.",
+    "<i>\u0646\u062D\u062A\u0627\u062C \u0639\u0634\u0631\u0627\u062A \u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0642\u0628\u0644 \u0623\u064A \u062D\u0643\u0645: \u0623\u0633\u0628\u0648\u0639 \u0648\u0627\u062D\u062F \u0644\u0627 \u064A\u062B\u0628\u062A \u0634\u064A\u0626\u0627\u064B.</i>"
+  ].join("\n");
+}
+
 // src/server/commands.ts
 var BUTTONS = {
   "5m": "\u{1F56F} 5 \u062F\u0642\u0627\u0626\u0642",
@@ -1968,13 +2258,16 @@ var BUTTONS = {
   "1d": "\u{1F56F} \u064A\u0648\u0645",
   day: "\u{1F4CA} \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u064A\u0648\u0645",
   price: "\u{1F4B0} \u0627\u0644\u0633\u0639\u0631",
-  calc: "\u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629"
+  calc: "\u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
+  why: "\u{1F50D} \u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u0625\u0634\u0627\u0631\u0629\u061F",
+  check: "\u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A"
 };
 var KEYBOARD = {
   keyboard: [
     [{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
     [{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
-    [{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }]
+    [{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
+    [{ text: BUTTONS.why }, { text: BUTTONS.check }]
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -1989,6 +2282,8 @@ var MENU = [
   { command: "d1", description: "\u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u064A\u0648\u0645\u064A\u0629" },
   { command: "price", description: "\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643" },
   { command: "calc", description: "\u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629" },
+  { command: "why", description: "\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629\u061F \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0627\u0644\u064A\u0648\u0645 \u0648\u0633\u0628\u0628\u0647\u0627" },
+  { command: "check", description: "\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627" },
   { command: "status", description: "\u062D\u0627\u0644\u0629 \u0627\u0644\u0646\u0638\u0627\u0645" },
   { command: "help", description: "\u0643\u0644 \u0627\u0644\u0623\u0648\u0627\u0645\u0631" }
 ];
@@ -2008,11 +2303,14 @@ var HELP = [
   "/m5 /m15 /m30 /h1 /h4 /d1 \u2014 \u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0645\u063A\u0644\u0642\u0629 \u0639\u0644\u0649 \u0627\u0644\u0641\u0631\u064A\u0645 (\u0623\u0648 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629)",
   "/calc 3697 3712 10000 1 \u2014 \u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629 (\u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0627\u0644\u0648\u0642\u0641\u060C \u0627\u0644\u0631\u0635\u064A\u062F\u060C \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629%)",
   "/balance 10000 \u2014 \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0644\u062A\u0633\u062A\u062E\u062F\u0645\u0647 \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
+  "/why \u2014 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u064A \u0623\u0648\u0642\u0641\u0647\u0627 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0644\u0645\u0627\u0630\u0627",
+  "/check \u0634\u0631\u0627\u0621 3670 3660 3690 \u2014 \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627 (\u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0623\u062E\u0628\u0627\u0631\u060C \u0627\u0644\u0639\u0627\u0626\u062F)",
   "/help \u2014 \u0647\u0630\u0647 \u0627\u0644\u0642\u0627\u0626\u0645\u0629",
   "",
   "<i>\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u062A\u063A\u064A\u0651\u0631 \u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u0639\u0631\u0636 \u0641\u0642\u0637. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
 var TFS = ["5m", "15m", "1h"];
+var spreadNow = (ctx) => ctx.quote && isQuoteFresh(ctx.quote, ctx.now) ? Number(spreadOf(ctx.quote).toFixed(2)) : 0.35;
 function handleCommand(text, ctx) {
   const s = ctx.state.settings;
   const button = Object.keys(BUTTONS).find(
@@ -2021,6 +2319,8 @@ function handleCommand(text, ctx) {
   if (button === "day") text = "/scan";
   else if (button === "price") text = "/price";
   else if (button === "calc") text = "/calc";
+  else if (button === "why") text = "/why";
+  else if (button === "check") text = "/check";
   else if (button) return { settings: s, reply: "", analyze: button };
   const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
@@ -2044,13 +2344,11 @@ function handleCommand(text, ctx) {
         ctx.state.day ? dayText(ctx.state.day.report, ctx.state.day.notes) : "\u0644\u0627 \u064A\u0648\u062C\u062F \u062A\u062D\u0644\u064A\u0644 \u0644\u0644\u064A\u0648\u0645 \u0628\u0639\u062F: \u064A\u0638\u0647\u0631 \u0628\u0639\u062F \u0623\u0648\u0644 \u0646\u0635\u0641 \u0633\u0627\u0639\u0629 \u0645\u0646 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0633\u064A\u0637\u0643."
       );
     case "/calc":
-      return keep(
-        calcText(
-          text.trim().split(/\s+/).slice(1),
-          s.balance,
-          ctx.quote && isQuoteFresh(ctx.quote, ctx.now) ? Number(spreadOf(ctx.quote).toFixed(2)) : 0.35
-        )
-      );
+      return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
+    case "/why":
+      return keep(whyText(ctx.state, ctx.now));
+    case "/check":
+      return keep(checkText(text.trim().split(/\s+/).slice(1), ctx.state, ctx.now, spreadNow(ctx)));
     case "/offset":
       return keep("\u0644\u0645 \u064A\u0639\u062F \u0647\u0630\u0627 \u0645\u0637\u0644\u0648\u0628\u0627\u064B: \u0627\u0644\u0623\u0633\u0639\u0627\u0631 \u062A\u0623\u062A\u064A \u0645\u0646 \u0648\u0633\u064A\u0637\u0643 \u0641\u064A MT4 \u0645\u0628\u0627\u0634\u0631\u0629\u060C \u0628\u0644\u0627 \u0641\u0631\u0642.");
     case "/price":
@@ -2073,7 +2371,7 @@ function calcText(args, savedBalance, spread = 0.35, commissionPerLot = 0) {
   const dec2 = (x) => {
     if (x === void 0) return null;
     try {
-      const d = new Decimal2(x.replace(",", "."));
+      const d = new Decimal3(x.replace(",", "."));
       return d.isFinite() && d.gt(0) ? d : null;
     } catch {
       return null;
@@ -2082,14 +2380,13 @@ function calcText(args, savedBalance, spread = 0.35, commissionPerLot = 0) {
   const entry = dec2(args[0]);
   const stop = dec2(args[1]);
   const balance = dec2(args[2] ?? savedBalance ?? void 0);
-  const riskPct = args[3] === void 0 ? new Decimal2(CALC_MAX_RISK_PCT) : dec2(args[3]);
+  const riskPct = args[3] === void 0 ? new Decimal3(CALC_MAX_RISK_PCT) : dec2(args[3]);
   if (!entry || !stop || !balance || !riskPct || entry.eq(stop)) return CALC_HELP;
   if (riskPct.gt(CALC_MAX_RISK_PCT))
     return `\u26A0\uFE0F \u0627\u0644\u062D\u0627\u0633\u0628\u0629 \u0644\u0627 \u062A\u062A\u062C\u0627\u0648\u0632 ${CALC_MAX_RISK_PCT}% \u0645\u0646 \u0627\u0644\u0631\u0635\u064A\u062F \u0641\u064A \u0627\u0644\u0635\u0641\u0642\u0629 \u0627\u0644\u0648\u0627\u062D\u062F\u0629: \u0635\u0641\u0642\u0627\u062A \u0645\u062A\u062A\u0627\u0644\u064A\u0629 \u0628\u0645\u062E\u0627\u0637\u0631\u0629 \u0623\u0643\u0628\u0631 \u062A\u0645\u062D\u0648 \u0627\u0644\u062D\u0633\u0627\u0628. \u0627\u0643\u062A\u0628 \u0645\u062E\u0627\u0637\u0631\u0629 \u0628\u064A\u0646 0.25 \u0648${CALC_MAX_RISK_PCT}.`;
   const dist = entry.minus(stop).abs();
-  const perLot = dist.plus(spread).times(OZ_PER_LOT).plus(commissionPerLot);
   const riskUsd = balance.times(riskPct).div(100);
-  const lots = riskUsd.div(perLot).times(100).floor().div(100);
+  const { lots, perLot } = lotOf(entry, stop, riskUsd, spread, commissionPerLot);
   const long = stop.lt(entry);
   const at2 = (r2) => (long ? entry.plus(dist.times(r2)) : entry.minus(dist.times(r2))).toFixed(2);
   if (lots.lt(0.01))
@@ -2278,7 +2575,7 @@ var BREAKOUT_AR = {
   london: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0646\u0637\u0627\u0642 \u0622\u0633\u064A\u0627 \u0639\u0646\u062F \u0627\u0641\u062A\u062A\u0627\u062D \u0644\u0646\u062F\u0646",
   prev_day: "\u0627\u062E\u062A\u0631\u0627\u0642 \u0642\u0645\u0629/\u0642\u0627\u0639 \u0627\u0644\u064A\u0648\u0645 \u0627\u0644\u0633\u0627\u0628\u0642"
 };
-var DAY2 = 864e5;
+var DAY3 = 864e5;
 function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
   const c = h1[i];
   const prev = h1[i - 1];
@@ -2295,7 +2592,7 @@ function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
   if (c.close < lo && ok(false)) return { side: "short", rule: "donchian" };
   const closeHour = new Date(c.closeTime + 1).getUTCHours();
   if (closeHour >= 7 && closeHour <= 12) {
-    const dayStart = c.openTime - c.openTime % DAY2;
+    const dayStart = c.openTime - c.openTime % DAY3;
     let rh = Number.NEGATIVE_INFINITY;
     let rl = Number.POSITIVE_INFINITY;
     let count = 0;
@@ -2994,7 +3291,7 @@ function capJournal(journal, max) {
 }
 
 // src/app/platform.ts
-import Decimal3 from "npm:decimal.js@10.6.0";
+import Decimal4 from "npm:decimal.js@10.6.0";
 import { z as z5 } from "npm:zod@4.6.7";
 var OFFSET_MAX_AGE_MS = 24 * 36e5;
 var schema = z5.discriminatedUnion("kind", [
@@ -3222,7 +3519,7 @@ var schema2 = z6.object({
   sent: z6.array(z6.string())
 });
 var escapeHtml = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-var TIER_AR = {
+var TIER_AR2 = {
   green: "\u2B50 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0623\u0635\u0644\u064A\u0629",
   yellow: "\u{1F538} \u0646\u0645\u0637 \u0641\u0646\u064A",
   hot: "\u{1F525} \u0645\u0646 \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u064A\u0648\u0645 (\u0644\u0645 \u064A\u064F\u062E\u062A\u0628\u0631)"
@@ -3232,7 +3529,7 @@ var breakEven = (rr) => 1 / (1 + rr);
 function signalMessage(m) {
   const s = m.signal;
   const buy = s.side === "long";
-  const family = s.strategy === "breakout" ? "\u{1F538} \u0627\u062E\u062A\u0631\u0627\u0642 (\u0633\u0642\u0637 \u0641\u064A 3 \u0641\u062D\u0648\u0635)" : s.tier ? TIER_AR[s.tier] : "";
+  const family = s.strategy === "breakout" ? "\u{1F538} \u0627\u062E\u062A\u0631\u0627\u0642 (\u0633\u0642\u0637 \u0641\u064A 3 \u0641\u062D\u0648\u0635)" : s.tier ? TIER_AR2[s.tier] : "";
   const pros = (s.factors ?? []).filter((f2) => f2.weight > 0);
   const cons = (s.factors ?? []).filter((f2) => f2.weight < 0);
   const notes = (s.factors ?? []).filter((f2) => f2.weight === 0);
@@ -3253,7 +3550,7 @@ function signalMessage(m) {
     // Calm, honest wording: every family is experimental until it passes the tests.
     `\u{1F9EA} <b>\u0625\u0634\u0627\u0631\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629: ${buy ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} \u0627\u0644\u0630\u0647\u0628</b>`,
     [
-      s.tier ? TIER_AR[s.tier] : "",
+      s.tier ? TIER_AR2[s.tier] : "",
       s.grade ? `\u0627\u0644\u062F\u0631\u062C\u0629 ${GRADE_AR[s.grade]}` : "",
       `\u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`
     ].filter(Boolean).join(" \xB7 "),
@@ -3287,12 +3584,12 @@ var updates = z6.object({
 });
 
 // src/core/ticks.ts
-import Decimal4 from "npm:decimal.js@10.6.0";
+import Decimal5 from "npm:decimal.js@10.6.0";
 function roundToTick(price, tickSize, direction) {
-  const tick = new Decimal4(tickSize);
+  const tick = new Decimal5(tickSize);
   if (!tick.isFinite() || tick.lte(0)) throw new RangeError("tickSize must be > 0");
   if (!Number.isFinite(price)) throw new RangeError("price must be finite");
-  const steps = new Decimal4(price).div(tick);
+  const steps = new Decimal5(price).div(tick);
   const whole = direction === "down" ? steps.floor() : steps.ceil();
   return whole.mul(tick).toFixed(tick.decimalPlaces());
 }
@@ -3307,94 +3604,6 @@ function roundSignalLevels(side, levels, tickSize) {
     ]
   };
 }
-
-// src/learning/failure.ts
-var SHOCK_ATR = 2.5;
-function failureReasons(e, candles, stepMs, maxBars, events = EVENTS) {
-  const f2 = e.fill;
-  if (e.status !== "loss" || !f2) return [];
-  const s = e.signal;
-  const long = s.side === "long";
-  const out = [];
-  const atr2 = s.atr;
-  const slip = long ? s.stop - f2.exitPrice : f2.exitPrice - s.stop;
-  if (slip > 0.25 * atr2)
-    out.push({
-      key: "gap_stop",
-      text: `\u0641\u062C\u0648\u0629 \u0633\u0639\u0631\u064A\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641: \u062E\u0631\u062C\u062A \u0639\u0644\u0649 ${f2.exitPrice.toFixed(2)} \u0628\u062F\u0644 ${s.stop.toFixed(2)}`
-    });
-  const during = candles.filter((c) => c.openTime >= f2.entryTime && c.openTime <= f2.exitBarOpen);
-  const biggest = during.reduce(
-    (m, c) => m === null || c.high - c.low > m.high - m.low ? c : m,
-    null
-  );
-  if (biggest && biggest.high - biggest.low >= SHOCK_ATR * atr2)
-    out.push({
-      key: "shock",
-      text: `\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0639\u0646\u064A\u0641\u0629 \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: \u0634\u0645\u0639\u0629 \u0628\u0637\u0648\u0644 ${(biggest.high - biggest.low).toFixed(2)}$ (${((biggest.high - biggest.low) / atr2).toFixed(1)} ATR)`
-    });
-  const ev = events.find((x) => x.at >= f2.entryTime - 30 * 6e4 && x.at <= f2.exitTime + 1);
-  if (ev) out.push({ key: "news", text: `\u062E\u0628\u0631 \u0642\u0648\u064A \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u0635\u0641\u0642\u0629: ${ev.title}` });
-  if (f2.exitBarOpen - f2.entryTime < 2 * stepMs)
-    out.push({
-      key: "instant_reversal",
-      text: "\u0627\u0646\u0639\u0643\u0633 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0631 \u0627\u0644\u062F\u062E\u0648\u0644 (\u062E\u0644\u0627\u0644 \u0634\u0645\u0639\u062A\u064A\u0646): \u062A\u0648\u0642\u064A\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u0636\u0639\u064A\u0641"
-    });
-  const after = candles.filter(
-    (c) => c.openTime > f2.exitBarOpen && c.openTime <= f2.exitBarOpen + maxBars * stepMs
-  );
-  if (after.some((c) => long ? c.high >= s.target : c.low <= s.target))
-    out.push({
-      key: "tight_stop",
-      text: "\u0627\u0644\u0641\u0643\u0631\u0629 \u0643\u0627\u0646\u062A \u0635\u062D\u064A\u062D\u0629: \u0628\u0644\u063A \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0647\u062F\u0641 \u0628\u0639\u062F \u0636\u0631\u0628 \u0627\u0644\u0648\u0642\u0641. \u0627\u0644\u0648\u0642\u0641 \u0643\u0627\u0646 \u0642\u0631\u064A\u0628\u0627\u064B \u0645\u0646 \u0627\u0644\u0636\u062C\u064A\u062C"
-    });
-  if (s.grade === "C") out.push({ key: "weak_grade", text: "\u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0643\u0627\u0646\u062A \u0628\u062F\u0631\u062C\u0629 C (\u0636\u0639\u064A\u0641\u0629)" });
-  for (const x of (s.factors ?? []).filter((x2) => x2.weight < 0).slice(0, 2))
-    out.push({ key: "factor", text: `\u0643\u0627\u0646 \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644: ${x.text}` });
-  if (out.length === 0)
-    out.push({
-      key: "normal",
-      text: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0636\u0645\u0646 \u0627\u0644\u0627\u062D\u062A\u0645\u0627\u0644: \u0644\u0627 \u062E\u0628\u0631 \u0648\u0644\u0627 \u0641\u062C\u0648\u0629 \u0648\u0644\u0627 \u0633\u0628\u0628 \u0648\u0627\u0636\u062D \u0636\u062F\u0647\u0627 \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644"
-    });
-  return out;
-}
-var MIN_LESSON_TRADES = 8;
-var LESSON_GAP = 0.2;
-function learnedWeights(journal) {
-  const done = journal.filter((e) => e.status === "win" || e.status === "loss");
-  const losses = done.filter((e) => e.status === "loss");
-  const wins = done.filter((e) => e.status === "win");
-  const keys = new Set(
-    done.flatMap((e) => (e.signal.factors ?? []).filter((x) => x.weight < 0).map((x) => x.key))
-  );
-  const has = (e, k) => (e.signal.factors ?? []).some((x) => x.key === k && x.weight < 0);
-  const stats = [];
-  const weights = {};
-  for (const k of keys) {
-    const inLosses = losses.length ? losses.filter((e) => has(e, k)).length / losses.length : 0;
-    const inWins = wins.length ? wins.filter((e) => has(e, k)).length / wins.length : 0;
-    stats.push({ key: k, inLosses, inWins, losses: losses.length, wins: wins.length });
-    if (losses.length >= MIN_LESSON_TRADES && wins.length >= MIN_LESSON_TRADES && inLosses - inWins >= LESSON_GAP)
-      weights[k] = -1;
-  }
-  return { weights, stats };
-}
-function topFailures(journal, limit = 3) {
-  const counts = /* @__PURE__ */ new Map();
-  for (const e of journal.filter((x) => x.status === "loss"))
-    for (const w of e.why ?? []) counts.set(w.key, (counts.get(w.key) ?? 0) + 1);
-  return [...counts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count).slice(0, limit);
-}
-var FAILURE_AR = {
-  gap_stop: "\u0641\u062C\u0648\u0629 \u062A\u062C\u0627\u0648\u0632\u062A \u0627\u0644\u0648\u0642\u0641",
-  shock: "\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629",
-  news: "\u062E\u0628\u0631 \u0627\u0642\u062A\u0635\u0627\u062F\u064A",
-  instant_reversal: "\u0627\u0646\u0639\u0643\u0627\u0633 \u0641\u0648\u0631\u064A",
-  tight_stop: "\u0648\u0642\u0641 \u0642\u0631\u064A\u0628",
-  weak_grade: "\u0625\u0634\u0627\u0631\u0629 \u0636\u0639\u064A\u0641\u0629 (C)",
-  factor: "\u0639\u0627\u0645\u0644 \u0636\u062F \u0639\u0646\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644",
-  normal: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629"
-};
 
 // src/server/runner.ts
 var SERVER_TIMEFRAMES = ["5m", "15m", "1h"];
@@ -3424,10 +3633,13 @@ var WELCOME = [
   "",
   "<i>\u0645\u0633\u0627\u0639\u062F \u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
+var KEYS_KEY = "keys:2";
 var KEYS_TEXT = [
   "\u2328\uFE0F <b>\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u062C\u0627\u0647\u0632\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
   "\u{1F56F} \u0627\u0636\u063A\u0637 \u0623\u064A \u0641\u0631\u064A\u0645 \u0644\u062A\u062D\u0644\u064A\u0644 \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0645\u063A\u0644\u0642\u0629 \u0639\u0644\u064A\u0647\u060C \u0645\u0639 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0645\u0641\u062A\u0648\u062D\u0629 \u0627\u0644\u0622\u0646.",
   "\u{1F4CA} \xAB\u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u064A\u0648\u0645\xBB \u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0643\u0627\u0645\u0644 \u0644\u0644\u064A\u0648\u0645 \xB7 \u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
+  "\u{1F50D} \xAB\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u0625\u0634\u0627\u0631\u0629\u061F\xBB \u064A\u0639\u0631\u0636 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u064A \u0623\u0648\u0642\u0641\u0647\u0627 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645 \u0648\u0633\u0628\u0628\u0647\u0627.",
+  "\u{1F9ED} \xAB\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A\xBB \u064A\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627: /check \u0634\u0631\u0627\u0621 3670 3660 3690",
   "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F"
 ].join("\n");
 var EMPTY_SETTINGS = { balance: null };
@@ -3441,7 +3653,8 @@ var EMPTY_STATE = {
   reports: {},
   feedDownSince: null,
   shockUntil: 0,
-  day: null
+  day: null,
+  held: []
 };
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
@@ -3478,7 +3691,8 @@ function parseState(raw) {
     feedDownSince: typeof raw["feedDownSince"] === "number" ? raw["feedDownSince"] : null,
     shockUntil: typeof raw["shockUntil"] === "number" ? raw["shockUntil"] : 0,
     // Written only by this server; kept as it is (display only).
-    day: isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"]) ? raw["day"] : null
+    day: isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"]) ? raw["day"] : null,
+    held: parseHeld(raw["held"])
   };
 }
 var journalOf = (raw) => parseJournalReport(JSON.stringify(raw ?? []));
@@ -3650,6 +3864,7 @@ function shockText(sh, open) {
 async function runOnce(input, deps) {
   const params = deps.params ?? PARAMS_V1;
   const log = [];
+  const held = [];
   if (input.journalDropped)
     log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
   const now = deps.now();
@@ -3740,7 +3955,17 @@ async function runOnce(input, deps) {
       const icon = sig.tier === "yellow" ? "\u{1F7E1}" : sig.tier === "hot" ? "\u{1F525}" : "\u{1F7E2}";
       const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
       const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
-      if (why) return void log.push(`${tag} held back: ${why}`);
+      if (why) {
+        held.push({
+          at: sig.issuedAt + 1,
+          tf,
+          side: sig.side,
+          tier: sig.tier ?? "green",
+          price: sig.reference,
+          why
+        });
+        return void log.push(`${tag} held back: ${why}`);
+      }
       journal = addSignal(journal, sig, now, costs);
       log.push(`${tag} signal`);
       if (sig.tier !== "green")
@@ -3862,7 +4087,7 @@ async function runOnce(input, deps) {
     return false;
   };
   await deliver("welcome:4", WELCOME);
-  await deliver("keys:1", KEYS_TEXT, KEYBOARD);
+  await deliver(KEYS_KEY, KEYS_TEXT, KEYBOARD);
   for (const sh of shocks)
     await deliver(
       `shock:${sh.at}`,
@@ -3907,6 +4132,12 @@ ${esc(guard.reason)}`
 \u0647\u0644 \u0623\u064F\u063A\u0644\u0642 \u0627\u0644\u0643\u0645\u0628\u064A\u0648\u062A\u0631 \u0623\u0648 MT4\u061F \u0644\u0627 \u062A\u062D\u0644\u064A\u0644 \u0648\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u062A\u0639\u0648\u062F.`
     );
   }
+  const week = weeklyDue(now);
+  if (week)
+    await deliver(
+      week,
+      weeklyReport({ ...state, journal, held: keepHeld(state.held, held, now) }, now)
+    );
   let lastDaily = state.lastDaily;
   const today = damascusDate(now);
   if (lastDaily !== today && new Date(now).getUTCHours() >= DAILY_HOUR_UTC) {
@@ -3928,7 +4159,8 @@ ${esc(guard.reason)}`
       reports,
       feedDownSince,
       shockUntil,
-      day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day
+      day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
+      held: keepHeld(state.held, held, now)
     },
     log
   };
@@ -4115,7 +4347,7 @@ Deno.serve(async (req) => {
       });
     }
     await send(reply, KEYBOARD);
-    if (token && await claimKey("menu:1"))
+    if (token && await claimKey("menu:2"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
         method: "POST",
         headers: { "content-type": "application/json" },

@@ -224,7 +224,7 @@ Deno.serve(async (req) => {
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
 		// The "/" menu of the bot, set once.
-		if (token && (await claimKey("menu:1")))
+		if (token && (await claimKey("menu:2")))
 			await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },

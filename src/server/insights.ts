@@ -1,0 +1,297 @@
+import Decimal from "decimal.js";
+import { upcomingEvents } from "../analysis/news";
+import * as fmt from "../app/format";
+import type { JournalEntry } from "../app/journal";
+import { guardState } from "../app/risk-guard";
+import type { Timeframe } from "../core/types";
+import { FAILURE_AR, topFailures } from "../learning/failure";
+import { TF_AR } from "./labels";
+import type { BotState } from "./runner";
+
+/**
+ * Three windows into the system for the user (all analysis only, never a trade):
+ * why no signal was sent, a check of a trade they are planning, and the weekly record.
+ */
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Syria keeps UTC+3 all year. */
+const DAMASCUS = 3 * HOUR;
+
+/** A signal the send gate held back: kept for a week, for /why and the weekly report. */
+export interface HeldSignal {
+	/** When the signal's candle closed (UTC ms). */
+	readonly at: number;
+	readonly tf: Timeframe;
+	readonly side: "long" | "short";
+	readonly tier: "green" | "yellow" | "hot";
+	readonly price: number;
+	/** The gate's reason, as logged. */
+	readonly why: string;
+}
+
+export const HELD_KEEP_MS = 7 * DAY;
+export const MAX_HELD = 300;
+
+export function parseHeld(raw: unknown): HeldSignal[] {
+	if (!Array.isArray(raw)) return [];
+	const tfs = new Set(["5m", "15m", "30m", "1h", "4h", "1d"]);
+	return raw.filter(
+		(h): h is HeldSignal =>
+			typeof h === "object" &&
+			h !== null &&
+			typeof h.at === "number" &&
+			tfs.has(h.tf) &&
+			(h.side === "long" || h.side === "short") &&
+			(h.tier === "green" || h.tier === "yellow" || h.tier === "hot") &&
+			typeof h.price === "number" &&
+			typeof h.why === "string",
+	);
+}
+
+/** Adds held signals, drops those older than a week, and keeps the list bounded. */
+export function keepHeld(
+	held: ReadonlyArray<HeldSignal>,
+	added: ReadonlyArray<HeldSignal>,
+	now: number,
+): HeldSignal[] {
+	return [...held, ...added].filter((h) => h.at >= now - HELD_KEEP_MS).slice(-MAX_HELD);
+}
+
+/** The gate's reason in plain Arabic. */
+export function heldReasonAr(why: string): string {
+	if (why.startsWith("grade")) return "الأدلة لصالحها غير كافية (درجة ضعيفة)";
+	if (why === "market closing or closed") return "السوق يغلق أو في استراحته اليومية";
+	if (why.startsWith("news ")) return `خبر قوي قريب: ${why.slice(5)}`;
+	if (why === "shock") return "حركة مفاجئة قبل قليل: توقف مؤقت";
+	if (why === "daily" || why === "weekly" || why === "drawdown") return "حماية الحساب من الخسائر";
+	return why;
+}
+
+const SIDE_AR = { long: "🟢 شراء", short: "🔴 بيع" } as const;
+const TIER_AR = { green: "القواعد الأصلية", yellow: "نمط", hot: "مستويات اليوم" } as const;
+
+/** Start of today in Damascus, as UTC ms. */
+const damascusDayStart = (now: number) => now - ((now + DAMASCUS) % DAY);
+
+/** /why: the signals held back today and why, or what each timeframe is waiting for. */
+export function whyText(state: BotState, now: number): string {
+	const today = state.held.filter((h) => h.at >= damascusDayStart(now)).reverse();
+	const lines = ["🔍 <b>لماذا لا توجد إشارة؟</b>", ""];
+	if (today.length) {
+		lines.push(`وجد البرنامج اليوم ${today.length} إشارة مرشحة وأوقفها:`);
+		for (const h of today.slice(0, 10))
+			lines.push(
+				`• ${fmt.esc(fmt.clock(h.at))} · ${TF_AR[h.tf]} · ${SIDE_AR[h.side]} عند ${h.price.toFixed(2)} (${TIER_AR[h.tier]})`,
+				`  ↳ ${fmt.esc(heldReasonAr(h.why))}`,
+			);
+		if (today.length > 10) lines.push(`… و${today.length - 10} غيرها.`);
+	} else {
+		lines.push("لم يجد البرنامج اليوم أي إشارة مرشحة: السوق لم يعطِ إعداداً مناسباً بعد.");
+	}
+	const waiting = (["15m", "1h"] as const)
+		.map((tf) =>
+			state.decisions[tf] ? `• ${TF_AR[tf]}: ${fmt.esc(state.decisions[tf].reason)}` : "",
+		)
+		.filter(Boolean);
+	if (waiting.length) lines.push("", "<b>آخر قراءة للقواعد</b>", ...waiting);
+	lines.push(
+		"",
+		"<i>البرنامج يوقف أي إشارة لا يغطي ربحها السبريد من أسوأ سعر دخول، أو وقفها قريب جداً، أو قبل خبر قوي. هذا مقصود: إشارة أقل أفضل من إشارة خاسرة.</i>",
+	);
+	return lines.join("\n");
+}
+
+/** Lot size for a risk in USD: rounded DOWN to 0.01, with the spread and commission per lot. */
+export function lotOf(
+	entry: Decimal,
+	stop: Decimal,
+	riskUsd: Decimal,
+	spread: number,
+	commissionPerLot = 0,
+): { lots: Decimal; perLot: Decimal } {
+	const perLot = entry.minus(stop).abs().plus(spread).times(100).plus(commissionPerLot);
+	return { lots: riskUsd.div(perLot).times(100).floor().div(100), perLot };
+}
+
+export const CHECK_HELP = [
+	"🧭 <b>افحص صفقتك قبل الدخول</b>",
+	"اكتب: <code>/check شراء الدخول الوقف الهدف</code>",
+	"مثال: <code>/check شراء 3670 3660 3690</code>",
+	"أو: <code>/check بيع 3670 3680</code> (الهدف اختياري)",
+	"<i>تحليل فقط: البرنامج لا ينفذ صفقات.</i>",
+].join("\n");
+
+/**
+ * /check: the planned trade against today's analysis: the day's direction, the nearest level
+ * in the way, news, the account guard, the stop's distance and reward/risk after the spread.
+ */
+export function checkText(
+	args: ReadonlyArray<string>,
+	state: BotState,
+	now: number,
+	spread: number,
+): string {
+	const sideWord = (args[0] ?? "").toLowerCase();
+	const side = ["شراء", "buy", "long"].includes(sideWord)
+		? "long"
+		: ["بيع", "sell", "short"].includes(sideWord)
+			? "short"
+			: null;
+	const num = (x: string | undefined) => {
+		const v = Number((x ?? "").replace(",", "."));
+		return Number.isFinite(v) && v > 0 ? v : null;
+	};
+	const entry = num(args[1]);
+	const stop = num(args[2]);
+	const target = args[3] === undefined ? null : num(args[3]);
+	if (!side || entry === null || stop === null || (args[3] !== undefined && target === null))
+		return CHECK_HELP;
+	const long = side === "long";
+	if (long ? stop >= entry : stop <= entry)
+		return `⚠️ الوقف في الجهة الخطأ: في ${long ? "الشراء يكون الوقف تحت الدخول" : "البيع يكون الوقف فوق الدخول"}.`;
+	if (target !== null && (long ? target <= entry : target >= entry))
+		return `⚠️ الهدف في الجهة الخطأ: في ${long ? "الشراء يكون الهدف فوق الدخول" : "البيع يكون الهدف تحت الدخول"}.`;
+
+	const risk = Math.abs(entry - stop);
+	const lines = [
+		`🧭 <b>فحص صفقتك: ${SIDE_AR[side]} ${entry.toFixed(2)} · الوقف ${stop.toFixed(2)}${target === null ? "" : ` · الهدف ${target.toFixed(2)}`}</b>`,
+		"",
+	];
+	const good: string[] = [];
+	const bad: string[] = [];
+	const day = state.day && now - state.day.report.at < 2 * HOUR ? state.day.report : null;
+	if (!day) {
+		bad.push("لا يوجد تحليل حديث لليوم: تأكد أن MT4 يعمل.");
+	} else {
+		const p = day.price;
+		const away = Math.abs(entry - p);
+		if (away > 2 * risk)
+			lines.push(
+				`ℹ️ الدخول يبعد ${away.toFixed(2)}$ عن السعر الآن (${p.toFixed(2)}): هذا أمر معلّق.`,
+			);
+		const want = long ? "up" : "down";
+		if (day.bias === want) good.push(`مع اتجاه اليوم (${long ? "صاعد" : "هابط"}).`);
+		else if (day.bias === "flat") lines.push("⚪ اتجاه اليوم غير واضح.");
+		else bad.push(`ضد اتجاه اليوم (${day.bias === "up" ? "صاعد" : "هابط"}).`);
+		const agree = day.readings.filter((r) => r.dir === want).length;
+		lines.push(`الفريمات معك: ${agree} من ${day.readings.length}.`);
+		const levels = (long ? day.resistances : day.supports).filter((l) =>
+			long ? l > entry : l < entry,
+		);
+		const next = levels[0];
+		if (next === undefined) good.push("لا مستوى قريب من مستويات اليوم يعيق الصفقة.");
+		else {
+			const inR = Math.abs(next - entry) / risk;
+			const msg = `أقرب ${long ? "مقاومة" : "دعم"} ${next.toFixed(2)}، على بُعد ${inR.toFixed(1)}R.`;
+			if (inR < 1) bad.push(`${msg} قريب جداً: قد يرتد السعر قبل أن تربح ما تخاطر به.`);
+			else if (target !== null && (long ? next < target : next > target))
+				lines.push(`⚪ ${msg} يقع قبل هدفك.`);
+			else good.push(msg);
+		}
+	}
+	if (risk < 3 * spread)
+		bad.push(`الوقف قريب جداً: ${risk.toFixed(2)}$ أقل من 3 أضعاف السبريد (${spread.toFixed(2)}$).`);
+	if (target !== null) {
+		const rr = (Math.abs(target - entry) - spread) / (risk + spread);
+		const be = rr > 0 ? 1 / (1 + rr) : 1;
+		const msg = `العائد إلى المخاطرة بعد السبريد ${rr.toFixed(2)}:1، وتحتاج أن تنجح ${Math.round(be * 100)}% من مثلها لتتعادل.`;
+		if (rr < 1) bad.push(msg);
+		else good.push(msg);
+	}
+	const soon = upcomingEvents(now, 1).filter((e) => e.at - now <= 2 * HOUR);
+	if (soon.length)
+		bad.push(
+			`خبر قوي خلال ساعتين: ${soon.map((e) => `${e.title} (${fmt.clock(e.at)})`).join("، ")}.`,
+		);
+	const guard = guardState(state.journal, now);
+	if (guard.active) bad.push(`حماية الحساب: ${guard.reason}`);
+
+	lines.push(...good.map((g) => `✅ ${fmt.esc(g)}`), ...bad.map((b) => `❌ ${fmt.esc(b)}`));
+	const balance = state.settings.balance;
+	if (balance !== null) {
+		const riskUsd = new Decimal(balance).times(0.01);
+		const { lots, perLot } = lotOf(new Decimal(entry), new Decimal(stop), riskUsd, spread);
+		lines.push(
+			"",
+			lots.lt(0.01)
+				? `🧮 رصيدك ${balance}$ لا يكفي لأصغر حجم 0.01 لوت بمخاطرة 1% مع هذا الوقف.`
+				: `🧮 الحجم لمخاطرة 1% من ${balance}$: <b>${lots.toFixed(2)} لوت</b> (الخسارة عند الوقف ${lots.times(perLot).toFixed(2)}$)`,
+		);
+	} else lines.push("", "🧮 احفظ رصيدك بـ <code>/balance 1000</code> ليظهر حجم اللوت.");
+	const verdict =
+		bad.length === 0
+			? "🟢 لا موانع واضحة في التحليل."
+			: bad.length === 1
+				? "⚪ صفقة ممكنة مع تحفّظ: انتبه للنقطة المعلّمة ❌."
+				: "🔴 صفقة ضعيفة: أكثر من سبب ضدها.";
+	lines.push("", `<b>الخلاصة: ${verdict}</b>`, "<i>تحليل فقط، ليس توصية. القرار لك.</i>");
+	return lines.join("\n");
+}
+
+/** The weekly report goes out on Saturday from 10:00 Damascus, once per week. */
+export function weeklyDue(now: number): string | null {
+	const local = new Date(now + DAMASCUS);
+	if (local.getUTCDay() !== 6 || local.getUTCHours() < 10) return null;
+	return `week:${local.toISOString().slice(0, 10)}`;
+}
+
+const settled = (e: JournalEntry) =>
+	e.status === "win" || e.status === "loss" || e.status === "expired";
+
+/** The week's record: what was sent, how it ended, and what the gate held back. */
+export function weeklyReport(state: BotState, now: number): string {
+	const from = now - 7 * DAY;
+	const week = state.journal.filter((e) => e.signal.issuedAt + 1 >= from);
+	const done = week.filter(settled);
+	const line = (label: string, list: ReadonlyArray<JournalEntry>) => {
+		const d = list.filter(settled);
+		if (!list.length) return `${label}: لا إشارات`;
+		const wins = d.filter((e) => (e.r ?? 0) > 0).length;
+		const total = d.reduce((s, e) => s + (e.r ?? 0), 0);
+		const open = list.filter((e) => e.status === "open").length;
+		return `${label}: ${list.length} إشارة · أُغلقت ${d.length}${d.length ? ` · ربحت ${wins} · المجموع ${fmt.r(total)}` : ""}${open ? ` · مفتوحة ${open}` : ""}`;
+	};
+	const tier = (t: "green" | "yellow" | "hot") =>
+		week.filter((e) => (e.signal.tier ?? "green") === t);
+	const sum = done.reduce((s, e) => s + (e.r ?? 0), 0);
+	const held = state.held.filter((h) => h.at >= from);
+	const reasons = new Map<string, number>();
+	for (const h of held) {
+		const k = heldReasonAr(h.why).replace(/:.*$/, "");
+		reasons.set(k, (reasons.get(k) ?? 0) + 1);
+	}
+	const top = topFailures(week, 2);
+	const all = state.journal.filter(settled);
+	const allSum = all.reduce((s, e) => s + (e.r ?? 0), 0);
+	return [
+		"📒 <b>تقرير الأسبوع</b>",
+		"",
+		`أرسل البرنامج ${week.length} إشارة، وأُغلقت ${done.length}.`,
+		done.length
+			? `النتيجة: <b>${fmt.r(sum)}</b> (≈ ${(sum * 0.5).toFixed(2)}% من الحساب بمخاطرة 0.5% للصفقة).`
+			: "لا نتائج مغلقة هذا الأسبوع.",
+		"",
+		line("⭐ القواعد الأصلية", tier("green")),
+		line("🔸 الأنماط", tier("yellow")),
+		line("🔥 مستويات اليوم", tier("hot")),
+		...(top.length
+			? [
+					"",
+					"<b>أكثر أسباب الخسارة</b>",
+					...top.map(
+						(t) => `• ${FAILURE_AR[t.key as keyof typeof FAILURE_AR] ?? t.key} (${t.count})`,
+					),
+				]
+			: []),
+		"",
+		held.length
+			? `أوقفت البوابة ${held.length} إشارة مرشحة: ${[...reasons].map(([k, n]) => `${fmt.esc(k)} (${n})`).join("، ")}.`
+			: "لم توقف البوابة أي إشارة هذا الأسبوع.",
+		"",
+		all.length
+			? `منذ البداية: ${all.length} صفقة مغلقة · المجموع ${fmt.r(allSum)}.`
+			: "منذ البداية: لا صفقات مغلقة بعد.",
+		"<i>نحتاج عشرات الصفقات قبل أي حكم: أسبوع واحد لا يثبت شيئاً.</i>",
+	].join("\n");
+}

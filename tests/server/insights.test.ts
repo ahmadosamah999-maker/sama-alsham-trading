@@ -1,0 +1,260 @@
+import Decimal from "decimal.js";
+import { describe, expect, it } from "vitest";
+import type { DayReport } from "../../src/analysis/day";
+import type { Signal } from "../../src/analysis/decide";
+import type { JournalEntry } from "../../src/app/journal";
+import { handleCommand } from "../../src/server/commands";
+import {
+	CHECK_HELP,
+	checkText,
+	type HeldSignal,
+	heldReasonAr,
+	keepHeld,
+	lotOf,
+	MAX_HELD,
+	parseHeld,
+	weeklyDue,
+	weeklyReport,
+	whyText,
+} from "../../src/server/insights";
+import { type BotState, EMPTY_STATE } from "../../src/server/runner";
+
+const HOUR = 3_600_000;
+// Wednesday 2026-12-16 09:00 UTC = 12:00 Damascus.
+const NOW = Date.UTC(2026, 11, 16, 9);
+
+const held = (over: Partial<HeldSignal> = {}): HeldSignal => ({
+	at: NOW - HOUR,
+	tf: "15m",
+	side: "long",
+	tier: "green",
+	price: 3670,
+	why: "grade (score 1)",
+	...over,
+});
+
+const report = (over: Partial<DayReport> = {}): DayReport => ({
+	at: NOW - 60_000,
+	price: 3670,
+	dayStart: NOW - 9 * HOUR,
+	open: 3660,
+	high: 3680,
+	highAt: NOW - 2 * HOUR,
+	low: 3655,
+	lowAt: NOW - 6 * HOUR,
+	position: 0.6,
+	changePct: 0.3,
+	readings: [
+		{ tf: "15m", dir: "up", rsi: 55, macd: "up", ema: 1 },
+		{ tf: "1h", dir: "down", rsi: 48, macd: "down", ema: 0 },
+	] as unknown as DayReport["readings"],
+	resistances: [3685, 3700],
+	supports: [3660, 3650],
+	bias: "up",
+	...over,
+});
+
+const state = (over: Partial<BotState> = {}): BotState => ({ ...EMPTY_STATE, ...over });
+
+function entry(issuedAt: number, r: number | null, tier: Signal["tier"] = "green"): JournalEntry {
+	const signal = {
+		strategy: "trend_pullback",
+		strategyVersion: "1.0.0",
+		side: "long",
+		index: 0,
+		issuedAt: issuedAt - 1,
+		reference: 100,
+		entryZone: [99, 101],
+		stop: 90,
+		target: 120,
+		rr: 2,
+		atr: 10,
+		regime: "strong_uptrend",
+		reasons: [],
+		expiresAt: issuedAt + HOUR,
+		tier,
+	} as Signal;
+	const status = r === null ? "open" : r > 0 ? "win" : "loss";
+	return { id: String(issuedAt), signal, seenAt: issuedAt, status, r, note: "" };
+}
+
+describe("held signals", () => {
+	it("reads only well-formed held signals and keeps one week, bounded", () => {
+		expect(parseHeld(null)).toEqual([]);
+		expect(parseHeld([held(), { ...held(), side: "up" }, { ...held(), tf: "2m" }, 3])).toEqual([
+			held(),
+		]);
+		const old = held({ at: NOW - 8 * 24 * HOUR });
+		expect(keepHeld([old], [held()], NOW)).toEqual([held()]);
+		const many = Array.from({ length: MAX_HELD + 5 }, (_, i) => held({ at: NOW - i }));
+		expect(keepHeld([], many, NOW)).toHaveLength(MAX_HELD);
+	});
+
+	it("says every gate reason in plain Arabic", () => {
+		expect(heldReasonAr("grade (score -1)")).toContain("درجة ضعيفة");
+		expect(heldReasonAr("market closing or closed")).toContain("استراحته");
+		expect(heldReasonAr("news CPI")).toBe("خبر قوي قريب: CPI");
+		expect(heldReasonAr("shock")).toContain("حركة مفاجئة");
+		for (const g of ["daily", "weekly", "drawdown"]) expect(heldReasonAr(g)).toContain("حماية");
+		expect(heldReasonAr("الوقف قريب جداً")).toBe("الوقف قريب جداً");
+	});
+});
+
+describe("/why", () => {
+	it("lists today's held signals, newest first, with the reason", () => {
+		const s = state({
+			held: [
+				held({ at: NOW - 30 * HOUR, why: "shock" }),
+				held({ at: NOW - 2 * HOUR, side: "short", tier: "yellow" }),
+				held({ at: NOW - HOUR, why: "news CPI", tier: "hot" }),
+			],
+			decisions: { "15m": { kind: "no_trade", reason: "لا اتجاه واضح", at: NOW, close: 3670 } },
+		});
+		const t = whyText(s, NOW);
+		expect(t).toContain("وجد البرنامج اليوم 2 إشارة");
+		expect(t).not.toContain("حركة مفاجئة");
+		expect(t.indexOf("خبر قوي قريب")).toBeLessThan(t.indexOf("درجة ضعيفة"));
+		expect(t).toContain("🔴 بيع عند 3670.00 (نمط)");
+		expect(t).toContain("لا اتجاه واضح");
+		const many = state({
+			held: Array.from({ length: 12 }, (_, i) => held({ at: NOW - i * 60_000 })),
+		});
+		expect(whyText(many, NOW)).toContain("… و2 غيرها.");
+	});
+
+	it("says when the market gave nothing today", () => {
+		expect(whyText(state(), NOW)).toContain("لم يجد البرنامج اليوم أي إشارة مرشحة");
+	});
+});
+
+describe("/check", () => {
+	it("explains how to use it, and refuses a stop or target on the wrong side", () => {
+		expect(checkText([], state(), NOW, 0.3)).toBe(CHECK_HELP);
+		expect(checkText(["hold", "3670", "3660"], state(), NOW, 0.3)).toBe(CHECK_HELP);
+		expect(checkText(["شراء", "x", "3660"], state(), NOW, 0.3)).toBe(CHECK_HELP);
+		expect(checkText(["شراء", "3670", "3660", "abc"], state(), NOW, 0.3)).toBe(CHECK_HELP);
+		expect(checkText(["شراء", "3670", "3680"], state(), NOW, 0.3)).toContain(
+			"الوقف في الجهة الخطأ",
+		);
+		expect(checkText(["sell", "3670", "3660"], state(), NOW, 0.3)).toContain(
+			"الوقف في الجهة الخطأ",
+		);
+		expect(checkText(["buy", "3670", "3660", "3665"], state(), NOW, 0.3)).toContain(
+			"الهدف في الجهة الخطأ",
+		);
+		expect(checkText(["بيع", "3670", "3680", "3690"], state(), NOW, 0.3)).toContain(
+			"الهدف في الجهة الخطأ",
+		);
+	});
+
+	it("passes a sound trade with the day's direction, room to the next level and a good reward", () => {
+		const s = state({
+			day: { report: report({ resistances: [3700] }), notes: [] },
+			settings: { balance: "10000" },
+		});
+		const t = checkText(["شراء", "3670", "3660", "3695"], s, NOW, 0.3);
+		expect(t).toContain("✅ مع اتجاه اليوم (صاعد).");
+		expect(t).toContain("الفريمات معك: 1 من 2.");
+		expect(t).toContain("أقرب مقاومة 3700.00، على بُعد 3.0R.");
+		expect(t).toContain("العائد إلى المخاطرة بعد السبريد 2.40:1");
+		// (10 + 0.3) x 100 = 1030$ a lot: 100$ -> 0.09 lot.
+		expect(t).toContain("<b>0.09 لوت</b>");
+		expect(t).toContain("🟢 لا موانع واضحة");
+	});
+
+	it("flags a trade against the day, into a level, with a tight stop, before news", () => {
+		const s = state({
+			day: { report: report({ bias: "down", resistances: [3670.3] }), notes: [] },
+			settings: { balance: "50" },
+		});
+		const t = checkText(["buy", "3670", "3669.5", "3671"], s, NOW, 0.3);
+		expect(t).toContain("❌ ضد اتجاه اليوم (هابط).");
+		expect(t).toContain("قريب جداً: قد يرتد السعر");
+		expect(t).toContain("الوقف قريب جداً");
+		expect(t).toContain("❌ العائد إلى المخاطرة");
+		expect(t).toContain("🔴 صفقة ضعيفة");
+		expect(t).toContain("لا يكفي لأصغر حجم");
+	});
+
+	it("notes a pending order, a flat day, a level before the target, and missing data", () => {
+		const s = state({ day: { report: report({ bias: "flat", supports: [3640] }), notes: [] } });
+		const t = checkText(["sell", "3650", "3655", "3630"], s, NOW, 0.3);
+		expect(t).toContain("هذا أمر معلّق");
+		expect(t).toContain("اتجاه اليوم غير واضح");
+		expect(t).toContain("⚪ أقرب دعم 3640.00، على بُعد 2.0R. يقع قبل هدفك.");
+		expect(t).toContain("/balance 1000");
+		const stale = state({ day: { report: report({ at: NOW - 3 * HOUR }), notes: [] } });
+		const u = checkText(["sell", "3670", "3680"], stale, NOW, 0.3);
+		expect(u).toContain("لا يوجد تحليل حديث");
+		expect(u).toContain("⚪ صفقة ممكنة مع تحفّظ");
+		const clear = state({ day: { report: report({ bias: "down", supports: [] }), notes: [] } });
+		expect(checkText(["sell", "3670", "3680"], clear, NOW, 0.3)).toContain("لا مستوى قريب");
+	});
+
+	it("warns about news within two hours and an active loss guard", () => {
+		// The US CPI of 2026-12-10 13:30 UTC is in the built-in calendar.
+		const before = Date.UTC(2026, 11, 10, 12);
+		const losses = [1, 2, 3].map((k) => ({ ...entry(before - k * HOUR, -1), r: -1 }));
+		const s = state({ journal: losses });
+		const t = checkText(["buy", "3670", "3660"], s, before, 0.3);
+		expect(t).toContain("❌ خبر قوي خلال ساعتين: التضخم الأمريكي (CPI)");
+		expect(t).toContain("❌ حماية الحساب");
+	});
+
+	it("is reached from the buttons and the commands", () => {
+		const ctx = { state: state(), now: NOW, quote: null };
+		expect(handleCommand("🧭 افحص صفقتي", ctx).reply).toBe(CHECK_HELP);
+		expect(handleCommand("🔍 لماذا لا إشارة؟", ctx).reply).toContain("لماذا لا توجد إشارة");
+		expect(handleCommand("/check buy 3670 3660", ctx).reply).toContain("فحص صفقتك");
+	});
+});
+
+describe("lot size", () => {
+	it("rounds down so the risk is never more than asked", () => {
+		const { lots, perLot } = lotOf(new Decimal(3700), new Decimal(3690), new Decimal(100), 0.3, 7);
+		expect(perLot.toNumber()).toBe(1037);
+		expect(lots.toFixed(2)).toBe("0.09");
+	});
+});
+
+describe("weekly report", () => {
+	it("goes out on Saturday from 10:00 Damascus, once a week", () => {
+		expect(weeklyDue(Date.UTC(2026, 11, 19, 6, 59))).toBeNull();
+		expect(weeklyDue(Date.UTC(2026, 11, 19, 7))).toBe("week:2026-12-19");
+		expect(weeklyDue(Date.UTC(2026, 11, 20, 7))).toBeNull();
+		expect(weeklyDue(NOW)).toBeNull();
+	});
+
+	it("sums the week per family, the losses' causes, the held signals and the whole record", () => {
+		const sat = Date.UTC(2026, 11, 19, 8);
+		const s = state({
+			journal: [
+				entry(sat - 30 * 24 * HOUR, 2),
+				entry(sat - 3 * 24 * HOUR, 2),
+				entry(sat - 2 * 24 * HOUR, -1),
+				{ ...entry(sat - 24 * HOUR, -1, "yellow"), why: [{ key: "tight_stop", text: "x" }] },
+				entry(sat - HOUR, null, "hot"),
+			],
+			held: [
+				held({ at: sat - HOUR, why: "news CPI" }),
+				held({ at: sat - 2 * HOUR, why: "news NFP" }),
+			],
+		});
+		const t = weeklyReport(s, sat);
+		expect(t).toContain("أرسل البرنامج 4 إشارة، وأُغلقت 3.");
+		expect(t).toContain("النتيجة: <b>+0.00R</b>");
+		expect(t).toContain("⭐ القواعد الأصلية: 2 إشارة · أُغلقت 2 · ربحت 1 · المجموع +1.00R");
+		expect(t).toContain("🔥 مستويات اليوم: 1 إشارة · أُغلقت 0 · مفتوحة 1");
+		expect(t).toContain("أكثر أسباب الخسارة");
+		expect(t).toContain("أوقفت البوابة 2 إشارة مرشحة: خبر قوي قريب (2).");
+		expect(t).toContain("منذ البداية: 4 صفقة مغلقة · المجموع +2.00R.");
+	});
+
+	it("says plainly when the week was empty", () => {
+		const t = weeklyReport(state(), NOW);
+		expect(t).toContain("لا نتائج مغلقة هذا الأسبوع");
+		expect(t).toContain("🔸 الأنماط: لا إشارات");
+		expect(t).toContain("لم توقف البوابة أي إشارة");
+		expect(t).toContain("منذ البداية: لا صفقات مغلقة بعد.");
+	});
+});

@@ -172,7 +172,7 @@ describe("runOnce", () => {
 	it("writes a market report on new 15m/1h candles", async () => {
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"] },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:2"] },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -310,7 +310,7 @@ describe("runOnce", () => {
 			},
 			timeframes: [] as const,
 		};
-		const start = { ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(tue) };
+		const start = { ...EMPTY_STATE, sent: ["welcome:4", "keys:2"], lastDaily: damascusDate(tue) };
 		const down = await runOnce(start, {
 			...base,
 			quote: quoteAt(tue - FEED_DOWN_MS - 1),
@@ -343,7 +343,7 @@ describe("runOnce", () => {
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];
-		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4", "keys:1"] };
+		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4", "keys:2"] };
 		const deps = {
 			source: fakeSource(() => []),
 			quote: null,
@@ -363,10 +363,41 @@ describe("runOnce", () => {
 		expect(failed.state.lastDaily).toBe("");
 	});
 
+	it("sends the weekly report once, on Saturday from 10:00 Damascus", async () => {
+		const sat = Date.UTC(2026, 11, 19, 7, 5);
+		const messages: string[] = [];
+		const deps = {
+			source: fakeSource(() => []),
+			quote: null,
+			now: () => (clockNow = sat),
+			send: async (m: string) => {
+				messages.push(m);
+				return true;
+			},
+			timeframes: [] as const,
+		};
+		const state: BotState = {
+			...EMPTY_STATE,
+			sent: ["welcome:4", "keys:2"],
+			lastDaily: "2026-12-19",
+		};
+		const r = await runOnce(state, deps);
+		expect(messages.filter((m) => m.includes("تقرير الأسبوع"))).toHaveLength(1);
+		expect(r.state.sent).toContain("week:2026-12-19");
+		await runOnce(r.state, deps);
+		expect(messages.filter((m) => m.includes("تقرير الأسبوع"))).toHaveLength(1);
+	});
+
+	it("reads the held signals back from the stored state", () => {
+		const h = { at: 1, tf: "15m", side: "long", tier: "green", price: 3670, why: "shock" };
+		expect(parseState({ held: [h, { bad: 1 }] }).held).toEqual([h]);
+		expect(parseState({}).held).toEqual([]);
+	});
+
 	it("caps the sent list", async () => {
 		const sent = Array.from({ length: 1200 }, (_, i) => `k${i}`);
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1", ...sent], lastDaily: damascusDate(now) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:2", ...sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => []),
 				quote: null,
@@ -472,7 +503,7 @@ describe("messages from journal entries", () => {
 		const state: BotState = {
 			...EMPTY_STATE,
 			journal: losses,
-			sent: ["welcome:4", "keys:1"],
+			sent: ["welcome:4", "keys:2"],
 			lastDaily: damascusDate(t),
 		};
 		expect(dailyReport(state, t, null)).toContain("نتائج مغلقة: 8");
@@ -502,7 +533,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	const run = (state: BotState, patch: Partial<Parameters<typeof runOnce>[1]> = {}) => {
 		const messages: string[] = [];
 		return runOnce(
-			{ ...state, sent: ["welcome:4", "keys:1", ...state.sent], lastDaily: damascusDate(now) },
+			{ ...state, sent: ["welcome:4", "keys:2", ...state.sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -654,7 +685,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			{
 				...EMPTY_STATE,
 				journal: [openEntry],
-				sent: ["welcome:4", "keys:1", "sig:x"],
+				sent: ["welcome:4", "keys:2", "sig:x"],
 				lastDaily: damascusDate(t),
 			},
 			{
@@ -743,7 +774,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:2"], lastDaily: damascusDate(t) },
 			{
 				source: fakeSource(() => c),
 				quote: quoteAt(t),
@@ -808,7 +839,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 			runOnce(
 				{
 					...EMPTY_STATE,
-					sent: ["welcome:4", "keys:1"],
+					sent: ["welcome:4", "keys:2"],
 					lastDaily: damascusDate(t),
 					settings: { balance: "10000" },
 				},
@@ -932,9 +963,9 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 			timeframes: [] as const,
 		};
 		const base = { ...EMPTY_STATE, journal: [open], lastDaily: damascusDate(t) };
-		await runOnce({ ...base, sent: ["welcome:4", "keys:1"] }, deps);
+		await runOnce({ ...base, sent: ["welcome:4", "keys:2"] }, deps);
 		expect(messages).toEqual([]);
-		const r = await runOnce({ ...base, sent: ["welcome:4", "keys:1", "sig:m1"] }, deps);
+		const r = await runOnce({ ...base, sent: ["welcome:4", "keys:2", "sig:m1"] }, deps);
 		expect(messages[0]).toContain("حرّك وقف الخسارة إلى <code>4001.50</code>");
 		expect(r.state.sent).toContain("mgmt:m1:4001.50");
 	});
@@ -965,7 +996,7 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		const t = (c5.at(-1) as Candle).closeTime + 1 + 30_000;
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:2"], lastDaily: damascusDate(t) },
 			{
 				source,
 				quote: quoteAt(t),
@@ -983,6 +1014,10 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		// The rejection is found, but graded C: like every family it must pass the same gate
 		// (audit phase 3), so it is logged and not sent.
 		expect(r.log.some((l) => /🔥 long C held back: grade/.test(l))).toBe(true);
+		// Kept for /why and the weekly report.
+		expect(r.state.held).toContainEqual(
+			expect.objectContaining({ tier: "hot", side: "long", why: expect.stringContaining("grade") }),
+		);
 		expect(r.state.journal.some((e) => e.signal.tier === "hot")).toBe(false);
 		expect(messages.some((m) => m.includes("إشارة تجريبية"))).toBe(false);
 		// The day report is kept: parsed back from storage, it serves /scan.
@@ -1010,7 +1045,7 @@ describe("journal integrity on the server", () => {
 		const state = parseState(JSON.parse(JSON.stringify(raw)));
 		expect(state.journal).toHaveLength(MAX_JOURNAL + 3);
 		const r = await runOnce(
-			{ ...state, sent: ["welcome:4", "keys:1"], lastDaily: damascusDate(t) },
+			{ ...state, sent: ["welcome:4", "keys:2"], lastDaily: damascusDate(t) },
 			{
 				source: fakeSource(() => []),
 				quote: null,

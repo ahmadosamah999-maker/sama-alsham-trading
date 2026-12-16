@@ -7,6 +7,7 @@ import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
+import { checkText, lotOf, whyText } from "./insights";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -44,6 +45,8 @@ export const BUTTONS = {
 	day: "📊 الذهب اليوم",
 	price: "💰 السعر",
 	calc: "🧮 الحاسبة",
+	why: "🔍 لماذا لا إشارة؟",
+	check: "🧭 افحص صفقتي",
 } as const;
 
 export const KEYBOARD = {
@@ -51,6 +54,7 @@ export const KEYBOARD = {
 		[{ text: BUTTONS["5m"] }, { text: BUTTONS["15m"] }, { text: BUTTONS["30m"] }],
 		[{ text: BUTTONS["1h"] }, { text: BUTTONS["4h"] }, { text: BUTTONS["1d"] }],
 		[{ text: BUTTONS.day }, { text: BUTTONS.price }, { text: BUTTONS.calc }],
+		[{ text: BUTTONS.why }, { text: BUTTONS.check }],
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -67,6 +71,8 @@ export const MENU = [
 	{ command: "d1", description: "تحليل آخر شمعة يومية" },
 	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
 	{ command: "calc", description: "حاسبة اللوت والخسارة" },
+	{ command: "why", description: "لماذا لا توجد إشارة؟ الإشارات الموقوفة اليوم وسببها" },
+	{ command: "check", description: "افحص صفقة تنوي دخولها" },
 	{ command: "status", description: "حالة النظام" },
 	{ command: "help", description: "كل الأوامر" },
 ] as const;
@@ -88,12 +94,18 @@ export const HELP = [
 	"/m5 /m15 /m30 /h1 /h4 /d1 — تحليل آخر شمعة مغلقة على الفريم (أو الأزرار أسفل المحادثة)",
 	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
+	"/why — الإشارات التي أوقفها البرنامج اليوم، ولماذا",
+	"/check شراء 3670 3660 3690 — افحص صفقة تنوي دخولها (الاتجاه، المستويات، الأخبار، العائد)",
 	"/help — هذه القائمة",
 	"",
 	"<i>الأوامر تغيّر طريقة العرض فقط. النظام لا ينفذ صفقات أبداً.</i>",
 ].join("\n");
 
 const TFS: ReadonlyArray<Timeframe> = ["5m", "15m", "1h"];
+
+/** The broker's spread now, or a typical 0.35$ when no fresh quote has arrived. */
+const spreadNow = (ctx: CommandContext) =>
+	ctx.quote && isQuoteFresh(ctx.quote, ctx.now) ? Number(spreadOf(ctx.quote).toFixed(2)) : 0.35;
 
 export function handleCommand(text: string, ctx: CommandContext): CommandResult {
 	const s = ctx.state.settings;
@@ -104,6 +116,8 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	if (button === "day") text = "/scan";
 	else if (button === "price") text = "/price";
 	else if (button === "calc") text = "/calc";
+	else if (button === "why") text = "/why";
+	else if (button === "check") text = "/check";
 	else if (button) return { settings: s, reply: "", analyze: button };
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
@@ -129,15 +143,11 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 					: "لا يوجد تحليل لليوم بعد: يظهر بعد أول نصف ساعة من بيانات وسيطك.",
 			);
 		case "/calc":
-			return keep(
-				calcText(
-					text.trim().split(/\s+/).slice(1),
-					s.balance,
-					ctx.quote && isQuoteFresh(ctx.quote, ctx.now)
-						? Number(spreadOf(ctx.quote).toFixed(2))
-						: 0.35,
-				),
-			);
+			return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
+		case "/why":
+			return keep(whyText(ctx.state, ctx.now));
+		case "/check":
+			return keep(checkText(text.trim().split(/\s+/).slice(1), ctx.state, ctx.now, spreadNow(ctx)));
 		case "/offset":
 			return keep("لم يعد هذا مطلوباً: الأسعار تأتي من وسيطك في MT4 مباشرة، بلا فرق.");
 		case "/price":
@@ -190,9 +200,8 @@ export function calcText(
 	if (riskPct.gt(CALC_MAX_RISK_PCT))
 		return `⚠️ الحاسبة لا تتجاوز ${CALC_MAX_RISK_PCT}% من الرصيد في الصفقة الواحدة: صفقات متتالية بمخاطرة أكبر تمحو الحساب. اكتب مخاطرة بين 0.25 و${CALC_MAX_RISK_PCT}.`;
 	const dist = entry.minus(stop).abs();
-	const perLot = dist.plus(spread).times(OZ_PER_LOT).plus(commissionPerLot);
 	const riskUsd = balance.times(riskPct).div(100);
-	const lots = riskUsd.div(perLot).times(100).floor().div(100);
+	const { lots, perLot } = lotOf(entry, stop, riskUsd, spread, commissionPerLot);
 	const long = stop.lt(entry);
 	const at = (r: number) =>
 		(long ? entry.plus(dist.times(r)) : entry.minus(dist.times(r))).toFixed(2);

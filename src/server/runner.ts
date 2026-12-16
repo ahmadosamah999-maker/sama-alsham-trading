@@ -61,6 +61,7 @@ import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import { KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
+import { type HeldSignal, keepHeld, parseHeld, weeklyDue, weeklyReport } from "./insights";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
 
 export { STATUS_AR, STRATEGY_AR, TF_AR };
@@ -124,10 +125,15 @@ export const WELCOME = [
 	"<i>مساعد تحليل احتمالي، والقرار لك. النظام لا ينفذ صفقات أبداً.</i>",
 ].join("\n");
 
+/** Bumped when the keyboard changes, so the new buttons reach the chat once. */
+export const KEYS_KEY = "keys:2";
+
 export const KEYS_TEXT = [
 	"⌨️ <b>أزرار التحليل جاهزة أسفل المحادثة</b>",
 	"🕯 اضغط أي فريم لتحليل آخر شمعة مغلقة عليه، مع الشمعة المفتوحة الآن.",
 	"📊 «الذهب اليوم» للتحليل الكامل لليوم · 💰 السعر · 🧮 الحاسبة",
+	"🔍 «لماذا لا إشارة؟» يعرض الإشارات التي أوقفها البرنامج اليوم وسببها.",
+	"🧭 «افحص صفقتي» يفحص صفقة تنوي دخولها: /check شراء 3670 3660 3690",
 	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد",
 ].join("\n");
 
@@ -161,6 +167,8 @@ export interface BotState {
 	readonly journalDropped?: number | undefined;
 	/** The latest "gold today" report and its extra readings, for /scan. */
 	readonly day: { readonly report: DayReport; readonly notes: ReadonlyArray<string> } | null;
+	/** Signals the send gate held back in the last week (for /why and the weekly report). */
+	readonly held: ReadonlyArray<HeldSignal>;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -176,6 +184,7 @@ export const EMPTY_STATE: BotState = {
 	feedDownSince: null,
 	shockUntil: 0,
 	day: null,
+	held: [],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -227,6 +236,7 @@ export function parseState(raw: unknown): BotState {
 			isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"])
 				? (raw["day"] as unknown as BotState["day"])
 				: null,
+		held: parseHeld(raw["held"]),
 	};
 }
 
@@ -503,6 +513,7 @@ export function shockText(sh: Shock, open: ReadonlyArray<JournalEntry>): string 
 export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult> {
 	const params = deps.params ?? PARAMS_V1;
 	const log: string[] = [];
+	const held: HeldSignal[] = [];
 	if (input.journalDropped)
 		log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
 	const now = deps.now();
@@ -609,7 +620,17 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const icon = sig.tier === "yellow" ? "🟡" : sig.tier === "hot" ? "🔥" : "🟢";
 			const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
 			const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
-			if (why) return void log.push(`${tag} held back: ${why}`);
+			if (why) {
+				held.push({
+					at: sig.issuedAt + 1,
+					tf,
+					side: sig.side,
+					tier: sig.tier ?? "green",
+					price: sig.reference,
+					why,
+				});
+				return void log.push(`${tag} held back: ${why}`);
+			}
 			journal = addSignal(journal, sig, now, costs);
 			log.push(`${tag} signal`);
 			if (sig.tier !== "green")
@@ -745,7 +766,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		return false;
 	};
 	await deliver("welcome:4", WELCOME);
-	await deliver("keys:1", KEYS_TEXT, KEYBOARD);
+	await deliver(KEYS_KEY, KEYS_TEXT, KEYBOARD);
 	for (const sh of shocks)
 		await deliver(
 			`shock:${sh.at}`,
@@ -800,6 +821,13 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		);
 	}
 
+	const week = weeklyDue(now);
+	if (week)
+		await deliver(
+			week,
+			weeklyReport({ ...state, journal, held: keepHeld(state.held, held, now) }, now),
+		);
+
 	let lastDaily = state.lastDaily;
 	const today = damascusDate(now);
 	if (lastDaily !== today && new Date(now).getUTCHours() >= DAILY_HOUR_UTC) {
@@ -823,6 +851,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			feedDownSince,
 			shockUntil,
 			day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
+			held: keepHeld(state.held, held, now),
 		},
 		log,
 	};
