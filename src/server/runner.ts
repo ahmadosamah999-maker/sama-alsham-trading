@@ -1,5 +1,5 @@
 import { BREAKOUT, breakoutAt } from "../analysis/breakout";
-import { type DayReport, dayReport, goldenAt } from "../analysis/day";
+import { type DayReport, dayReport, dayStartOf, goldenAt } from "../analysis/day";
 import type { Signal } from "../analysis/decide";
 import {
 	divergences,
@@ -21,6 +21,7 @@ import {
 } from "../analysis/market-report";
 import { blockingEvent, type EconEvent, upcomingEvents } from "../analysis/news";
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
+import { extremeIdea, moveIdea, PRACTICE } from "../analysis/practice";
 import { effectiveRR, qualityBlock } from "../analysis/quality";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
 import {
@@ -62,7 +63,15 @@ import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import { KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
-import { type HeldSignal, keepHeld, parseHeld, weeklyDue, weeklyReport } from "./insights";
+import {
+	type HeldSignal,
+	ideaResultText,
+	ideaText,
+	keepHeld,
+	parseHeld,
+	weeklyDue,
+	weeklyReport,
+} from "./insights";
 import { STATUS_AR, STRATEGY_AR, TF_AR } from "./labels";
 
 export { STATUS_AR, STRATEGY_AR, TF_AR };
@@ -179,6 +188,8 @@ export interface BotState {
 	 * for exposure, the guard, messages or the learned weights.
 	 */
 	readonly shadow: ReadonlyArray<JournalEntry>;
+	/** 🧪 Practice ideas as virtual trades (`note` = "from|move"), reported, never the journal. */
+	readonly ideas: ReadonlyArray<JournalEntry>;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -196,6 +207,7 @@ export const EMPTY_STATE: BotState = {
 	day: null,
 	held: [],
 	shadow: [],
+	ideas: [],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -249,6 +261,7 @@ export function parseState(raw: unknown): BotState {
 				: null,
 		held: parseHeld(raw["held"]),
 		shadow: journalOf(raw["shadow"]).entries,
+		ideas: journalOf(raw["ideas"]).entries,
 	};
 }
 
@@ -527,6 +540,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const log: string[] = [];
 	const held: HeldSignal[] = [];
 	let shadow: ReadonlyArray<JournalEntry> = input.shadow;
+	let ideas: ReadonlyArray<JournalEntry> = input.ideas;
 	if (input.journalDropped)
 		log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
 	const now = deps.now();
@@ -579,6 +593,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			// Managed trades: where their stop stands now (sent when it has moved enough).
 			journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
 			shadow = settle(shadow, snap.candles, params, costs, step);
+			ideas = settle(ideas, snap.candles, params, costs, step);
 			// Sudden moves are read on the fastest timeframe, the moment its candle closes.
 			if (tf === "5m") {
 				const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
@@ -666,6 +681,41 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			if (d.kind === "signal" && (deps.greenTimeframes ?? GREEN_TFS).includes(tf))
 				tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
 			const last = snap.candles.at(-1) as (typeof snap.candles)[number];
+			// 🧪 Practice ideas on the 15-minute close: a clear move, or a rejected day extreme.
+			if (
+				tf === "15m" &&
+				!isWeekendWindow(last.closeTime + 1) &&
+				!isBrokerBreak(last.closeTime + 1)
+			) {
+				const n = snap.candles.length - 1;
+				const start = dayStartOf(set["1d"] ?? [], now);
+				const today = snap.candles.filter((c) => c.openTime >= start);
+				const idea =
+					moveIdea(snap.candles, n, step) ??
+					(today.length >= 2
+						? extremeIdea(
+								snap.candles,
+								n,
+								Math.max(...today.map((c) => c.high)),
+								Math.min(...today.map((c) => c.low)),
+								step,
+							)
+						: null);
+				// One idea per move: none while one of the same kind and side is open or recent.
+				const recent = (e: JournalEntry) =>
+					e.signal.strategyVersion === idea?.signal.strategyVersion &&
+					e.signal.side === idea.signal.side &&
+					(e.status === "open" ||
+						e.signal.issuedAt > idea.signal.issuedAt - PRACTICE.windowBars * step);
+				if (idea && !ideas.some(recent)) {
+					ideas = addSignal(ideas, idea.signal, now, costs).map((e) =>
+						e.id === entryId(idea.signal) && e.note === ""
+							? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}` }
+							: e,
+					);
+					log.push(`15m: 🧪 ${idea.kind} ${idea.signal.side}`);
+				}
+			}
 			// The live filters that apply to every signal: weekend, daily break, news.
 			const quiet =
 				!isWeekendWindow(last.closeTime + 1) &&
@@ -806,6 +856,14 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		if (e.status !== "open" && sent.includes(sigKey))
 			await deliver(`res:${e.id}`, resultText(e, state.settings));
 	}
+	// 🧪 Practice ideas and their results (virtual trades, never the journal).
+	for (const e of ideas) {
+		const key = `idea:${e.id}`;
+		if (e.status === "open" && e.signal.expiresAt > now)
+			await deliver(key, ideaText(e, blockingEvent(now, INTERVALS["15m"])?.title ?? null));
+		if (e.status !== "open" && sent.includes(key))
+			await deliver(`idea-res:${e.id}`, ideaResultText(e));
+	}
 	// The day report at every 15-minute close (the 15m candle and the 5m one close together).
 	if (day && newBars.includes("15m"))
 		await deliver(`day:${day.at}`, dayText(day, reports["15m"]?.notes ?? []));
@@ -842,7 +900,10 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	if (week)
 		await deliver(
 			week,
-			weeklyReport({ ...state, journal, shadow, held: keepHeld(state.held, held, now) }, now),
+			weeklyReport(
+				{ ...state, journal, shadow, ideas, held: keepHeld(state.held, held, now) },
+				now,
+			),
 		);
 
 	let lastDaily = state.lastDaily;
@@ -870,6 +931,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
 			held: keepHeld(state.held, held, now),
 			shadow: capJournal(shadow, MAX_SHADOW).kept,
+			ideas: capJournal(ideas, MAX_SHADOW).kept,
 		},
 		log,
 	};

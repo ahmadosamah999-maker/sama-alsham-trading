@@ -36,7 +36,7 @@ import {
 	updateStop,
 	WELCOME,
 } from "../../src/server/runner";
-import { bucketOf, dayFixture } from "../fixtures/day";
+import { bucketOf, DAY_OPEN, dayFixture, fiveMin, ramp } from "../fixtures/day";
 import { syntheticCandles } from "../fixtures/synthetic";
 
 const HOUR = 3_600_000;
@@ -1121,5 +1121,74 @@ describe("one send gate for every family (review phase 3)", () => {
 		// 17:00 New York is the broker's daily break.
 		const brk = Date.UTC(2026, 11, 16, 22);
 		expect(sendBlock(setup(sig({ issuedAt: brk })), "15m", ctx)).toBe("market closing or closed");
+	});
+});
+
+describe("🧪 practice ideas on clear moves", () => {
+	it("suggests a trade on a 10$ drop within the hour, then reports its result", async () => {
+		const f = dayFixture();
+		// After the fixture's day: down 14$ in the last hour, then on down to the target.
+		const last = (f.c5.at(-1) as Candle).close;
+		const drop = fiveMin(
+			[last, ...ramp(last, last - 14, 12)],
+			(f.c5.at(-1) as Candle).openTime,
+		).slice(1);
+		const fall = fiveMin(
+			[last - 14, ...ramp(last - 14, last - 40, 24)],
+			(drop.at(-1) as Candle).openTime,
+		).slice(1);
+		const sourceOf = (c5: Candle[]): MarketSource => {
+			const byTf: Record<string, Candle[]> = {
+				"5m": c5,
+				"15m": bucketOf(c5, 15 * 60_000),
+				"1h": bucketOf(c5, HOUR),
+				"4h": bucketOf(c5, HOUR),
+				"1d": f.daily,
+			};
+			return {
+				kind: "broker",
+				serverTime: async () => clockNow,
+				history: async (tf, n) => (byTf[tf] ?? []).slice(-n),
+				latest: async (tf, n) => (byTf[tf] ?? []).slice(-n),
+			};
+		};
+		const messages: string[] = [];
+		const deps = (c5: Candle[]) => {
+			const t = (c5.at(-1) as Candle).closeTime + 1 + 30_000;
+			return {
+				source: sourceOf(c5),
+				quote: quoteAt(t),
+				now: () => (clockNow = t),
+				send: async (m: string) => {
+					messages.push(m);
+					return true;
+				},
+				timeframes: ["15m"] as const,
+			};
+		};
+		const c1 = [...f.c5, ...drop];
+		const t1 = (c1.at(-1) as Candle).closeTime + 1;
+		expect(t1 % (15 * 60_000)).toBe(0);
+		expect(t1 > DAY_OPEN).toBe(true);
+		const r1 = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:2"], lastDaily: damascusDate(t1) },
+			deps(c1),
+		);
+		expect(r1.log).toContain("15m: 🧪 move short");
+		expect(r1.state.ideas).toHaveLength(1);
+		expect(r1.state.journal).toHaveLength(0);
+		expect(messages.filter((m) => m.startsWith("🧪 <b>اقتراح تجريبي: 🔴 بيع</b>"))).toHaveLength(1);
+		// The next run on the same candle sends nothing new.
+		await runOnce(r1.state, deps(c1));
+		expect(messages.filter((m) => m.startsWith("🧪 <b>اقتراح تجريبي"))).toHaveLength(1);
+		const r2 = await runOnce(r1.state, deps([...c1, ...fall]));
+		expect(r2.state.ideas[0]?.status).toBe("win");
+		expect(messages.some((m) => m.includes("✅ وصل الهدف"))).toBe(true);
+		// The fall goes on two hours later, after the first idea ended: a new idea.
+		expect(r2.state.ideas).toHaveLength(2);
+	});
+
+	it("reads stored ideas back", () => {
+		expect(parseState({}).ideas).toEqual([]);
 	});
 });

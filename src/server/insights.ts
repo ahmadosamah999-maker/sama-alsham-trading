@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import { upcomingEvents } from "../analysis/news";
+import { PRACTICE_AR, type PracticeKind } from "../analysis/practice";
 import * as fmt from "../app/format";
 import type { JournalEntry } from "../app/journal";
 import { guardState } from "../app/risk-guard";
@@ -295,9 +296,77 @@ export function weeklyReport(state: BotState, now: number): string {
 			? `👻 لو أُرسلت الموقوفة: ${shadowDone.length} صفقة أُغلقت · ربحت ${shadowWins} · المجموع ${fmt.r(shadowSum)} (${shadowSum < 0 ? "البوابة حمتك" : "البوابة فوّتت ربحاً"}).`
 			: "👻 لا نتائج بعد للإشارات الموقوفة.",
 		"",
+		"<b>الاقتراحات التجريبية</b>",
+		...ideaLines(state.ideas, from),
+		"",
 		all.length
 			? `منذ البداية: ${all.length} صفقة مغلقة · المجموع ${fmt.r(allSum)}.`
 			: "منذ البداية: لا صفقات مغلقة بعد.",
 		"<i>نحتاج عشرات الصفقات قبل أي حكم: أسبوع واحد لا يثبت شيئاً.</i>",
 	].join("\n");
+}
+
+const ideaKind = (e: JournalEntry): PracticeKind =>
+	e.signal.strategyVersion === "practice-extreme" ? "extreme" : "move";
+
+/** 🧪 A practice idea: an untested suggestion, said plainly, with the loss per 0.01 lot. */
+export function ideaText(e: JournalEntry, newsSoon: string | null): string {
+	const s = e.signal;
+	const long = s.side === "long";
+	const [from = "", move = ""] = e.note.split("|");
+	const kind = ideaKind(e);
+	const why =
+		kind === "move"
+			? `الذهب ${long ? "صعد" : "نزل"} ${move}$ خلال ساعة (${from} ← ${s.reference.toFixed(2)})، والشمعة أغلقت مع الحركة.`
+			: `لمس ${long ? "قاع" : "قمة"} اليوم (${from}) ثم ارتد بذيل واضح.`;
+	const risk = Math.abs(s.reference - s.stop);
+	const spread = e.costs ? 2 * e.costs.slippage : 0.35;
+	return [
+		`🧪 <b>اقتراح تجريبي: ${long ? "🟢 شراء" : "🔴 بيع"}</b> · ${PRACTICE_AR[kind]}`,
+		why,
+		"",
+		`الدخول قرب <code>${s.reference.toFixed(2)}</code>`,
+		`الوقف <code>${s.stop.toFixed(2)}</code> (${risk.toFixed(2)}$) · الهدف <code>${s.target.toFixed(2)}</code>`,
+		`لكل 0.01 لوت: خسارة ≈ ${(risk + spread).toFixed(2)}$ عند الوقف، وربح ≈ ${(Math.abs(s.target - s.reference) - spread).toFixed(2)}$ عند الهدف.`,
+		"المدة القصوى ساعتان.",
+		...(newsSoon ? [`⚠️ خبر قوي قريب: ${fmt.esc(newsSoon)}`] : []),
+		"",
+		"<i>للتجربة فقط: فكرة بسيطة غير مختبرة، وليست توصية. سأخبرك بنتيجتها.</i>",
+	].join("\n");
+}
+
+/** The result of a practice idea, in USD per 0.01 lot (fill prices include the spread). */
+export function ideaResultText(e: JournalEntry): string {
+	const s = e.signal;
+	const head = `🧪 نتيجة الاقتراح التجريبي (${s.side === "long" ? "شراء" : "بيع"} ${s.reference.toFixed(2)})`;
+	if (e.status === "cancelled" || !e.fill)
+		return `${head}\n⚪ لم يُدخل: افتتح السعر بعيداً عن منطقة الدخول.`;
+	const usd = (e.fill.exitPrice - e.fill.entryPrice) * (s.side === "long" ? 1 : -1);
+	const icon =
+		e.status === "win" ? "✅ وصل الهدف" : e.status === "loss" ? "❌ ضرب الوقف" : "⏱ انتهت المدة";
+	return [
+		head,
+		`${icon}: ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ لكل 0.01 لوت (${fmt.r(e.r ?? 0)})`,
+		`الدخول ${e.fill.entryPrice.toFixed(2)} · الخروج ${e.fill.exitPrice.toFixed(2)}`,
+	].join("\n");
+}
+
+/** Weekly lines for the practice ideas, per kind. */
+export function ideaLines(ideas: ReadonlyArray<JournalEntry>, from: number): string[] {
+	const week = ideas.filter((e) => e.signal.issuedAt + 1 >= from);
+	if (!week.length) return ["🧪 لا اقتراحات تجريبية هذا الأسبوع."];
+	return (["move", "extreme"] as const).map((k) => {
+		const list = week.filter((e) => ideaKind(e) === k);
+		const done = list.filter(settled);
+		const wins = done.filter((e) => (e.r ?? 0) > 0).length;
+		const usd = done.reduce(
+			(sum, e) =>
+				sum +
+				(e.fill ? (e.fill.exitPrice - e.fill.entryPrice) * (e.signal.side === "long" ? 1 : -1) : 0),
+			0,
+		);
+		return done.length
+			? `🧪 ${PRACTICE_AR[k]}: ${done.length} صفقة · ربحت ${wins} (${Math.round((100 * wins) / done.length)}%) · ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ لكل 0.01 لوت`
+			: `🧪 ${PRACTICE_AR[k]}: لا نتائج بعد`;
+	});
 }

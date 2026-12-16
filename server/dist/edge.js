@@ -1942,6 +1942,97 @@ function dayText(d, notes = []) {
 // src/server/insights.ts
 import Decimal2 from "npm:decimal.js@10.6.0";
 
+// src/analysis/practice.ts
+var PRACTICE = {
+  /** Move in USD within the window that counts as a clear move. */
+  moveUsd: 10,
+  /** Window of the move, in 15m candles (one hour). */
+  windowBars: 4,
+  /** Stop distance limits, USD. */
+  minStop: 4,
+  maxStop: 15,
+  /** Extra room beyond the candle extreme for the stop, USD. */
+  stopPad: 1,
+  /** Target in multiples of the stop distance. */
+  targetR: 1.5,
+  /** Time limit, 15m candles (two hours). */
+  maxBars: 8,
+  /** Entry must happen on the next open within this many USD of the close. */
+  entryRoom: 2,
+  /** Rejection wick: at least this share of the candle's range. */
+  wickShare: 0.5,
+  /** "Touched today's high/low": within this many USD of it. */
+  touchUsd: 1
+};
+var PRACTICE_AR = {
+  move: "\u062D\u0631\u0643\u0629 \u0642\u0648\u064A\u0629",
+  extreme: "\u0627\u0631\u062A\u062F\u0627\u062F \u0645\u0646 \u0637\u0631\u0641 \u0627\u0644\u064A\u0648\u0645"
+};
+function ideaSignal(c, i, side, rawStop, kind, stepMs) {
+  const k = c[i];
+  const dist = Math.abs(k.close - rawStop);
+  if (dist > PRACTICE.maxStop) return null;
+  const risk = Math.max(dist, PRACTICE.minStop);
+  const long = side === "long";
+  const stop = long ? k.close - risk : k.close + risk;
+  const target = long ? k.close + PRACTICE.targetR * risk : k.close - PRACTICE.targetR * risk;
+  return {
+    strategy: "pattern",
+    strategyVersion: `practice-${kind}`,
+    side,
+    index: i,
+    issuedAt: k.closeTime,
+    reference: k.close,
+    entryZone: [k.close - PRACTICE.entryRoom, k.close + PRACTICE.entryRoom],
+    stop,
+    target,
+    rr: PRACTICE.targetR,
+    atr: risk,
+    regime: "unclear",
+    reasons: [],
+    expiresAt: k.closeTime + 1 + stepMs,
+    pattern: PRACTICE_AR[kind],
+    maxBars: PRACTICE.maxBars
+  };
+}
+function moveIdea(c, i, stepMs) {
+  if (i < PRACTICE.windowBars - 1) return null;
+  const k = c[i];
+  const win = c.slice(i - PRACTICE.windowBars + 1, i + 1);
+  const hi = Math.max(...win.map((x) => x.high));
+  const lo = Math.min(...win.map((x) => x.low));
+  const prev = c[i - 1];
+  const down = hi - k.close;
+  const up = k.close - lo;
+  if (down >= PRACTICE.moveUsd && down >= up && k.close < k.open) {
+    const stopAt = Math.max(k.high, prev?.high ?? k.high) + PRACTICE.stopPad;
+    const s = ideaSignal(c, i, "short", stopAt, "move", stepMs);
+    return s ? { kind: "move", signal: s, from: hi, move: down } : null;
+  }
+  if (up >= PRACTICE.moveUsd && up > down && k.close > k.open) {
+    const stopAt = Math.min(k.low, prev?.low ?? k.low) - PRACTICE.stopPad;
+    const s = ideaSignal(c, i, "long", stopAt, "move", stepMs);
+    return s ? { kind: "move", signal: s, from: lo, move: up } : null;
+  }
+  return null;
+}
+function extremeIdea(c, i, dayHigh, dayLow, stepMs) {
+  const k = c[i];
+  const range2 = k.high - k.low;
+  if (range2 <= 0) return null;
+  const upper = k.high - Math.max(k.open, k.close);
+  const lower = Math.min(k.open, k.close) - k.low;
+  if (k.high >= dayHigh - PRACTICE.touchUsd && upper / range2 >= PRACTICE.wickShare && k.close < k.high) {
+    const s = ideaSignal(c, i, "short", k.high + PRACTICE.stopPad, "extreme", stepMs);
+    return s ? { kind: "extreme", signal: s, from: k.high, move: k.high - k.close } : null;
+  }
+  if (k.low <= dayLow + PRACTICE.touchUsd && lower / range2 >= PRACTICE.wickShare && k.close > k.low) {
+    const s = ideaSignal(c, i, "long", k.low - PRACTICE.stopPad, "extreme", stepMs);
+    return s ? { kind: "extreme", signal: s, from: k.low, move: k.close - k.low } : null;
+  }
+  return null;
+}
+
 // src/learning/failure.ts
 var SHOCK_ATR = 2.5;
 function failureReasons(e, candles, stepMs, maxBars, events = EVENTS) {
@@ -2247,9 +2338,62 @@ function weeklyReport(state, now) {
     held.length ? `\u0623\u0648\u0642\u0641\u062A \u0627\u0644\u0628\u0648\u0627\u0628\u0629 ${held.length} \u0625\u0634\u0627\u0631\u0629 \u0645\u0631\u0634\u062D\u0629: ${[...reasons].map(([k, n]) => `${esc(k)} (${n})`).join("\u060C ")}.` : "\u0644\u0645 \u062A\u0648\u0642\u0641 \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0623\u064A \u0625\u0634\u0627\u0631\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639.",
     shadowDone.length ? `\u{1F47B} \u0644\u0648 \u0623\u064F\u0631\u0633\u0644\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629: ${shadowDone.length} \u0635\u0641\u0642\u0629 \u0623\u064F\u063A\u0644\u0642\u062A \xB7 \u0631\u0628\u062D\u062A ${shadowWins} \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(shadowSum)} (${shadowSum < 0 ? "\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u062D\u0645\u062A\u0643" : "\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0641\u0648\u0651\u062A\u062A \u0631\u0628\u062D\u0627\u064B"}).` : "\u{1F47B} \u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0628\u0639\u062F \u0644\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629.",
     "",
+    "<b>\u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629</b>",
+    ...ideaLines(state.ideas, from),
+    "",
     all.length ? `\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: ${all.length} \u0635\u0641\u0642\u0629 \u0645\u063A\u0644\u0642\u0629 \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(allSum)}.` : "\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: \u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0628\u0639\u062F.",
     "<i>\u0646\u062D\u062A\u0627\u062C \u0639\u0634\u0631\u0627\u062A \u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0642\u0628\u0644 \u0623\u064A \u062D\u0643\u0645: \u0623\u0633\u0628\u0648\u0639 \u0648\u0627\u062D\u062F \u0644\u0627 \u064A\u062B\u0628\u062A \u0634\u064A\u0626\u0627\u064B.</i>"
   ].join("\n");
+}
+var ideaKind = (e) => e.signal.strategyVersion === "practice-extreme" ? "extreme" : "move";
+function ideaText(e, newsSoon) {
+  const s = e.signal;
+  const long = s.side === "long";
+  const [from = "", move = ""] = e.note.split("|");
+  const kind = ideaKind(e);
+  const why = kind === "move" ? `\u0627\u0644\u0630\u0647\u0628 ${long ? "\u0635\u0639\u062F" : "\u0646\u0632\u0644"} ${move}$ \u062E\u0644\u0627\u0644 \u0633\u0627\u0639\u0629 (${from} \u2190 ${s.reference.toFixed(2)})\u060C \u0648\u0627\u0644\u0634\u0645\u0639\u0629 \u0623\u063A\u0644\u0642\u062A \u0645\u0639 \u0627\u0644\u062D\u0631\u0643\u0629.` : `\u0644\u0645\u0633 ${long ? "\u0642\u0627\u0639" : "\u0642\u0645\u0629"} \u0627\u0644\u064A\u0648\u0645 (${from}) \u062B\u0645 \u0627\u0631\u062A\u062F \u0628\u0630\u064A\u0644 \u0648\u0627\u0636\u062D.`;
+  const risk = Math.abs(s.reference - s.stop);
+  const spread = e.costs ? 2 * e.costs.slippage : 0.35;
+  return [
+    `\u{1F9EA} <b>\u0627\u0642\u062A\u0631\u0627\u062D \u062A\u062C\u0631\u064A\u0628\u064A: ${long ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"}</b> \xB7 ${PRACTICE_AR[kind]}`,
+    why,
+    "",
+    `\u0627\u0644\u062F\u062E\u0648\u0644 \u0642\u0631\u0628 <code>${s.reference.toFixed(2)}</code>`,
+    `\u0627\u0644\u0648\u0642\u0641 <code>${s.stop.toFixed(2)}</code> (${risk.toFixed(2)}$) \xB7 \u0627\u0644\u0647\u062F\u0641 <code>${s.target.toFixed(2)}</code>`,
+    `\u0644\u0643\u0644 0.01 \u0644\u0648\u062A: \u062E\u0633\u0627\u0631\u0629 \u2248 ${(risk + spread).toFixed(2)}$ \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641\u060C \u0648\u0631\u0628\u062D \u2248 ${(Math.abs(s.target - s.reference) - spread).toFixed(2)}$ \u0639\u0646\u062F \u0627\u0644\u0647\u062F\u0641.`,
+    "\u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0642\u0635\u0648\u0649 \u0633\u0627\u0639\u062A\u0627\u0646.",
+    ...newsSoon ? [`\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${esc(newsSoon)}`] : [],
+    "",
+    "<i>\u0644\u0644\u062A\u062C\u0631\u0628\u0629 \u0641\u0642\u0637: \u0641\u0643\u0631\u0629 \u0628\u0633\u064A\u0637\u0629 \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631\u0629\u060C \u0648\u0644\u064A\u0633\u062A \u062A\u0648\u0635\u064A\u0629. \u0633\u0623\u062E\u0628\u0631\u0643 \u0628\u0646\u062A\u064A\u062C\u062A\u0647\u0627.</i>"
+  ].join("\n");
+}
+function ideaResultText(e) {
+  const s = e.signal;
+  const head = `\u{1F9EA} \u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A (${s.side === "long" ? "\u0634\u0631\u0627\u0621" : "\u0628\u064A\u0639"} ${s.reference.toFixed(2)})`;
+  if (e.status === "cancelled" || !e.fill)
+    return `${head}
+\u26AA \u0644\u0645 \u064A\u064F\u062F\u062E\u0644: \u0627\u0641\u062A\u062A\u062D \u0627\u0644\u0633\u0639\u0631 \u0628\u0639\u064A\u062F\u0627\u064B \u0639\u0646 \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644.`;
+  const usd = (e.fill.exitPrice - e.fill.entryPrice) * (s.side === "long" ? 1 : -1);
+  const icon = e.status === "win" ? "\u2705 \u0648\u0635\u0644 \u0627\u0644\u0647\u062F\u0641" : e.status === "loss" ? "\u274C \u0636\u0631\u0628 \u0627\u0644\u0648\u0642\u0641" : "\u23F1 \u0627\u0646\u062A\u0647\u062A \u0627\u0644\u0645\u062F\u0629";
+  return [
+    head,
+    `${icon}: ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ \u0644\u0643\u0644 0.01 \u0644\u0648\u062A (${r(e.r ?? 0)})`,
+    `\u0627\u0644\u062F\u062E\u0648\u0644 ${e.fill.entryPrice.toFixed(2)} \xB7 \u0627\u0644\u062E\u0631\u0648\u062C ${e.fill.exitPrice.toFixed(2)}`
+  ].join("\n");
+}
+function ideaLines(ideas, from) {
+  const week = ideas.filter((e) => e.signal.issuedAt + 1 >= from);
+  if (!week.length) return ["\u{1F9EA} \u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639."];
+  return ["move", "extreme"].map((k) => {
+    const list = week.filter((e) => ideaKind(e) === k);
+    const done = list.filter(settled);
+    const wins = done.filter((e) => (e.r ?? 0) > 0).length;
+    const usd = done.reduce(
+      (sum, e) => sum + (e.fill ? (e.fill.exitPrice - e.fill.entryPrice) * (e.signal.side === "long" ? 1 : -1) : 0),
+      0
+    );
+    return done.length ? `\u{1F9EA} ${PRACTICE_AR[k]}: ${done.length} \u0635\u0641\u0642\u0629 \xB7 \u0631\u0628\u062D\u062A ${wins} (${Math.round(100 * wins / done.length)}%) \xB7 ${usd >= 0 ? "+" : ""}${usd.toFixed(2)}$ \u0644\u0643\u0644 0.01 \u0644\u0648\u062A` : `\u{1F9EA} ${PRACTICE_AR[k]}: \u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0628\u0639\u062F`;
+  });
 }
 
 // src/server/commands.ts
@@ -3660,7 +3804,8 @@ var EMPTY_STATE = {
   shockUntil: 0,
   day: null,
   held: [],
-  shadow: []
+  shadow: [],
+  ideas: []
 };
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
@@ -3699,7 +3844,8 @@ function parseState(raw) {
     // Written only by this server; kept as it is (display only).
     day: isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"]) ? raw["day"] : null,
     held: parseHeld(raw["held"]),
-    shadow: journalOf(raw["shadow"]).entries
+    shadow: journalOf(raw["shadow"]).entries,
+    ideas: journalOf(raw["ideas"]).entries
   };
 }
 var journalOf = (raw) => parseJournalReport(JSON.stringify(raw ?? []));
@@ -3873,6 +4019,7 @@ async function runOnce(input, deps) {
   const log = [];
   const held = [];
   let shadow = input.shadow;
+  let ideas = input.ideas;
   if (input.journalDropped)
     log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
   const now = deps.now();
@@ -3920,6 +4067,7 @@ async function runOnce(input, deps) {
       );
       journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
       shadow = settle(shadow, snap.candles, params, costs, step);
+      ideas = settle(ideas, snap.candles, params, costs, step);
       if (tf === "5m") {
         const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
         if (sh && now - (sh.at + 1) < FEED_DOWN_MS) {
@@ -3995,6 +4143,25 @@ async function runOnce(input, deps) {
       if (d.kind === "signal" && (deps.greenTimeframes ?? GREEN_TFS).includes(tf))
         tryAdd(tf, gradeGreen(d.signal, tf, report, learned, soon));
       const last = snap.candles.at(-1);
+      if (tf === "15m" && !isWeekendWindow(last.closeTime + 1) && !isBrokerBreak(last.closeTime + 1)) {
+        const n = snap.candles.length - 1;
+        const start = dayStartOf(set["1d"] ?? [], now);
+        const today2 = snap.candles.filter((c) => c.openTime >= start);
+        const idea = moveIdea(snap.candles, n, step) ?? (today2.length >= 2 ? extremeIdea(
+          snap.candles,
+          n,
+          Math.max(...today2.map((c) => c.high)),
+          Math.min(...today2.map((c) => c.low)),
+          step
+        ) : null);
+        const recent = (e) => e.signal.strategyVersion === idea?.signal.strategyVersion && e.signal.side === idea.signal.side && (e.status === "open" || e.signal.issuedAt > idea.signal.issuedAt - PRACTICE.windowBars * step);
+        if (idea && !ideas.some(recent)) {
+          ideas = addSignal(ideas, idea.signal, now, costs).map(
+            (e) => e.id === entryId(idea.signal) && e.note === "" ? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}` } : e
+          );
+          log.push(`15m: \u{1F9EA} ${idea.kind} ${idea.signal.side}`);
+        }
+      }
       const quiet = !isWeekendWindow(last.closeTime + 1) && !isBrokerBreak(last.closeTime + 1) && blockingEvent(last.closeTime + 1, step) === null;
       const reading2 = readPatterns({
         candles: snap.candles,
@@ -4120,6 +4287,13 @@ async function runOnce(input, deps) {
     if (e.status !== "open" && sent.includes(sigKey))
       await deliver(`res:${e.id}`, resultText(e, state.settings));
   }
+  for (const e of ideas) {
+    const key = `idea:${e.id}`;
+    if (e.status === "open" && e.signal.expiresAt > now)
+      await deliver(key, ideaText(e, blockingEvent(now, INTERVALS["15m"])?.title ?? null));
+    if (e.status !== "open" && sent.includes(key))
+      await deliver(`idea-res:${e.id}`, ideaResultText(e));
+  }
   if (day && newBars.includes("15m"))
     await deliver(`day:${day.at}`, dayText(day, reports["15m"]?.notes ?? []));
   const guard = guardState(journal, now);
@@ -4148,7 +4322,10 @@ ${esc(guard.reason)}`
   if (week)
     await deliver(
       week,
-      weeklyReport({ ...state, journal, shadow, held: keepHeld(state.held, held, now) }, now)
+      weeklyReport(
+        { ...state, journal, shadow, ideas, held: keepHeld(state.held, held, now) },
+        now
+      )
     );
   let lastDaily = state.lastDaily;
   const today = damascusDate(now);
@@ -4173,7 +4350,8 @@ ${esc(guard.reason)}`
       shockUntil,
       day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
       held: keepHeld(state.held, held, now),
-      shadow: capJournal(shadow, MAX_SHADOW).kept
+      shadow: capJournal(shadow, MAX_SHADOW).kept,
+      ideas: capJournal(ideas, MAX_SHADOW).kept
     },
     log
   };

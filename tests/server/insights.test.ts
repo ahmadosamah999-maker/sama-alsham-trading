@@ -9,6 +9,9 @@ import {
 	checkText,
 	type HeldSignal,
 	heldReasonAr,
+	ideaLines,
+	ideaResultText,
+	ideaText,
 	keepHeld,
 	lotOf,
 	MAX_HELD,
@@ -268,5 +271,106 @@ describe("weekly report", () => {
 		expect(t).toContain("لم توقف البوابة أي إشارة");
 		expect(t).toContain("منذ البداية: لا صفقات مغلقة بعد.");
 		expect(t).toContain("👻 لا نتائج بعد للإشارات الموقوفة.");
+	});
+});
+
+describe("🧪 practice idea messages", () => {
+	const idea = (over: Partial<JournalEntry> = {}, sig: Partial<Signal> = {}): JournalEntry => ({
+		id: "i1",
+		signal: {
+			strategy: "pattern",
+			strategyVersion: "practice-move",
+			side: "short",
+			index: 0,
+			issuedAt: NOW - 1,
+			reference: 3669,
+			entryZone: [3667, 3671],
+			stop: 3681,
+			target: 3651,
+			rr: 1.5,
+			atr: 12,
+			regime: "unclear",
+			reasons: [],
+			expiresAt: NOW + 15 * 60_000,
+			maxBars: 8,
+			...sig,
+		} as Signal,
+		seenAt: NOW,
+		status: "open",
+		r: null,
+		note: "3688.00|19.00",
+		costs: { feeRate: 0, slippage: 0.15 },
+		...over,
+	});
+
+	it("says what moved, where to enter, the stop, the target and the loss per 0.01 lot", () => {
+		const t = ideaText(idea(), null);
+		expect(t).toContain("🧪 <b>اقتراح تجريبي: 🔴 بيع</b> · حركة قوية");
+		expect(t).toContain("الذهب نزل 19.00$ خلال ساعة (3688.00 ← 3669.00)");
+		expect(t).toContain("الوقف <code>3681.00</code> (12.00$)");
+		expect(t).toContain("خسارة ≈ 12.30$ عند الوقف، وربح ≈ 17.70$ عند الهدف");
+		expect(t).toContain("للتجربة فقط");
+		expect(t).not.toContain("خبر قوي");
+		const ext = ideaText(
+			idea(
+				{ note: "3652.00|7.00", costs: undefined },
+				{ strategyVersion: "practice-extreme", side: "long" },
+			),
+			"CPI",
+		);
+		expect(ext).toContain("ارتداد من طرف اليوم");
+		expect(ext).toContain("لمس قاع اليوم (3652.00)");
+		expect(ext).toContain("⚠️ خبر قوي قريب: CPI");
+		expect(ideaText(idea({}, { side: "long" }), null)).toContain("الذهب صعد");
+		expect(ideaText(idea({}, { strategyVersion: "practice-extreme" }), null)).toContain(
+			"لمس قمة اليوم",
+		);
+	});
+
+	it("reports each result in dollars per 0.01 lot", () => {
+		const fill = (exitPrice: number) => ({
+			entryTime: NOW,
+			entryPrice: 3669,
+			exitBarOpen: NOW,
+			exitTime: NOW,
+			exitPrice,
+		});
+		expect(ideaResultText(idea({ status: "win", r: 1.5, fill: fill(3651) }))).toContain(
+			"✅ وصل الهدف: +18.00$ لكل 0.01 لوت (+1.50R)",
+		);
+		expect(ideaResultText(idea({ status: "loss", r: -1, fill: fill(3681) }))).toContain(
+			"❌ ضرب الوقف: -12.00$",
+		);
+		expect(
+			ideaResultText(idea({ status: "expired", r: 0.2, fill: fill(3666) }, { side: "long" })),
+		).toContain("⏱ انتهت المدة: -3.00$");
+		expect(ideaResultText(idea({ status: "cancelled" }))).toContain("لم يُدخل");
+	});
+
+	it("sums the week's ideas per kind", () => {
+		const fill = (exitPrice: number) => ({
+			entryTime: NOW,
+			entryPrice: 3669,
+			exitBarOpen: NOW,
+			exitTime: NOW,
+			exitPrice,
+		});
+		expect(ideaLines([], NOW - 1)).toEqual(["🧪 لا اقتراحات تجريبية هذا الأسبوع."]);
+		const lines = ideaLines(
+			[
+				idea({ id: "a", status: "win", r: 1.5, fill: fill(3651) }),
+				idea({ id: "b", status: "loss", r: -1, fill: fill(3681) }),
+				idea({ id: "c", status: "expired", r: 0, fill: undefined }),
+				idea({ id: "d" }, { strategyVersion: "practice-extreme" }),
+			],
+			NOW - 7 * 24 * HOUR,
+		);
+		expect(lines[0]).toBe("🧪 حركة قوية: 3 صفقة · ربحت 1 (33%) · +6.00$ لكل 0.01 لوت");
+		expect(lines[1]).toBe("🧪 ارتداد من طرف اليوم: لا نتائج بعد");
+		const long = ideaLines(
+			[idea({ status: "win", r: 1, fill: fill(3681) }, { side: "long" })],
+			NOW - HOUR,
+		);
+		expect(long[0]).toContain("+12.00$");
 	});
 });
