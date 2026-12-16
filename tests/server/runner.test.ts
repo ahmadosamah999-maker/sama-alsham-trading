@@ -392,6 +392,7 @@ describe("runOnce", () => {
 		const h = { at: 1, tf: "15m", side: "long", tier: "green", price: 3670, why: "shock" };
 		expect(parseState({ held: [h, { bad: 1 }] }).held).toEqual([h]);
 		expect(parseState({}).held).toEqual([]);
+		expect(parseState({}).shadow).toEqual([]);
 	});
 
 	it("caps the sent list", async () => {
@@ -1014,6 +1015,12 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		// The rejection is found, but graded C: like every family it must pass the same gate
 		// (audit phase 3), so it is logged and not sent.
 		expect(r.log.some((l) => /🔥 long C held back: grade/.test(l))).toBe(true);
+		// Shadow mode: the held signal becomes a virtual trade, apart from the journal.
+		const ghost = r.state.shadow.find((e) => e.signal.tier === "hot");
+		expect(ghost?.note).toContain("grade");
+		expect(ghost?.status).toBe("open");
+		expect(r.state.shadow).toHaveLength(r.state.held.length);
+		expect(r.state.journal.some((e) => e.signal.tier === "hot")).toBe(false);
 		// Kept for /why and the weekly report.
 		expect(r.state.held).toContainEqual(
 			expect.objectContaining({ tier: "hot", side: "long", why: expect.stringContaining("grade") }),

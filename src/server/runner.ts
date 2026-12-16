@@ -36,6 +36,7 @@ import * as fmt from "../app/format";
 import {
 	addSignal,
 	capJournal,
+	entryId,
 	type JournalEntry,
 	parseJournalReport,
 	settle,
@@ -108,6 +109,9 @@ export const FALLBACK_SPREAD = 0.35;
 export const BREAKOUT_LIVE = false;
 export const GREEN_TFS: ReadonlyArray<Timeframe> = ["15m"];
 
+/** Shadow trades kept (the oldest settled ones are dropped; open ones never). */
+export const MAX_SHADOW = 500;
+
 /** Entries kept in the state; older settled ones move to the archive table, never deleted. */
 export const MAX_JOURNAL = 1000;
 const MAX_SENT = 1000;
@@ -169,6 +173,12 @@ export interface BotState {
 	readonly day: { readonly report: DayReport; readonly notes: ReadonlyArray<string> } | null;
 	/** Signals the send gate held back in the last week (for /why and the weekly report). */
 	readonly held: ReadonlyArray<HeldSignal>;
+	/**
+	 * Shadow mode: every held signal as a virtual trade, settled by the same rules and never
+	 * sent. Its `note` keeps the gate's reason. Kept apart from the journal, so it never counts
+	 * for exposure, the guard, messages or the learned weights.
+	 */
+	readonly shadow: ReadonlyArray<JournalEntry>;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -185,6 +195,7 @@ export const EMPTY_STATE: BotState = {
 	shockUntil: 0,
 	day: null,
 	held: [],
+	shadow: [],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -237,6 +248,7 @@ export function parseState(raw: unknown): BotState {
 				? (raw["day"] as unknown as BotState["day"])
 				: null,
 		held: parseHeld(raw["held"]),
+		shadow: journalOf(raw["shadow"]).entries,
 	};
 }
 
@@ -514,6 +526,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const params = deps.params ?? PARAMS_V1;
 	const log: string[] = [];
 	const held: HeldSignal[] = [];
+	let shadow: ReadonlyArray<JournalEntry> = input.shadow;
 	if (input.journalDropped)
 		log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
 	const now = deps.now();
@@ -565,6 +578,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			);
 			// Managed trades: where their stop stands now (sent when it has moved enough).
 			journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
+			shadow = settle(shadow, snap.candles, params, costs, step);
 			// Sudden moves are read on the fastest timeframe, the moment its candle closes.
 			if (tf === "5m") {
 				const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
@@ -621,6 +635,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
 			const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
 			if (why) {
+				shadow = addSignal(shadow, { ...sig }, now, costs).map((e) =>
+					e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e,
+				);
 				held.push({
 					at: sig.issuedAt + 1,
 					tf,
@@ -825,7 +842,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	if (week)
 		await deliver(
 			week,
-			weeklyReport({ ...state, journal, held: keepHeld(state.held, held, now) }, now),
+			weeklyReport({ ...state, journal, shadow, held: keepHeld(state.held, held, now) }, now),
 		);
 
 	let lastDaily = state.lastDaily;
@@ -852,6 +869,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			shockUntil,
 			day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
 			held: keepHeld(state.held, held, now),
+			shadow: capJournal(shadow, MAX_SHADOW).kept,
 		},
 		log,
 	};

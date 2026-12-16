@@ -262,6 +262,9 @@ export function weeklyReport(state: BotState, now: number): string {
 		reasons.set(k, (reasons.get(k) ?? 0) + 1);
 	}
 	const top = topFailures(week, 2);
+	const shadowDone = state.shadow.filter((e) => e.signal.issuedAt + 1 >= from && settled(e));
+	const shadowSum = shadowDone.reduce((s, e) => s + (e.r ?? 0), 0);
+	const shadowWins = shadowDone.filter((e) => (e.r ?? 0) > 0).length;
 	const all = state.journal.filter(settled);
 	const allSum = all.reduce((s, e) => s + (e.r ?? 0), 0);
 	return [
@@ -288,6 +291,9 @@ export function weeklyReport(state: BotState, now: number): string {
 		held.length
 			? `أوقفت البوابة ${held.length} إشارة مرشحة: ${[...reasons].map(([k, n]) => `${fmt.esc(k)} (${n})`).join("، ")}.`
 			: "لم توقف البوابة أي إشارة هذا الأسبوع.",
+		shadowDone.length
+			? `👻 لو أُرسلت الموقوفة: ${shadowDone.length} صفقة أُغلقت · ربحت ${shadowWins} · المجموع ${fmt.r(shadowSum)} (${shadowSum < 0 ? "البوابة حمتك" : "البوابة فوّتت ربحاً"}).`
+			: "👻 لا نتائج بعد للإشارات الموقوفة.",
 		"",
 		all.length
 			? `منذ البداية: ${all.length} صفقة مغلقة · المجموع ${fmt.r(allSum)}.`

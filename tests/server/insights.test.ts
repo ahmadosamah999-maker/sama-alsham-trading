@@ -239,6 +239,12 @@ describe("weekly report", () => {
 				held({ at: sat - HOUR, why: "news CPI" }),
 				held({ at: sat - 2 * HOUR, why: "news NFP" }),
 			],
+			shadow: [
+				entry(sat - 5 * HOUR, -1),
+				entry(sat - 4 * HOUR, -1),
+				entry(sat - 3 * HOUR, 1),
+				entry(sat - HOUR, null),
+			],
 		});
 		const t = weeklyReport(s, sat);
 		expect(t).toContain("أرسل البرنامج 4 إشارة، وأُغلقت 3.");
@@ -248,6 +254,11 @@ describe("weekly report", () => {
 		expect(t).toContain("أكثر أسباب الخسارة");
 		expect(t).toContain("أوقفت البوابة 2 إشارة مرشحة: خبر قوي قريب (2).");
 		expect(t).toContain("منذ البداية: 4 صفقة مغلقة · المجموع +2.00R.");
+		expect(t).toContain(
+			"👻 لو أُرسلت الموقوفة: 3 صفقة أُغلقت · ربحت 1 · المجموع -1.00R (البوابة حمتك).",
+		);
+		const missed = weeklyReport({ ...s, shadow: [entry(sat - HOUR, 2)] }, sat);
+		expect(missed).toContain("(البوابة فوّتت ربحاً)");
 	});
 
 	it("says plainly when the week was empty", () => {
@@ -256,5 +267,6 @@ describe("weekly report", () => {
 		expect(t).toContain("🔸 الأنماط: لا إشارات");
 		expect(t).toContain("لم توقف البوابة أي إشارة");
 		expect(t).toContain("منذ البداية: لا صفقات مغلقة بعد.");
+		expect(t).toContain("👻 لا نتائج بعد للإشارات الموقوفة.");
 	});
 });

@@ -13,12 +13,13 @@ import {
 	t13,
 	t18,
 	t19,
+	t20,
 	v1Params,
 } from "./strategies";
 
 const HOUR = 3_600_000;
 const DEV_END = Date.UTC(2023, 0, 1);
-const TRIALS = 19;
+const TRIALS = 20;
 const HOLDOUT = process.env["HOLDOUT"] === "1";
 const ONLY = process.env["ONLY"]?.split(",");
 const costs = { feeRate: 0, slippage: 0.175 };
@@ -159,6 +160,7 @@ const jobs: Array<
 		15 * 60_000,
 		90,
 	],
+	["T20", m15, t20(m15), {}, [], 15 * 60_000, 60],
 ];
 
 console.log(

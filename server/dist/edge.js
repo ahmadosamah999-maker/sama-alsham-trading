@@ -2222,6 +2222,9 @@ function weeklyReport(state, now) {
     reasons.set(k, (reasons.get(k) ?? 0) + 1);
   }
   const top = topFailures(week, 2);
+  const shadowDone = state.shadow.filter((e) => e.signal.issuedAt + 1 >= from && settled(e));
+  const shadowSum = shadowDone.reduce((s, e) => s + (e.r ?? 0), 0);
+  const shadowWins = shadowDone.filter((e) => (e.r ?? 0) > 0).length;
   const all = state.journal.filter(settled);
   const allSum = all.reduce((s, e) => s + (e.r ?? 0), 0);
   return [
@@ -2242,6 +2245,7 @@ function weeklyReport(state, now) {
     ] : [],
     "",
     held.length ? `\u0623\u0648\u0642\u0641\u062A \u0627\u0644\u0628\u0648\u0627\u0628\u0629 ${held.length} \u0625\u0634\u0627\u0631\u0629 \u0645\u0631\u0634\u062D\u0629: ${[...reasons].map(([k, n]) => `${esc(k)} (${n})`).join("\u060C ")}.` : "\u0644\u0645 \u062A\u0648\u0642\u0641 \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0623\u064A \u0625\u0634\u0627\u0631\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639.",
+    shadowDone.length ? `\u{1F47B} \u0644\u0648 \u0623\u064F\u0631\u0633\u0644\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629: ${shadowDone.length} \u0635\u0641\u0642\u0629 \u0623\u064F\u063A\u0644\u0642\u062A \xB7 \u0631\u0628\u062D\u062A ${shadowWins} \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(shadowSum)} (${shadowSum < 0 ? "\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u062D\u0645\u062A\u0643" : "\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0641\u0648\u0651\u062A\u062A \u0631\u0628\u062D\u0627\u064B"}).` : "\u{1F47B} \u0644\u0627 \u0646\u062A\u0627\u0626\u062C \u0628\u0639\u062F \u0644\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629.",
     "",
     all.length ? `\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: ${all.length} \u0635\u0641\u0642\u0629 \u0645\u063A\u0644\u0642\u0629 \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(allSum)}.` : "\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: \u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0628\u0639\u062F.",
     "<i>\u0646\u062D\u062A\u0627\u062C \u0639\u0634\u0631\u0627\u062A \u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0642\u0628\u0644 \u0623\u064A \u062D\u0643\u0645: \u0623\u0633\u0628\u0648\u0639 \u0648\u0627\u062D\u062F \u0644\u0627 \u064A\u062B\u0628\u062A \u0634\u064A\u0626\u0627\u064B.</i>"
@@ -3620,6 +3624,7 @@ var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
 var BREAKOUT_LIVE = false;
 var GREEN_TFS = ["15m"];
+var MAX_SHADOW = 500;
 var MAX_JOURNAL = 1e3;
 var MAX_SENT = 1e3;
 var DAILY_HOUR_UTC = 6;
@@ -3654,7 +3659,8 @@ var EMPTY_STATE = {
   feedDownSince: null,
   shockUntil: 0,
   day: null,
-  held: []
+  held: [],
+  shadow: []
 };
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
@@ -3692,7 +3698,8 @@ function parseState(raw) {
     shockUntil: typeof raw["shockUntil"] === "number" ? raw["shockUntil"] : 0,
     // Written only by this server; kept as it is (display only).
     day: isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"]) ? raw["day"] : null,
-    held: parseHeld(raw["held"])
+    held: parseHeld(raw["held"]),
+    shadow: journalOf(raw["shadow"]).entries
   };
 }
 var journalOf = (raw) => parseJournalReport(JSON.stringify(raw ?? []));
@@ -3865,6 +3872,7 @@ async function runOnce(input, deps) {
   const params = deps.params ?? PARAMS_V1;
   const log = [];
   const held = [];
+  let shadow = input.shadow;
   if (input.journalDropped)
     log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
   const now = deps.now();
@@ -3911,6 +3919,7 @@ async function runOnce(input, deps) {
         )
       );
       journal = journal.map((e) => updateStop(e, snap.candles, step, costs));
+      shadow = settle(shadow, snap.candles, params, costs, step);
       if (tf === "5m") {
         const sh = shockAt(snap.candles, snap.features.atr14, snap.candles.length - 1);
         if (sh && now - (sh.at + 1) < FEED_DOWN_MS) {
@@ -3956,6 +3965,9 @@ async function runOnce(input, deps) {
       const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
       const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
       if (why) {
+        shadow = addSignal(shadow, { ...sig }, now, costs).map(
+          (e) => e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e
+        );
         held.push({
           at: sig.issuedAt + 1,
           tf,
@@ -4136,7 +4148,7 @@ ${esc(guard.reason)}`
   if (week)
     await deliver(
       week,
-      weeklyReport({ ...state, journal, held: keepHeld(state.held, held, now) }, now)
+      weeklyReport({ ...state, journal, shadow, held: keepHeld(state.held, held, now) }, now)
     );
   let lastDaily = state.lastDaily;
   const today = damascusDate(now);
@@ -4160,7 +4172,8 @@ ${esc(guard.reason)}`
       feedDownSince,
       shockUntil,
       day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
-      held: keepHeld(state.held, held, now)
+      held: keepHeld(state.held, held, now),
+      shadow: capJournal(shadow, MAX_SHADOW).kept
     },
     log
   };

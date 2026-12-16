@@ -561,3 +561,70 @@ export function t19(m15: ReadonlyArray<Candle>, d1: ReadonlyArray<Candle>) {
 		};
 	};
 }
+
+/** Minutes since midnight New York time, and the New York date, of a UTC instant. */
+const nyFmt = new Intl.DateTimeFormat("en-US", {
+	timeZone: "America/New_York",
+	year: "numeric",
+	month: "2-digit",
+	day: "2-digit",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+	weekday: "short",
+});
+function nyClock(ms: number): { date: string; minute: number; weekday: string } {
+	const p = Object.fromEntries(nyFmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+	return {
+		date: `${p["year"]}-${p["month"]}-${p["day"]}`,
+		minute: Number(p["hour"]) * 60 + Number(p["minute"]),
+		weekday: p["weekday"] as string,
+	};
+}
+
+/**
+ * T20 (batch 6, the last trial): intraday momentum as published (Gao, Han, Li and Zhou). The
+ * return from yesterday's 16:00 New York close to today's 10:00 decides the side of a trade
+ * held over the last half-hour, 15:30 to 16:00. Exit by time; a 1.5 ATR protective stop.
+ */
+export function t20(m15: ReadonlyArray<Candle>) {
+	const a = atr(m15, 14);
+	// Per New York date: index of the candles opening at 9:45, 15:15 and 15:45.
+	const at = new Map<string, { c0945?: number; c1515?: number; c1545?: number }>();
+	const days: string[] = [];
+	for (let i = 0; i < m15.length; i++) {
+		const k = nyClock((m15[i] as Candle).openTime);
+		if (k.weekday === "Sat" || k.weekday === "Sun") continue;
+		let d = at.get(k.date);
+		if (!d) {
+			d = {};
+			at.set(k.date, d);
+			days.push(k.date);
+		}
+		if (k.minute === 9 * 60 + 45) d.c0945 = i;
+		else if (k.minute === 15 * 60 + 15) d.c1515 = i;
+		else if (k.minute === 15 * 60 + 45) d.c1545 = i;
+	}
+	const sideAt = new Map<number, "long" | "short">();
+	for (let n = 1; n < days.length; n++) {
+		const prev = at.get(days[n - 1] as string);
+		const cur = at.get(days[n] as string);
+		if (prev?.c1545 === undefined || cur?.c0945 === undefined || cur.c1515 === undefined) continue;
+		if (cur.c1545 === undefined || cur.c1545 !== cur.c1515 + 2) continue;
+		const r = (m15[cur.c0945] as Candle).close - (m15[prev.c1545] as Candle).close;
+		if (r !== 0) sideAt.set(cur.c1515, r > 0 ? "long" : "short");
+	}
+	return (_p: Record<string, number>): Strategy => ({
+		name: "T20 intraday momentum (first half-hour -> last half-hour, NY session)",
+		maxBars: 2,
+		decide: (i) => {
+			const side = sideAt.get(i);
+			const v = a[i];
+			if (!side || v == null) return null;
+			const c = (m15[i] as Candle).close;
+			const stop = side === "long" ? c - 1.5 * v : c + 1.5 * v;
+			const target = side === "long" ? c + 15 * v : c - 15 * v;
+			return makeSignal(m15, i, side, stop, target, v, M15, "T20");
+		},
+	});
+}
