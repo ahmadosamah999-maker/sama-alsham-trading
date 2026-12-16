@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Candle } from "../../src/core/types";
 import {
 	ASK_TF_AR,
+	bigPictureLine,
 	candleAnalysis,
+	chaseWarning,
+	driverLines,
 	readCandle,
 	readMarket,
 	simpleAnalysis,
@@ -200,5 +203,87 @@ describe("simple analysis (the timeframe buttons)", () => {
 	it("needs enough candles", () => {
 		expect(simpleAnalysis("1h", down.slice(0, 30))).toContain("لا توجد شموع ساعة كافية");
 		expect(readMarket([])).toBeNull();
+	});
+});
+
+describe("lessons from the great traders: big picture, the day's driver, don't chase", () => {
+	const D = 86_400_000;
+	const T = Date.UTC(2026, 11, 15);
+	const daily = (closes: number[]) => pathCandles(closes, D, T - closes.length * D);
+
+	it("puts the price against its 200-day average (Paul Tudor Jones)", () => {
+		expect(bigPictureLine(undefined, 100)).toBeNull();
+		expect(bigPictureLine(daily(Array(150).fill(100)), 100)).toBeNull();
+		const flat = daily(Array(220).fill(100));
+		expect(bigPictureLine(flat, 110)).toBe(
+			"🧭 الصورة الكبيرة: 🟢 السعر فوق متوسط 200 يوم (100.00، +10.0%): السوق الكبير صاعد.",
+		);
+		expect(bigPictureLine(flat, 95)).toContain("🔴 السعر تحت متوسط 200 يوم (100.00، -5.0%)");
+	});
+
+	it("says what the dollar and the big news do today (Soros, Druckenmiller)", () => {
+		expect(driverLines({})).toEqual([]);
+		expect(driverLines({ usd: { changePct: 0.4, hours: 24 } })[0]).toContain(
+			"الدولار يقوى (+0.40% في 24 ساعة)",
+		);
+		expect(driverLines({ usd: { changePct: -0.3, hours: 24 } })[0]).toContain("الدولار يضعف");
+		expect(driverLines({ usd: { changePct: 0.05, hours: 24 } })[0]).toContain("الدولار مستقر");
+		const now = T;
+		expect(driverLines({ now, events: [{ title: "CPI", at: now + 20 * 60_000 }] })[0]).toContain(
+			"📅 خبر قوي بعد 20 دقيقة: CPI",
+		);
+		expect(
+			driverLines({
+				now,
+				events: [
+					{ title: "NFP", at: now - 1 },
+					{ title: "FOMC", at: now + 5 * 3_600_000 },
+				],
+			})[0],
+		).toContain("بعد 5 ساعة: FOMC");
+		expect(driverLines({ events: [{ title: "CPI", at: now + 1 }] })).toEqual([]);
+	});
+
+	it("warns not to chase a move that ran 3 ATR in six candles without a pause (Livermore)", () => {
+		const M = 15 * 60_000;
+		const run = pathCandles([100, 101, 102, 103, 104, 105, 107], M, T);
+		expect(chaseWarning(run, 2)).toContain("🏃 الحركة ممتدة: صعد 7.00$ (3.5 ATR)");
+		const drop = pathCandles([107, 106, 105, 104, 103, 102, 100], M, T);
+		expect(chaseWarning(drop, 2)).toContain("نزل 7.00$");
+		const paused = pathCandles([100, 101, 102, 103, 106, 105.5, 107], M, T);
+		expect(chaseWarning(paused, 2)).toBeNull();
+		expect(chaseWarning(run, 3)).toBeNull();
+		expect(chaseWarning(run.slice(0, 5), 1)).toBeNull();
+		expect(chaseWarning(run, 0)).toBeNull();
+	});
+
+	it("shows these lines in the simple analysis and the technical details", () => {
+		const M15 = 15 * 60_000;
+		const c = pathCandles(legs([100, 140], 120), M15, T);
+		const last = (c.at(-1) as Candle).close;
+		const context = {
+			daily: daily(Array(220).fill(120)),
+			usd: { changePct: -0.3, hours: 24 },
+			events: [{ title: "CPI", at: T + 200 * D }],
+			now: T,
+		};
+		const s = simpleAnalysis("15m", c, {}, {}, context);
+		expect(s).toContain("🧭 الصورة الكبيرة: 🟢");
+		expect(s).toContain("💵 محرّك اليوم: الدولار يضعف");
+		const atr = readMarket(c)?.atr as number;
+		const steep = [
+			...c.slice(0, -6),
+			...pathCandles(
+				Array.from({ length: 6 }, (_, k) => last + (k + 1) * atr),
+				M15,
+				(c.at(-6) as Candle).openTime,
+			),
+		];
+		const chase = simpleAnalysis("15m", steep, {}, {}, {});
+		expect(chase).toContain("🏃 الحركة ممتدة");
+		expect(chase).toContain("الحركة ممتدة: الدخول الآن مطاردة متأخرة.");
+		const d = candleAnalysis("15m", c, {}, context);
+		expect(d).toContain("🧭 الصورة الكبيرة");
+		expect(d).toContain("💵 محرّك اليوم");
 	});
 });

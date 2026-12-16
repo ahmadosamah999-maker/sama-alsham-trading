@@ -1,4 +1,5 @@
 import { candlePatternsAt } from "../analysis/candle-patterns";
+import type { UsdStrength } from "../analysis/extras";
 import { patternsAt, seriesOf } from "../analysis/pattern-stats";
 import { knownAt, zigzag } from "../analysis/zigzag";
 import * as fmt from "../app/format";
@@ -118,6 +119,7 @@ export function candleAnalysis(
 	tf: AskTf,
 	candles: ReadonlyArray<Candle>,
 	live: LiveCandle = {},
+	context: MarketContext = {},
 ): string {
 	const n = candles.length;
 	const c = candles[n - 1];
@@ -203,6 +205,11 @@ export function candleAnalysis(
 		...(hist === null ? [] : [`MACD ${hist > 0 ? "🟢 زخم صاعد" : "🔴 زخم هابط"}`]),
 		...(adx === null ? [] : [`ADX ${adx.toFixed(0)}: ${adx >= 25 ? "اتجاه قوي" : "اتجاه ضعيف"}`]),
 		...(bbText ? [`Bollinger: ${bbText}`] : []),
+		...[
+			bigPictureLine(context.daily, c.close),
+			...driverLines(context),
+			chaseWarning(candles, a),
+		].filter((x): x is string => x !== null),
 		"",
 		`🟥 أقرب مقاومة: ${highAbove ? p2(highAbove.price) : "لا قمة أعلى (السعر عند قمم جديدة)"}`,
 		`🟩 أقرب دعم: ${lowBelow ? p2(lowBelow.price) : "لا قاع أدنى (السعر عند قيعان جديدة)"}`,
@@ -354,6 +361,7 @@ export function simpleAnalysis(
 	candles: ReadonlyArray<Candle>,
 	live: LiveCandle = {},
 	system: SystemDecision = {},
+	context: MarketContext = {},
 ): string {
 	const m = readMarket(candles);
 	const c = candles.at(-1);
@@ -374,6 +382,9 @@ export function simpleAnalysis(
 	const decision = sig
 		? `${sig.side === "long" ? "🟢 شراء" : "🔴 بيع"} (إشارة النظام التجريبية على هذا الفريم)`
 		: "⏳ انتظار";
+	const chase = chaseWarning(candles, m.atr);
+	const big = bigPictureLine(context.daily, price);
+	const drivers = driverLines(context);
 	const why: string[] = [];
 	if (!sig) {
 		if (m.agreement === "تعارض المؤشرات") why.push("المؤشرات متعارضة.");
@@ -381,6 +392,7 @@ export function simpleAnalysis(
 		else if (weak) why.push("الاتجاه ضعيف.");
 		if (m.wide) why.push("التقلبات مرتفعة: آخر شمعة أكبر من ضعف المعتاد.");
 		if (oc) why.push("الشمعة الحالية لم تُغلق بعد، فحركتها غير مؤكدة.");
+		if (chase) why.push("الحركة ممتدة: الدخول الآن مطاردة متأخرة.");
 		if (system.reason) why.push(`قواعد النظام: ${system.reason}`);
 		if (!why.length) why.push("لا توجد فرصة تستوفي شروط النظام الآن.");
 	}
@@ -416,6 +428,8 @@ export function simpleAnalysis(
 		`📊 الاتجاه: ${trend}`,
 		`📉 القوة: ${m.strength ?? "غير محسوبة بعد"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
 		`⚖️ السيطرة: ${m.control.side === "up" ? "🟢" : m.control.side === "down" ? "🔴" : "⚪"} ${m.control.text}`,
+		...(big || drivers.length ? ["", ...(big ? [big] : []), ...drivers] : []),
+		...(chase ? ["", chase] : []),
 		"",
 		"🎯 <b>أهم المستويات</b>",
 		`• المقاومة: ${R === null ? "لا قمة أعلى، السعر عند قمم جديدة" : p2(R)}${dist(R)}`,
@@ -438,4 +452,67 @@ export function simpleAnalysis(
 			: `⏳ صالح حتى إغلاق الشمعة التالية ${fmt.esc(fmt.clock(nextClose))}.`,
 		"<i>للأرقام والمؤشرات: زر «🔍 التفاصيل الفنية». تحليل فقط، ليس توصية.</i>",
 	].join("\n");
+}
+
+/** What lies beyond the timeframe: the 200-day average, the dollar, and big news. */
+export interface MarketContext {
+	/** Closed daily candles (oldest first), for the 200-day average. */
+	readonly daily?: ReadonlyArray<Candle> | undefined;
+	readonly usd?: UsdStrength | null | undefined;
+	/** High-impact events still to come (title, time). */
+	readonly events?: ReadonlyArray<{ readonly title: string; readonly at: number }> | undefined;
+	readonly now?: number | undefined;
+}
+
+/** 🧭 The big picture (Paul Tudor Jones): price against its 200-day average. */
+export function bigPictureLine(
+	daily: ReadonlyArray<Candle> | undefined,
+	price: number,
+): string | null {
+	if (!daily || daily.length < 200) return null;
+	const avg = daily.slice(-200).reduce((s, c) => s + c.close, 0) / 200;
+	const pct = ((price - avg) / avg) * 100;
+	return price >= avg
+		? `🧭 الصورة الكبيرة: 🟢 السعر فوق متوسط 200 يوم (${p2(avg)}، +${pct.toFixed(1)}%): السوق الكبير صاعد.`
+		: `🧭 الصورة الكبيرة: 🔴 السعر تحت متوسط 200 يوم (${p2(avg)}، ${pct.toFixed(1)}%): السوق الكبير هابط.`;
+}
+
+/** 💵 What drives gold today (Soros, Druckenmiller): the dollar and the big news ahead. */
+export function driverLines(ctx: MarketContext): string[] {
+	const lines: string[] = [];
+	const u = ctx.usd;
+	if (u) {
+		const c = u.changePct;
+		const sign = `${c >= 0 ? "+" : ""}${c.toFixed(2)}% في ${u.hours} ساعة`;
+		lines.push(
+			c >= 0.15
+				? `💵 محرّك اليوم: الدولار يقوى (${sign}): ضغط على الذهب عادةً.`
+				: c <= -0.15
+					? `💵 محرّك اليوم: الدولار يضعف (${sign}): دعم للذهب عادةً.`
+					: `💵 محرّك اليوم: الدولار مستقر (${sign}).`,
+		);
+	}
+	const next =
+		ctx.now === undefined ? undefined : ctx.events?.find((e) => e.at > (ctx.now as number));
+	if (next && ctx.now !== undefined) {
+		const h = (next.at - ctx.now) / 3_600_000;
+		lines.push(
+			`📅 خبر قوي ${h < 1 ? `بعد ${Math.max(1, Math.round(h * 60))} دقيقة` : `بعد ${Math.round(h)} ساعة`}: ${fmt.esc(next.title)} (${fmt.esc(fmt.clock(next.at))}).`,
+		);
+	}
+	return lines;
+}
+
+/**
+ * 🏃 Don't chase (Livermore): six candles moved 3 ATR or more one way and the last three all
+ * went with it, without a pause. Returns the warning, or null.
+ */
+export function chaseWarning(candles: ReadonlyArray<Candle>, atr: number): string | null {
+	const n = candles.length;
+	if (n < 7 || !(atr > 0)) return null;
+	const move = (candles[n - 1] as Candle).close - (candles[n - 7] as Candle).close;
+	const last3 = candles.slice(-3);
+	const allWith = last3.every((c) => (move > 0 ? c.close > c.open : c.close < c.open));
+	if (Math.abs(move) < 3 * atr || !allWith) return null;
+	return `🏃 الحركة ممتدة: ${move > 0 ? "صعد" : "نزل"} ${p2(Math.abs(move))}$ (${(Math.abs(move) / atr).toFixed(1)} ATR) في 6 شموع بلا استراحة. لا تطارد: انتظر استراحة أو ارتداداً.`;
 }

@@ -387,6 +387,111 @@ function goldenAt(day, today5) {
   return null;
 }
 
+// src/analysis/extras.ts
+function divergences(pivots, rsi2, macdHist) {
+  const out = [];
+  const highs = pivots.filter((p) => p.kind === "high").slice(-2);
+  const lows = pivots.filter((p) => p.kind === "low").slice(-2);
+  const [h1, h2] = highs;
+  const [l1, l2] = lows;
+  for (const [on, series] of [
+    ["RSI", rsi2],
+    ["MACD", macdHist]
+  ]) {
+    if (h1 && h2 && h2.price > h1.price) {
+      const a = series[h1.index];
+      const b = series[h2.index];
+      if (a != null && b != null && b < a) out.push({ kind: "bearish", on });
+    }
+    if (l1 && l2 && l2.price < l1.price) {
+      const a = series[l1.index];
+      const b = series[l2.index];
+      if (a != null && b != null && b > a) out.push({ kind: "bullish", on });
+    }
+  }
+  return out;
+}
+var FIB_RATIOS = [0.382, 0.5, 0.618];
+function fibonacci(pivots, price) {
+  const [a, b] = pivots.slice(-2);
+  if (!a || !b) return null;
+  const up = b.price > a.price;
+  const size = Math.abs(b.price - a.price);
+  return {
+    from: a.price,
+    to: b.price,
+    up,
+    levels: FIB_RATIOS.map((ratio) => ({
+      ratio,
+      price: up ? b.price - ratio * size : b.price + ratio * size
+    })),
+    retraced: (up ? b.price - price : price - b.price) / size
+  };
+}
+function pivotPoints(prevDay) {
+  const { high: h, low: l, close: c } = prevDay;
+  const p = (h + l + c) / 3;
+  return { p, r1: 2 * p - l, s1: 2 * p - h, r2: p + (h - l), s2: p - (h - l) };
+}
+function sessionVwap(candles) {
+  const last = candles.at(-1);
+  if (!last) return null;
+  const dayStart = last.openTime - last.openTime % 864e5;
+  let pv = 0;
+  let v = 0;
+  for (let k = candles.length - 1; k >= 0; k--) {
+    const c = candles[k];
+    if (c.openTime < dayStart) break;
+    pv += (c.high + c.low + c.close) / 3 * c.volume;
+    v += c.volume;
+  }
+  return v > 0 ? pv / v : null;
+}
+function usdStrength(eurusd, usdjpy, hours = 24) {
+  const move = (c) => {
+    const now = c.at(-1);
+    const then = c.at(-1 - hours);
+    return now && then ? (now.close / then.close - 1) * 100 : null;
+  };
+  const e = move(eurusd);
+  const j = move(usdjpy);
+  if (e === null && j === null) return null;
+  const parts = [e === null ? null : -e, j].filter((x) => x !== null);
+  return { changePct: parts.reduce((s, x) => s + x, 0) / parts.length, hours };
+}
+function extrasLines(x, price) {
+  const lines = [];
+  for (const d of x.divergences)
+    lines.push(
+      d.kind === "bearish" ? `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0633\u0644\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0645\u0629 \u0633\u0639\u0631\u064A\u0629 \u0623\u0639\u0644\u0649 \u0628\u0632\u062E\u0645 \u0623\u0636\u0639\u0641 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0635\u0639\u0648\u062F)` : `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0625\u064A\u062C\u0627\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0627\u0639 \u0633\u0639\u0631\u064A \u0623\u062F\u0646\u0649 \u0628\u0632\u062E\u0645 \u0623\u0642\u0648\u0649 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0647\u0628\u0648\u0637)`
+    );
+  if (x.fib) {
+    const zone = x.fib.levels.map((l) => `${Math.round(l.ratio * 1e3) / 10}% ${l.price.toFixed(2)}`).join(" \xB7 ");
+    lines.push(
+      `\u0641\u064A\u0628\u0648\u0646\u0627\u062A\u0634\u064A \u0644\u0622\u062E\u0631 \u0645\u0648\u062C\u0629 ${x.fib.up ? "\u0635\u0627\u0639\u062F\u0629" : "\u0647\u0627\u0628\u0637\u0629"}: ${zone} \xB7 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0622\u0646 ${Math.round(x.fib.retraced * 100)}%`
+    );
+  }
+  if (x.pivots) {
+    const p = x.pivots;
+    lines.push(
+      `\u0627\u0644\u0628\u064A\u0641\u0648\u062A \u0627\u0644\u064A\u0648\u0645\u064A ${p.p.toFixed(2)} \xB7 \u0645\u0642\u0627\u0648\u0645\u0629 ${p.r1.toFixed(2)} / ${p.r2.toFixed(2)} \xB7 \u062F\u0639\u0645 ${p.s1.toFixed(2)} / ${p.s2.toFixed(2)} \xB7 \u0627\u0644\u0633\u0639\u0631 ${price >= p.p ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} \u0627\u0644\u0628\u064A\u0641\u0648\u062A`
+    );
+  }
+  if (x.vwap !== null)
+    lines.push(
+      `VWAP \u0627\u0644\u064A\u0648\u0645 ${x.vwap.toFixed(2)}: \u0627\u0644\u0633\u0639\u0631 ${price >= x.vwap ? "\u0641\u0648\u0642\u0647 (\u0627\u0644\u0645\u0634\u062A\u0631\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)" : "\u062A\u062D\u062A\u0647 (\u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)"}`
+    );
+  if (x.usd) {
+    const c = x.usd.changePct;
+    const word = Math.abs(c) < 0.1 ? "\u0645\u0633\u062A\u0642\u0631" : c > 0 ? "\u064A\u0642\u0648\u0649" : "\u064A\u0636\u0639\u0641";
+    const effect = Math.abs(c) < 0.1 ? "\u0644\u0627 \u0636\u063A\u0637 \u0648\u0627\u0636\u062D \u0645\u0646\u0647" : c > 0 ? "\u0636\u063A\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0633\u0641\u0644" : "\u062F\u0639\u0645 \u0644\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0639\u0644\u0649";
+    lines.push(
+      `\u{1F4B5} \u0627\u0644\u062F\u0648\u0644\u0627\u0631 ${word} (${c >= 0 ? "+" : ""}${c.toFixed(2)}% \u0641\u064A ${x.usd.hours} \u0633\u0627\u0639\u0629): ${effect}`
+    );
+  }
+  return lines;
+}
+
 // src/core/types.ts
 var INTERVALS = {
   "1m": 6e4,
@@ -1633,7 +1738,7 @@ function openCandle(last, live) {
     price: live.price
   };
 }
-function candleAnalysis(tf, candles, live = {}) {
+function candleAnalysis(tf, candles, live = {}, context = {}) {
   const n = candles.length;
   const c = candles[n - 1];
   if (!c || n < 60) return `\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 ${ASK_TF_AR[tf]} \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644.`;
@@ -1695,6 +1800,11 @@ function candleAnalysis(tf, candles, live = {}) {
     ...hist === null ? [] : [`MACD ${hist > 0 ? "\u{1F7E2} \u0632\u062E\u0645 \u0635\u0627\u0639\u062F" : "\u{1F534} \u0632\u062E\u0645 \u0647\u0627\u0628\u0637"}`],
     ...adx === null ? [] : [`ADX ${adx.toFixed(0)}: ${adx >= 25 ? "\u0627\u062A\u062C\u0627\u0647 \u0642\u0648\u064A" : "\u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641"}`],
     ...bbText ? [`Bollinger: ${bbText}`] : [],
+    ...[
+      bigPictureLine(context.daily, c.close),
+      ...driverLines(context),
+      chaseWarning(candles, a)
+    ].filter((x) => x !== null),
     "",
     `\u{1F7E5} \u0623\u0642\u0631\u0628 \u0645\u0642\u0627\u0648\u0645\u0629: ${highAbove ? p2(highAbove.price) : "\u0644\u0627 \u0642\u0645\u0629 \u0623\u0639\u0644\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629)"}`,
     `\u{1F7E9} \u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${lowBelow ? p2(lowBelow.price) : "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629)"}`,
@@ -1782,7 +1892,7 @@ function readMarket(candles) {
   };
 }
 var DIR_AR = { up: "\u{1F7E2} \u0635\u0627\u0639\u062F", down: "\u{1F534} \u0647\u0627\u0628\u0637", flat: "\u26AA \u0639\u0631\u0636\u064A" };
-function simpleAnalysis(tf, candles, live = {}, system = {}) {
+function simpleAnalysis(tf, candles, live = {}, system = {}, context = {}) {
   const m = readMarket(candles);
   const c = candles.at(-1);
   if (!m || !c) return `\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 ${ASK_TF_AR[tf]} \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644.`;
@@ -1795,6 +1905,9 @@ function simpleAnalysis(tf, candles, live = {}, system = {}) {
   const trend = m.dir === "flat" ? "\u26AA \u0639\u0631\u0636\u064A: \u0627\u0644\u0633\u0639\u0631 \u0628\u064A\u0646 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0627\u062A\u060C \u0628\u0644\u0627 \u0627\u062A\u062C\u0627\u0647 \u0648\u0627\u0636\u062D." : `${DIR_AR[m.dir]}${weak ? " \u0645\u0628\u062F\u0626\u064A\u0627\u064B" : ""}.`;
   const sig = system.signal;
   const decision = sig ? `${sig.side === "long" ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} (\u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0645)` : "\u23F3 \u0627\u0646\u062A\u0638\u0627\u0631";
+  const chase = chaseWarning(candles, m.atr);
+  const big = bigPictureLine(context.daily, price);
+  const drivers = driverLines(context);
   const why = [];
   if (!sig) {
     if (m.agreement === "\u062A\u0639\u0627\u0631\u0636 \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A") why.push("\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0645\u062A\u0639\u0627\u0631\u0636\u0629.");
@@ -1802,6 +1915,7 @@ function simpleAnalysis(tf, candles, live = {}, system = {}) {
     else if (weak) why.push("\u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641.");
     if (m.wide) why.push("\u0627\u0644\u062A\u0642\u0644\u0628\u0627\u062A \u0645\u0631\u062A\u0641\u0639\u0629: \u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0636\u0639\u0641 \u0627\u0644\u0645\u0639\u062A\u0627\u062F.");
     if (oc) why.push("\u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0644\u0645 \u062A\u064F\u063A\u0644\u0642 \u0628\u0639\u062F\u060C \u0641\u062D\u0631\u0643\u062A\u0647\u0627 \u063A\u064A\u0631 \u0645\u0624\u0643\u062F\u0629.");
+    if (chase) why.push("\u0627\u0644\u062D\u0631\u0643\u0629 \u0645\u0645\u062A\u062F\u0629: \u0627\u0644\u062F\u062E\u0648\u0644 \u0627\u0644\u0622\u0646 \u0645\u0637\u0627\u0631\u062F\u0629 \u0645\u062A\u0623\u062E\u0631\u0629.");
     if (system.reason) why.push(`\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0646\u0638\u0627\u0645: ${system.reason}`);
     if (!why.length) why.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0641\u0631\u0635\u0629 \u062A\u0633\u062A\u0648\u0641\u064A \u0634\u0631\u0648\u0637 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u0622\u0646.");
   }
@@ -1827,6 +1941,8 @@ function simpleAnalysis(tf, candles, live = {}, system = {}) {
     `\u{1F4CA} \u0627\u0644\u0627\u062A\u062C\u0627\u0647: ${trend}`,
     `\u{1F4C9} \u0627\u0644\u0642\u0648\u0629: ${m.strength ?? "\u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0628\u0629 \u0628\u0639\u062F"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
     `\u2696\uFE0F \u0627\u0644\u0633\u064A\u0637\u0631\u0629: ${m.control.side === "up" ? "\u{1F7E2}" : m.control.side === "down" ? "\u{1F534}" : "\u26AA"} ${m.control.text}`,
+    ...big || drivers.length ? ["", ...big ? [big] : [], ...drivers] : [],
+    ...chase ? ["", chase] : [],
     "",
     "\u{1F3AF} <b>\u0623\u0647\u0645 \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A</b>",
     `\u2022 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629: ${R === null ? "\u0644\u0627 \u0642\u0645\u0629 \u0623\u0639\u0644\u0649\u060C \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629" : p2(R)}${dist(R)}`,
@@ -1845,6 +1961,40 @@ function simpleAnalysis(tf, candles, live = {}, system = {}) {
     oc ? `\u23F3 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0645\u0641\u062A\u0648\u062D\u0629: \u062D\u0631\u0643\u062A\u0647\u0627 \u063A\u064A\u0631 \u0645\u0624\u0643\u062F\u0629. \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642\u0647\u0627 ${esc(clock(nextClose))}.` : `\u23F3 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 ${esc(clock(nextClose))}.`,
     "<i>\u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A: \u0632\u0631 \xAB\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629\xBB. \u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629.</i>"
   ].join("\n");
+}
+function bigPictureLine(daily, price) {
+  if (!daily || daily.length < 200) return null;
+  const avg = daily.slice(-200).reduce((s, c) => s + c.close, 0) / 200;
+  const pct = (price - avg) / avg * 100;
+  return price >= avg ? `\u{1F9ED} \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0643\u0628\u064A\u0631\u0629: \u{1F7E2} \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 \u0645\u062A\u0648\u0633\u0637 200 \u064A\u0648\u0645 (${p2(avg)}\u060C +${pct.toFixed(1)}%): \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0643\u0628\u064A\u0631 \u0635\u0627\u0639\u062F.` : `\u{1F9ED} \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0643\u0628\u064A\u0631\u0629: \u{1F534} \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A \u0645\u062A\u0648\u0633\u0637 200 \u064A\u0648\u0645 (${p2(avg)}\u060C ${pct.toFixed(1)}%): \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0643\u0628\u064A\u0631 \u0647\u0627\u0628\u0637.`;
+}
+function driverLines(ctx) {
+  const lines = [];
+  const u = ctx.usd;
+  if (u) {
+    const c = u.changePct;
+    const sign = `${c >= 0 ? "+" : ""}${c.toFixed(2)}% \u0641\u064A ${u.hours} \u0633\u0627\u0639\u0629`;
+    lines.push(
+      c >= 0.15 ? `\u{1F4B5} \u0645\u062D\u0631\u0651\u0643 \u0627\u0644\u064A\u0648\u0645: \u0627\u0644\u062F\u0648\u0644\u0627\u0631 \u064A\u0642\u0648\u0649 (${sign}): \u0636\u063A\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 \u0639\u0627\u062F\u0629\u064B.` : c <= -0.15 ? `\u{1F4B5} \u0645\u062D\u0631\u0651\u0643 \u0627\u0644\u064A\u0648\u0645: \u0627\u0644\u062F\u0648\u0644\u0627\u0631 \u064A\u0636\u0639\u0641 (${sign}): \u062F\u0639\u0645 \u0644\u0644\u0630\u0647\u0628 \u0639\u0627\u062F\u0629\u064B.` : `\u{1F4B5} \u0645\u062D\u0631\u0651\u0643 \u0627\u0644\u064A\u0648\u0645: \u0627\u0644\u062F\u0648\u0644\u0627\u0631 \u0645\u0633\u062A\u0642\u0631 (${sign}).`
+    );
+  }
+  const next = ctx.now === void 0 ? void 0 : ctx.events?.find((e) => e.at > ctx.now);
+  if (next && ctx.now !== void 0) {
+    const h = (next.at - ctx.now) / 36e5;
+    lines.push(
+      `\u{1F4C5} \u062E\u0628\u0631 \u0642\u0648\u064A ${h < 1 ? `\u0628\u0639\u062F ${Math.max(1, Math.round(h * 60))} \u062F\u0642\u064A\u0642\u0629` : `\u0628\u0639\u062F ${Math.round(h)} \u0633\u0627\u0639\u0629`}: ${esc(next.title)} (${esc(clock(next.at))}).`
+    );
+  }
+  return lines;
+}
+function chaseWarning(candles, atr2) {
+  const n = candles.length;
+  if (n < 7 || !(atr2 > 0)) return null;
+  const move = candles[n - 1].close - candles[n - 7].close;
+  const last3 = candles.slice(-3);
+  const allWith = last3.every((c) => move > 0 ? c.close > c.open : c.close < c.open);
+  if (Math.abs(move) < 3 * atr2 || !allWith) return null;
+  return `\u{1F3C3} \u0627\u0644\u062D\u0631\u0643\u0629 \u0645\u0645\u062A\u062F\u0629: ${move > 0 ? "\u0635\u0639\u062F" : "\u0646\u0632\u0644"} ${p2(Math.abs(move))}$ (${(Math.abs(move) / atr2).toFixed(1)} ATR) \u0641\u064A 6 \u0634\u0645\u0648\u0639 \u0628\u0644\u0627 \u0627\u0633\u062A\u0631\u0627\u062D\u0629. \u0644\u0627 \u062A\u0637\u0627\u0631\u062F: \u0627\u0646\u062A\u0638\u0631 \u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0623\u0648 \u0627\u0631\u062A\u062F\u0627\u062F\u0627\u064B.`;
 }
 
 // src/server/commands.ts
@@ -2965,111 +3115,6 @@ function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
       return { side: "short", rule: "prev_day" };
   }
   return null;
-}
-
-// src/analysis/extras.ts
-function divergences(pivots, rsi2, macdHist) {
-  const out = [];
-  const highs = pivots.filter((p) => p.kind === "high").slice(-2);
-  const lows = pivots.filter((p) => p.kind === "low").slice(-2);
-  const [h1, h2] = highs;
-  const [l1, l2] = lows;
-  for (const [on, series] of [
-    ["RSI", rsi2],
-    ["MACD", macdHist]
-  ]) {
-    if (h1 && h2 && h2.price > h1.price) {
-      const a = series[h1.index];
-      const b = series[h2.index];
-      if (a != null && b != null && b < a) out.push({ kind: "bearish", on });
-    }
-    if (l1 && l2 && l2.price < l1.price) {
-      const a = series[l1.index];
-      const b = series[l2.index];
-      if (a != null && b != null && b > a) out.push({ kind: "bullish", on });
-    }
-  }
-  return out;
-}
-var FIB_RATIOS = [0.382, 0.5, 0.618];
-function fibonacci(pivots, price) {
-  const [a, b] = pivots.slice(-2);
-  if (!a || !b) return null;
-  const up = b.price > a.price;
-  const size = Math.abs(b.price - a.price);
-  return {
-    from: a.price,
-    to: b.price,
-    up,
-    levels: FIB_RATIOS.map((ratio) => ({
-      ratio,
-      price: up ? b.price - ratio * size : b.price + ratio * size
-    })),
-    retraced: (up ? b.price - price : price - b.price) / size
-  };
-}
-function pivotPoints(prevDay) {
-  const { high: h, low: l, close: c } = prevDay;
-  const p = (h + l + c) / 3;
-  return { p, r1: 2 * p - l, s1: 2 * p - h, r2: p + (h - l), s2: p - (h - l) };
-}
-function sessionVwap(candles) {
-  const last = candles.at(-1);
-  if (!last) return null;
-  const dayStart = last.openTime - last.openTime % 864e5;
-  let pv = 0;
-  let v = 0;
-  for (let k = candles.length - 1; k >= 0; k--) {
-    const c = candles[k];
-    if (c.openTime < dayStart) break;
-    pv += (c.high + c.low + c.close) / 3 * c.volume;
-    v += c.volume;
-  }
-  return v > 0 ? pv / v : null;
-}
-function usdStrength(eurusd, usdjpy, hours = 24) {
-  const move = (c) => {
-    const now = c.at(-1);
-    const then = c.at(-1 - hours);
-    return now && then ? (now.close / then.close - 1) * 100 : null;
-  };
-  const e = move(eurusd);
-  const j = move(usdjpy);
-  if (e === null && j === null) return null;
-  const parts = [e === null ? null : -e, j].filter((x) => x !== null);
-  return { changePct: parts.reduce((s, x) => s + x, 0) / parts.length, hours };
-}
-function extrasLines(x, price) {
-  const lines = [];
-  for (const d of x.divergences)
-    lines.push(
-      d.kind === "bearish" ? `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0633\u0644\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0645\u0629 \u0633\u0639\u0631\u064A\u0629 \u0623\u0639\u0644\u0649 \u0628\u0632\u062E\u0645 \u0623\u0636\u0639\u0641 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0635\u0639\u0648\u062F)` : `\u26A0\uFE0F \u062F\u0627\u064A\u0641\u0631\u062C\u0646\u0633 \u0625\u064A\u062C\u0627\u0628\u064A \u0639\u0644\u0649 ${d.on}: \u0642\u0627\u0639 \u0633\u0639\u0631\u064A \u0623\u062F\u0646\u0649 \u0628\u0632\u062E\u0645 \u0623\u0642\u0648\u0649 (\u0642\u062F \u064A\u0636\u0639\u0641 \u0627\u0644\u0647\u0628\u0648\u0637)`
-    );
-  if (x.fib) {
-    const zone = x.fib.levels.map((l) => `${Math.round(l.ratio * 1e3) / 10}% ${l.price.toFixed(2)}`).join(" \xB7 ");
-    lines.push(
-      `\u0641\u064A\u0628\u0648\u0646\u0627\u062A\u0634\u064A \u0644\u0622\u062E\u0631 \u0645\u0648\u062C\u0629 ${x.fib.up ? "\u0635\u0627\u0639\u062F\u0629" : "\u0647\u0627\u0628\u0637\u0629"}: ${zone} \xB7 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0622\u0646 ${Math.round(x.fib.retraced * 100)}%`
-    );
-  }
-  if (x.pivots) {
-    const p = x.pivots;
-    lines.push(
-      `\u0627\u0644\u0628\u064A\u0641\u0648\u062A \u0627\u0644\u064A\u0648\u0645\u064A ${p.p.toFixed(2)} \xB7 \u0645\u0642\u0627\u0648\u0645\u0629 ${p.r1.toFixed(2)} / ${p.r2.toFixed(2)} \xB7 \u062F\u0639\u0645 ${p.s1.toFixed(2)} / ${p.s2.toFixed(2)} \xB7 \u0627\u0644\u0633\u0639\u0631 ${price >= p.p ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} \u0627\u0644\u0628\u064A\u0641\u0648\u062A`
-    );
-  }
-  if (x.vwap !== null)
-    lines.push(
-      `VWAP \u0627\u0644\u064A\u0648\u0645 ${x.vwap.toFixed(2)}: \u0627\u0644\u0633\u0639\u0631 ${price >= x.vwap ? "\u0641\u0648\u0642\u0647 (\u0627\u0644\u0645\u0634\u062A\u0631\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)" : "\u062A\u062D\u062A\u0647 (\u0627\u0644\u0628\u0627\u0626\u0639\u0648\u0646 \u0645\u0633\u064A\u0637\u0631\u0648\u0646)"}`
-    );
-  if (x.usd) {
-    const c = x.usd.changePct;
-    const word = Math.abs(c) < 0.1 ? "\u0645\u0633\u062A\u0642\u0631" : c > 0 ? "\u064A\u0642\u0648\u0649" : "\u064A\u0636\u0639\u0641";
-    const effect = Math.abs(c) < 0.1 ? "\u0644\u0627 \u0636\u063A\u0637 \u0648\u0627\u0636\u062D \u0645\u0646\u0647" : c > 0 ? "\u0636\u063A\u0637 \u0639\u0644\u0649 \u0627\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0633\u0641\u0644" : "\u062F\u0639\u0645 \u0644\u0644\u0630\u0647\u0628 \u0644\u0644\u0623\u0639\u0644\u0649";
-    lines.push(
-      `\u{1F4B5} \u0627\u0644\u062F\u0648\u0644\u0627\u0631 ${word} (${c >= 0 ? "+" : ""}${c.toFixed(2)}% \u0641\u064A ${x.usd.hours} \u0633\u0627\u0639\u0629): ${effect}`
-    );
-  }
-  return lines;
 }
 
 // src/analysis/quality.ts
@@ -4751,7 +4796,19 @@ Deno.serve(async (req) => {
         sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now)
       };
       const candles = closedCandles(raw, now);
-      reply = out.detail ? candleAnalysis(tf, candles, liveCandle) : simpleAnalysis(tf, candles, liveCandle, systemDecision(parseState(row2.state), tf));
+      const context = {
+        daily: closedCandles(await readCandles("1d", 260), now),
+        usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+        events: upcomingEvents(now, 1),
+        now
+      };
+      reply = out.detail ? candleAnalysis(tf, candles, liveCandle, context) : simpleAnalysis(
+        tf,
+        candles,
+        liveCandle,
+        systemDecision(parseState(row2.state), tf),
+        context
+      );
     }
     await send(reply, KEYBOARD);
     if (token && await claimKey("menu:3"))

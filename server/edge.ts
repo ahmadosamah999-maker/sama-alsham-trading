@@ -13,7 +13,9 @@
  */
 
 import { to30m } from "../src/analysis/day";
+import { usdStrength } from "../src/analysis/extras";
 import { CONTEXT_TFS } from "../src/analysis/market-report";
+import { upcomingEvents } from "../src/analysis/news";
 import { closedCandles } from "../src/core/candles";
 import type { Candle, Interval } from "../src/core/types";
 import {
@@ -221,9 +223,22 @@ Deno.serve(async (req) => {
 				sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now),
 			};
 			const candles = closedCandles(raw, now);
+			// Beyond the timeframe: the 200-day average, the dollar, the big news ahead.
+			const context = {
+				daily: closedCandles(await readCandles("1d", 260), now),
+				usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+				events: upcomingEvents(now, 1),
+				now,
+			};
 			reply = out.detail
-				? candleAnalysis(tf, candles, liveCandle)
-				: simpleAnalysis(tf, candles, liveCandle, systemDecision(parseState(row.state), tf));
+				? candleAnalysis(tf, candles, liveCandle, context)
+				: simpleAnalysis(
+						tf,
+						candles,
+						liveCandle,
+						systemDecision(parseState(row.state), tf),
+						context,
+					);
 		}
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
