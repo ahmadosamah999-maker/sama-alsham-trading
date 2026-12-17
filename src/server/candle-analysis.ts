@@ -187,6 +187,7 @@ export function candleAnalysis(
 					? "تحت الحد السفلي (اندفاع قوي أو تشبع)"
 					: "داخل النطاق";
 	return [
+		...summaryBox(tf, candles, live.price ?? c.close, context),
 		`🔍 <b>التفاصيل الفنية</b> · ⏱ ${ASK_TF_AR[tf]}`,
 		"",
 		...nowLines,
@@ -247,6 +248,11 @@ export interface MarketRead {
 	readonly reasons: ReadonlyArray<string>;
 	readonly resistance: number | null;
 	readonly support: number | null;
+	/** The next level beyond each (the target once it breaks), or null. */
+	readonly resistance2: number | null;
+	readonly support2: number | null;
+	/** How often a candle stayed within the previous close ± ATR (last 500), and on how many. */
+	readonly rangeHit: { readonly pct: number; readonly n: number } | null;
 	readonly wide: boolean;
 }
 
@@ -332,6 +338,27 @@ export function readMarket(candles: ReadonlyArray<Candle>): MarketRead | null {
 	const pivots = knownAt(zigzag(candles), n - 1);
 	const highAbove = [...pivots].reverse().find((p) => p.kind === "high" && p.price > c.close);
 	const lowBelow = [...pivots].reverse().find((p) => p.kind === "low" && p.price < c.close);
+	const beyondHigh = highAbove
+		? pivots
+				.filter((p) => p.kind === "high" && p.price > highAbove.price)
+				.sort((x, y) => x.price - y.price)[0]
+		: undefined;
+	const beyondLow = lowBelow
+		? pivots
+				.filter((p) => p.kind === "low" && p.price < lowBelow.price)
+				.sort((x, y) => y.price - x.price)[0]
+		: undefined;
+	// Measured on these very candles: did the next candle stay within close ± ATR?
+	let inside = 0;
+	let tested = 0;
+	// ATR(14) exists from candle 15 on, so every step from there has a width.
+	for (let k = Math.max(15, n - 500); k < n; k++) {
+		const prev = candles[k - 1] as Candle;
+		const cur = candles[k] as Candle;
+		const w = series.atr[k - 1] as number;
+		tested++;
+		if (cur.high <= prev.close + w && cur.low >= prev.close - w) inside++;
+	}
 	return {
 		close: c.close,
 		atr: a,
@@ -344,6 +371,9 @@ export function readMarket(candles: ReadonlyArray<Candle>): MarketRead | null {
 		reasons,
 		resistance: highAbove?.price ?? null,
 		support: lowBelow?.price ?? null,
+		resistance2: beyondHigh?.price ?? null,
+		support2: beyondLow?.price ?? null,
+		rangeHit: tested ? { pct: Math.round((100 * inside) / tested), n: tested } : null,
 		wide: c.high - c.low >= 2 * a,
 	};
 }
@@ -422,6 +452,7 @@ export function simpleAnalysis(
 			: ` (على بُعد ${p2(Math.abs(x - price))}$، ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
 	const v = m.votes;
 	return [
+		...summaryBox(tf, candles, price, context),
 		`🥇 <b>تحليل الذهب GOLD</b> · ⏱ ${ASK_TF_AR[tf]}`,
 		"",
 		`💰 السعر ${oc ? "الآن" : "عند الإغلاق"}: <code>${p2(price)}</code> · ${fmt.esc(fmt.clock(at))}`,
@@ -515,4 +546,62 @@ export function chaseWarning(candles: ReadonlyArray<Candle>, atr: number): strin
 	const allWith = last3.every((c) => (move > 0 ? c.close > c.open : c.close < c.open));
 	if (Math.abs(move) < 3 * atr || !allWith) return null;
 	return `🏃 الحركة ممتدة: ${move > 0 ? "صعد" : "نزل"} ${p2(Math.abs(move))}$ (${(Math.abs(move) / atr).toFixed(1)} ATR) في 6 شموع بلا استراحة. لا تطارد: انتظر استراحة أو ارتداداً.`;
+}
+
+/**
+ * 🧭 The summary box at the top of an analysis: the market now (up, down or sideways, and
+ * how strong), the price that turns it up or down and the next level after it, the range the
+ * next candle usually stays in (with how often it really did, measured on these candles), and
+ * a warning for big news or a stretched move. It describes the market now; it does not
+ * predict the next candle (on the broker's own candles its colour is a coin toss).
+ */
+export function summaryBox(
+	tf: AskTf,
+	candles: ReadonlyArray<Candle>,
+	price: number,
+	context: MarketContext = {},
+): string[] {
+	const m = readMarket(candles);
+	if (!m) return [];
+	const head =
+		m.dir === "up"
+			? "🟢 <b>السوق الآن: صاعد</b>"
+			: m.dir === "down"
+				? "🔴 <b>السوق الآن: نازل</b>"
+				: `⚪ <b>السوق الآن: عرضي</b>${m.agreement.startsWith("ميل") ? ` · ${m.agreement === "ميل صعودي" ? "يميل للصعود" : "يميل للنزول"}` : ""}`;
+	const strength = m.strength
+		? ` · قوة ${m.strength === "قوي" ? "قوية" : m.strength === "متوسط" ? "متوسطة" : "ضعيفة"}`
+		: "";
+	const up =
+		m.resistance === null
+			? `📈 السعر عند قمم جديدة: الصعود مستمر ما دام فوق ${p2(price - m.atr)}`
+			: `📈 فوق ${p2(m.resistance)} ← صعود نحو ${p2(m.resistance2 ?? m.resistance + m.atr)}`;
+	const down =
+		m.support === null
+			? `📉 السعر عند قيعان جديدة: النزول مستمر ما دام تحت ${p2(price + m.atr)}`
+			: `📉 تحت ${p2(m.support)} ← نزول نحو ${p2(m.support2 ?? m.support - m.atr)}`;
+	const warn: string[] = [];
+	const next =
+		context.now === undefined
+			? undefined
+			: context.events?.find((e) => e.at > (context.now as number));
+	if (next && context.now !== undefined && next.at - context.now <= 4 * 3_600_000) {
+		const h = (next.at - context.now) / 3_600_000;
+		warn.push(
+			`⚠️ خبر قوي ${h < 1 ? `بعد ${Math.max(1, Math.round(h * 60))} دقيقة` : `بعد ${Math.round(h)} ساعة`}: ${fmt.esc(next.title)}`,
+		);
+	}
+	if (chaseWarning(candles, m.atr)) warn.push("⚠️ الحركة ممتدة: لا تطارد");
+	return [
+		`🧭 <b>الخلاصة · ${ASK_TF_AR[tf]}</b>`,
+		"━━━━━━━━━━━━",
+		`${head}${strength}`,
+		m.dir === "down" ? down : up,
+		m.dir === "down" ? up : down,
+		`📏 الشمعة القادمة غالباً بين ${p2(price - m.atr)} و${p2(price + m.atr)} (الحركة المعتادة ±${p2(m.atr)}$)${m.rangeHit ? `\n   بقيت داخل هذا النطاق في ${m.rangeHit.pct}% من آخر ${m.rangeHit.n} شمعة` : ""}`,
+		...warn,
+		"━━━━━━━━━━━━",
+		"<i>الميل يصف السوق الآن، ولا يضمن الشمعة القادمة.</i>",
+		"",
+	];
 }

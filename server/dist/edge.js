@@ -1793,6 +1793,7 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
   }
   const bbText = up === null || lo === null ? null : c.close >= up ? "\u0641\u0648\u0642 \u0627\u0644\u062D\u062F \u0627\u0644\u0639\u0644\u0648\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : c.close <= lo ? "\u062A\u062D\u062A \u0627\u0644\u062D\u062F \u0627\u0644\u0633\u0641\u0644\u064A (\u0627\u0646\u062F\u0641\u0627\u0639 \u0642\u0648\u064A \u0623\u0648 \u062A\u0634\u0628\u0639)" : "\u062F\u0627\u062E\u0644 \u0627\u0644\u0646\u0637\u0627\u0642";
   return [
+    ...summaryBox(tf, candles, live.price ?? c.close, context),
     `\u{1F50D} <b>\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629</b> \xB7 \u23F1 ${ASK_TF_AR[tf]}`,
     "",
     ...nowLines,
@@ -1885,6 +1886,17 @@ function readMarket(candles) {
   const pivots = knownAt(zigzag(candles), n - 1);
   const highAbove = [...pivots].reverse().find((p) => p.kind === "high" && p.price > c.close);
   const lowBelow = [...pivots].reverse().find((p) => p.kind === "low" && p.price < c.close);
+  const beyondHigh = highAbove ? pivots.filter((p) => p.kind === "high" && p.price > highAbove.price).sort((x, y) => x.price - y.price)[0] : void 0;
+  const beyondLow = lowBelow ? pivots.filter((p) => p.kind === "low" && p.price < lowBelow.price).sort((x, y) => y.price - x.price)[0] : void 0;
+  let inside = 0;
+  let tested = 0;
+  for (let k = Math.max(15, n - 500); k < n; k++) {
+    const prev = candles[k - 1];
+    const cur = candles[k];
+    const w = series.atr[k - 1];
+    tested++;
+    if (cur.high <= prev.close + w && cur.low >= prev.close - w) inside++;
+  }
   return {
     close: c.close,
     atr: a,
@@ -1897,6 +1909,9 @@ function readMarket(candles) {
     reasons,
     resistance: highAbove?.price ?? null,
     support: lowBelow?.price ?? null,
+    resistance2: beyondHigh?.price ?? null,
+    support2: beyondLow?.price ?? null,
+    rangeHit: tested ? { pct: Math.round(100 * inside / tested), n: tested } : null,
     wide: c.high - c.low >= 2 * a
   };
 }
@@ -1944,6 +1959,7 @@ function simpleAnalysis(tf, candles, live = {}, system = {}, context = {}) {
   const dist = (x) => x === null ? "" : ` (\u0639\u0644\u0649 \u0628\u064F\u0639\u062F ${p2(Math.abs(x - price))}$\u060C ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
   const v = m.votes;
   return [
+    ...summaryBox(tf, candles, price, context),
     `\u{1F947} <b>\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 GOLD</b> \xB7 \u23F1 ${ASK_TF_AR[tf]}`,
     "",
     `\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 ${oc ? "\u0627\u0644\u0622\u0646" : "\u0639\u0646\u062F \u0627\u0644\u0625\u063A\u0644\u0627\u0642"}: <code>${p2(price)}</code> \xB7 ${esc(clock(at2))}`,
@@ -2004,6 +2020,36 @@ function chaseWarning(candles, atr2) {
   const allWith = last3.every((c) => move > 0 ? c.close > c.open : c.close < c.open);
   if (Math.abs(move) < 3 * atr2 || !allWith) return null;
   return `\u{1F3C3} \u0627\u0644\u062D\u0631\u0643\u0629 \u0645\u0645\u062A\u062F\u0629: ${move > 0 ? "\u0635\u0639\u062F" : "\u0646\u0632\u0644"} ${p2(Math.abs(move))}$ (${(Math.abs(move) / atr2).toFixed(1)} ATR) \u0641\u064A 6 \u0634\u0645\u0648\u0639 \u0628\u0644\u0627 \u0627\u0633\u062A\u0631\u0627\u062D\u0629. \u0644\u0627 \u062A\u0637\u0627\u0631\u062F: \u0627\u0646\u062A\u0638\u0631 \u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0623\u0648 \u0627\u0631\u062A\u062F\u0627\u062F\u0627\u064B.`;
+}
+function summaryBox(tf, candles, price, context = {}) {
+  const m = readMarket(candles);
+  if (!m) return [];
+  const head = m.dir === "up" ? "\u{1F7E2} <b>\u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646: \u0635\u0627\u0639\u062F</b>" : m.dir === "down" ? "\u{1F534} <b>\u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646: \u0646\u0627\u0632\u0644</b>" : `\u26AA <b>\u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646: \u0639\u0631\u0636\u064A</b>${m.agreement.startsWith("\u0645\u064A\u0644") ? ` \xB7 ${m.agreement === "\u0645\u064A\u0644 \u0635\u0639\u0648\u062F\u064A" ? "\u064A\u0645\u064A\u0644 \u0644\u0644\u0635\u0639\u0648\u062F" : "\u064A\u0645\u064A\u0644 \u0644\u0644\u0646\u0632\u0648\u0644"}` : ""}`;
+  const strength = m.strength ? ` \xB7 \u0642\u0648\u0629 ${m.strength === "\u0642\u0648\u064A" ? "\u0642\u0648\u064A\u0629" : m.strength === "\u0645\u062A\u0648\u0633\u0637" ? "\u0645\u062A\u0648\u0633\u0637\u0629" : "\u0636\u0639\u064A\u0641\u0629"}` : "";
+  const up = m.resistance === null ? `\u{1F4C8} \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629: \u0627\u0644\u0635\u0639\u0648\u062F \u0645\u0633\u062A\u0645\u0631 \u0645\u0627 \u062F\u0627\u0645 \u0641\u0648\u0642 ${p2(price - m.atr)}` : `\u{1F4C8} \u0641\u0648\u0642 ${p2(m.resistance)} \u2190 \u0635\u0639\u0648\u062F \u0646\u062D\u0648 ${p2(m.resistance2 ?? m.resistance + m.atr)}`;
+  const down = m.support === null ? `\u{1F4C9} \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629: \u0627\u0644\u0646\u0632\u0648\u0644 \u0645\u0633\u062A\u0645\u0631 \u0645\u0627 \u062F\u0627\u0645 \u062A\u062D\u062A ${p2(price + m.atr)}` : `\u{1F4C9} \u062A\u062D\u062A ${p2(m.support)} \u2190 \u0646\u0632\u0648\u0644 \u0646\u062D\u0648 ${p2(m.support2 ?? m.support - m.atr)}`;
+  const warn = [];
+  const next = context.now === void 0 ? void 0 : context.events?.find((e) => e.at > context.now);
+  if (next && context.now !== void 0 && next.at - context.now <= 4 * 36e5) {
+    const h = (next.at - context.now) / 36e5;
+    warn.push(
+      `\u26A0\uFE0F \u062E\u0628\u0631 \u0642\u0648\u064A ${h < 1 ? `\u0628\u0639\u062F ${Math.max(1, Math.round(h * 60))} \u062F\u0642\u064A\u0642\u0629` : `\u0628\u0639\u062F ${Math.round(h)} \u0633\u0627\u0639\u0629`}: ${esc(next.title)}`
+    );
+  }
+  if (chaseWarning(candles, m.atr)) warn.push("\u26A0\uFE0F \u0627\u0644\u062D\u0631\u0643\u0629 \u0645\u0645\u062A\u062F\u0629: \u0644\u0627 \u062A\u0637\u0627\u0631\u062F");
+  return [
+    `\u{1F9ED} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629 \xB7 ${ASK_TF_AR[tf]}</b>`,
+    "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501",
+    `${head}${strength}`,
+    m.dir === "down" ? down : up,
+    m.dir === "down" ? up : down,
+    `\u{1F4CF} \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629 \u063A\u0627\u0644\u0628\u0627\u064B \u0628\u064A\u0646 ${p2(price - m.atr)} \u0648${p2(price + m.atr)} (\u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u0629 \xB1${p2(m.atr)}$)${m.rangeHit ? `
+   \u0628\u0642\u064A\u062A \u062F\u0627\u062E\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0637\u0627\u0642 \u0641\u064A ${m.rangeHit.pct}% \u0645\u0646 \u0622\u062E\u0631 ${m.rangeHit.n} \u0634\u0645\u0639\u0629` : ""}`,
+    ...warn,
+    "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501",
+    "<i>\u0627\u0644\u0645\u064A\u0644 \u064A\u0635\u0641 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646\u060C \u0648\u0644\u0627 \u064A\u0636\u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629.</i>",
+    ""
+  ];
 }
 
 // src/server/commands.ts

@@ -9,6 +9,7 @@ import {
 	readCandle,
 	readMarket,
 	simpleAnalysis,
+	summaryBox,
 } from "../../src/server/candle-analysis";
 import { legs, pathCandles, syntheticCandles } from "../fixtures/synthetic";
 
@@ -35,14 +36,23 @@ describe("readCandle", () => {
 	});
 });
 
+/** The lines after the 🧭 summary box (it ends with a blank line after its note). */
+const afterBox = (t: string) => {
+	const lines = t.split("\n");
+	const end = lines.findIndex((l) => l.startsWith("<i>الميل يصف السوق الآن"));
+	return end < 0 ? lines : lines.slice(end + 2);
+};
+
 describe("candleAnalysis", () => {
 	const up = pathCandles(legs([100, 130], 120), 15 * 60_000, Date.UTC(2026, 11, 15));
 	const down = pathCandles(legs([130, 100], 120), 15 * 60_000, Date.UTC(2026, 11, 15));
 
 	it("reads the last closed candle with its indicators, levels and a conclusion", () => {
 		const text = candleAnalysis("15m", up);
-		expect(text.split("\n")[0]).toBe("🔍 <b>التفاصيل الفنية</b> · ⏱ 15 دقيقة");
-		expect(text.split("\n")[2]).toContain("🕯 <b>آخر شمعة 15 دقيقة مغلقة</b>");
+		const body = afterBox(text);
+		expect(text.split("\n")[0]).toBe("🧭 <b>الخلاصة · 15 دقيقة</b>");
+		expect(body[0]).toBe("🔍 <b>التفاصيل الفنية</b> · ⏱ 15 دقيقة");
+		expect(body[2]).toContain("🕯 <b>آخر شمعة 15 دقيقة مغلقة</b>");
 		expect(text).toContain("🟢 خضراء");
 		expect(text).toContain("الاتجاه 🟢 صاعد");
 		expect(text).toContain("RSI");
@@ -81,7 +91,7 @@ describe("candleAnalysis", () => {
 			},
 		];
 		const text = candleAnalysis("15m", up, { price: 129.8, now: start + 11 * 60_000, sub });
-		const lines = text.split("\n").slice(2);
+		const lines = afterBox(text).slice(2);
 		expect(lines[0]).toContain("⏳ <b>شمعة 15 دقيقة الحالية</b>");
 		expect(lines[0]).toContain("مضى 11 د وبقي 4 د");
 		expect(lines[1]).toBe("الافتتاح 130.10 · السعر الآن <code>129.80</code>");
@@ -124,7 +134,7 @@ describe("simple analysis (the timeframe buttons)", () => {
 
 	it("gives the plain reading: price, direction, strength, control, levels, why", () => {
 		const t = simpleAnalysis("15m", down);
-		const lines = t.split("\n");
+		const lines = afterBox(t);
 		expect(lines[0]).toBe("🥇 <b>تحليل الذهب GOLD</b> · ⏱ 15 دقيقة");
 		expect(t).toContain("💰 السعر عند الإغلاق: <code>104.00</code>");
 		expect(t).toMatch(/📊 الاتجاه: (🔴 هابط|⚪ عرضي)/);
@@ -285,5 +295,93 @@ describe("lessons from the great traders: big picture, the day's driver, don't c
 		const d = candleAnalysis("15m", c, {}, context);
 		expect(d).toContain("🧭 الصورة الكبيرة");
 		expect(d).toContain("💵 محرّك اليوم");
+	});
+});
+
+describe("🧭 the summary box", () => {
+	const T = Date.UTC(2026, 11, 15);
+	const M15 = 15 * 60_000;
+
+	it("says up or down, the price that turns it and the next level, and the usual range", () => {
+		const down = pathCandles(legs([140, 120, 130, 105, 112, 100, 104], 20), M15, T);
+		const m = readMarket(down);
+		const box = summaryBox("5m", down, 104, {}).join("\n");
+		expect(box).toContain("🧭 <b>الخلاصة · 5 دقائق</b>");
+		expect(box).toMatch(
+			/(🔴 <b>السوق الآن: نازل<\/b>|⚪ <b>السوق الآن: عرضي<\/b>( · يميل لل(صعود|نزول))?|🟢 <b>السوق الآن: صاعد<\/b>) · قوة (قوية|متوسطة|ضعيفة)/,
+		);
+		expect(box).toContain(`📏 الشمعة القادمة غالباً بين ${(104 - (m?.atr as number)).toFixed(2)}`);
+		expect(box).toMatch(/بقيت داخل هذا النطاق في \d+% من آخر \d+ شمعة/);
+		expect(box).toContain("الميل يصف السوق الآن، ولا يضمن الشمعة القادمة.");
+		expect(m?.resistance2 === null || (m?.resistance2 as number) > (m?.resistance as number)).toBe(
+			true,
+		);
+	});
+
+	it("puts the side of the trend first, and says when price is at new highs or lows", () => {
+		const fall = pathCandles(legs([140, 100], 120), M15, T);
+		const f = summaryBox("15m", fall, 100).join("\n");
+		expect(f).toContain("🔴 <b>السوق الآن: نازل</b>");
+		expect(f.indexOf("📉")).toBeLessThan(f.indexOf("📈"));
+		expect(f).toContain("📉 السعر عند قيعان جديدة: النزول مستمر ما دام تحت");
+		const rise = pathCandles(legs([100, 140], 120), M15, T);
+		const r = summaryBox("15m", rise, 140).join("\n");
+		expect(r).toContain("🟢 <b>السوق الآن: صاعد</b>");
+		expect(r.indexOf("📈")).toBeLessThan(r.indexOf("📉"));
+		expect(r).toContain("📈 السعر عند قمم جديدة");
+		expect(summaryBox("15m", rise.slice(0, 20), 1)).toEqual([]);
+		// Sideways, but most indicators lean one way: said so.
+		const flat = pathCandles(
+			Array.from({ length: 160 }, (_, i) => 100 + Math.sin(i / 3) * 2),
+			M15,
+			T,
+		);
+		const k = Array.from({ length: 80 }, (_, j) => 80 + j).find((j) => {
+			const mm = readMarket(flat.slice(0, j));
+			return mm?.dir === "flat" && mm.agreement.startsWith("ميل");
+		});
+		if (k !== undefined)
+			expect(summaryBox("15m", flat.slice(0, k), 100).join("\n")).toMatch(
+				/عرضي<\/b> · يميل لل(صعود|نزول)/,
+			);
+		const k2 = Array.from({ length: 80 }, (_, j) => 80 + j).find((j) => {
+			const mm = readMarket(flat.slice(0, j));
+			return mm?.dir === "flat" && !mm.agreement.startsWith("ميل");
+		}) as number;
+		expect(summaryBox("15m", flat.slice(0, k2), 100).join("\n")).toContain(
+			"⚪ <b>السوق الآن: عرضي</b> ·",
+		);
+	});
+
+	it("warns of big news within four hours and of a stretched move", () => {
+		const rise = pathCandles(legs([100, 140], 120), M15, T);
+		const now = T;
+		const soon = summaryBox("15m", rise, 140, {
+			now,
+			events: [{ title: "CPI", at: now + 30 * 60_000 }],
+		}).join("\n");
+		expect(soon).toContain("⚠️ خبر قوي بعد 30 دقيقة: CPI");
+		const later = summaryBox("15m", rise, 140, {
+			now,
+			events: [{ title: "NFP", at: now + 3 * 3_600_000 }],
+		}).join("\n");
+		expect(later).toContain("بعد 3 ساعة: NFP");
+		expect(
+			summaryBox("15m", rise, 140, {
+				now,
+				events: [{ title: "FOMC", at: now + 9 * 3_600_000 }],
+			}).join("\n"),
+		).not.toContain("FOMC");
+		const atr = readMarket(rise)?.atr as number;
+		const last = (rise.at(-1) as Candle).close;
+		const steep = [
+			...rise.slice(0, -6),
+			...pathCandles(
+				Array.from({ length: 6 }, (_, k) => last + (k + 1) * atr),
+				M15,
+				(rise.at(-6) as Candle).openTime,
+			),
+		];
+		expect(summaryBox("15m", steep, last).join("\n")).toContain("⚠️ الحركة ممتدة: لا تطارد");
 	});
 });
