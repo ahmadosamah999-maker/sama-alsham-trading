@@ -61,7 +61,14 @@ import {
 } from "../data/source";
 import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
-import type { AskTf, SystemDecision } from "./candle-analysis";
+import {
+	type AskTf,
+	bigPictureLine,
+	chaseWarning,
+	driverLines,
+	readMarket,
+	type SystemDecision,
+} from "./candle-analysis";
 import { KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
 import {
@@ -69,6 +76,7 @@ import {
 	ideaResultText,
 	ideaText,
 	keepHeld,
+	newsWithin,
 	parseHeld,
 	weeklyDue,
 	weeklyReport,
@@ -117,6 +125,13 @@ export const FALLBACK_SPREAD = 0.35;
  * correction of batch 4). Stopped by the user's decision on 2026-12-15.
  */
 export const BREAKOUT_LIVE = false;
+
+/**
+ * Families sent to the user. 🟢 (the V1 rules: -0.05R on 15m in 2019-2022) and 🔥 (today's
+ * levels: never tested) are measured in the shadow only, until a family shows a positive
+ * expectancy on 300 shadow trades (review 2026-12-17; docs/DECISIONS.md 4.13).
+ */
+export const LIVE_TIERS: ReadonlyArray<"green" | "yellow" | "hot"> = ["yellow"];
 export const GREEN_TFS: ReadonlyArray<Timeframe> = ["15m"];
 
 /** Shadow trades kept (the oldest settled ones are dropped; open ones never). */
@@ -221,6 +236,7 @@ export function parseSettings(raw: unknown): UserSettings {
 	return {
 		balance: typeof s["balance"] === "string" ? s["balance"] : null,
 		...(lastTf ? { lastTf } : {}),
+		...(s["ideas"] === false ? { ideas: false } : {}),
 	};
 }
 
@@ -284,6 +300,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** Families sent to the user (default LIVE_TIERS). */
+	readonly liveTiers?: ReadonlyArray<"green" | "yellow" | "hot">;
 	/** Send breakout signals (default BREAKOUT_LIVE). */
 	readonly breakoutLive?: boolean;
 	/** Timeframes where 🟢 signals are sent (default GREEN_TFS). */
@@ -327,6 +345,8 @@ export function sendBlock(
 		readonly shockUntil: number;
 		readonly spread: number;
 		readonly events?: ReadonlyArray<EconEvent>;
+		/** Families sent to the user (default LIVE_TIERS); the others go to the shadow. */
+		readonly live?: ReadonlyArray<"green" | "yellow" | "hot">;
 	},
 ): string | null {
 	const sig = setup.signal;
@@ -338,7 +358,10 @@ export function sendBlock(
 	const guard = guardState(ctx.journal, ctx.now);
 	if (guard.active) return guard.rule;
 	if (at < ctx.shockUntil) return "shock";
-	return exposureBlock(ctx.journal, sig, ctx.now) ?? qualityBlock(sig, ctx.spread);
+	const block = exposureBlock(ctx.journal, sig, ctx.now) ?? qualityBlock(sig, ctx.spread);
+	if (block) return block;
+	// Passed every check, but its family has no proof yet: measured in the shadow, not sent.
+	return (ctx.live ?? LIVE_TIERS).includes(sig.tier ?? "green") ? null : "shadow";
 }
 
 /** Open time of the newest candle that has closed (with the grace period) at `now`. */
@@ -562,6 +585,8 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const newBars: Timeframe[] = [];
 	const snaps = new Map<Timeframe, Snapshot>();
 	let day: DayReport | null = null;
+	/** Lines under "gold today": the big picture, the news ahead, a don't-chase warning. */
+	let dayNotes: ReadonlyArray<string> = [];
 	let shockUntil = state.shockUntil;
 	const shocks: Shock[] = [];
 
@@ -655,7 +680,13 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const sig: Signal = setup.signal;
 			const icon = sig.tier === "yellow" ? "🟡" : sig.tier === "hot" ? "🔥" : "🟢";
 			const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
-			const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
+			const why = sendBlock(setup, tf, {
+				journal,
+				now,
+				shockUntil,
+				spread: 2 * costs.slippage,
+				...(deps.liveTiers ? { live: deps.liveTiers } : {}),
+			});
 			if (why) {
 				shadow = addSignal(shadow, { ...sig }, now, costs).map((e) =>
 					e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e,
@@ -715,12 +746,25 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 					(e.status === "open" ||
 						e.signal.issuedAt > idea.signal.issuedAt - PRACTICE.windowBars * step);
 				if (idea && !ideas.some(recent)) {
+					// Always recorded and settled; sent only when the user wants them, never just
+					// before high-impact news nor during a shock pause (review 2026-12-17).
+					const at = idea.signal.issuedAt + 1;
+					const quiet =
+						state.settings.ideas === false
+							? "off"
+							: blockingEvent(at, INTERVALS["15m"])
+								? "news"
+								: at < shockUntil
+									? "shock"
+									: "";
 					ideas = addSignal(ideas, idea.signal, now, costs).map((e) =>
 						e.id === entryId(idea.signal) && e.note === ""
-							? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}` }
+							? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}|${quiet}` }
 							: e,
 					);
-					log.push(`15m: 🧪 ${idea.kind} ${idea.signal.side}`);
+					log.push(
+						`15m: 🧪 ${idea.kind} ${idea.signal.side}${quiet ? ` (not sent: ${quiet})` : ""}`,
+					);
 				}
 			}
 			// The live filters that apply to every signal: weekend, daily break, news.
@@ -797,6 +841,16 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			c15: set["15m"] ?? [],
 			c1h: set["1h"] ?? [],
 		});
+		if (day) {
+			const c15 = set["15m"] ?? [];
+			const atr15 = readMarket(c15)?.atr;
+			dayNotes = [
+				bigPictureLine(set["1d"], day.price),
+				...driverLines({ events: upcomingEvents(now, 1), now }),
+				atr15 === undefined ? null : chaseWarning(c15, atr15),
+				...(reports["15m"]?.notes ?? []),
+			].filter((x): x is string => x !== null);
+		}
 		const five = snaps.get("5m");
 		if (day && five) {
 			const last5 = five.candles.at(-1) as Candle;
@@ -866,14 +920,14 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	// 🧪 Practice ideas and their results (virtual trades, never the journal).
 	for (const e of ideas) {
 		const key = `idea:${e.id}`;
-		if (e.status === "open" && e.signal.expiresAt > now)
-			await deliver(key, ideaText(e, blockingEvent(now, INTERVALS["15m"])?.title ?? null));
+		const quiet = (e.note.split("|")[2] ?? "") !== "";
+		if (e.status === "open" && e.signal.expiresAt > now && !quiet)
+			await deliver(key, ideaText(e, newsWithin(now, 2 * 3_600_000)));
 		if (e.status !== "open" && sent.includes(key))
 			await deliver(`idea-res:${e.id}`, ideaResultText(e));
 	}
 	// The day report at every 15-minute close (the 15m candle and the 5m one close together).
-	if (day && newBars.includes("15m"))
-		await deliver(`day:${day.at}`, dayText(day, reports["15m"]?.notes ?? []));
+	if (day && newBars.includes("15m")) await deliver(`day:${day.at}`, dayText(day, dayNotes));
 	const guard = guardState(journal, now);
 	if (guard.active)
 		await deliver(
@@ -935,7 +989,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			reports,
 			feedDownSince,
 			shockUntil,
-			day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
+			day: day ? { report: day, notes: dayNotes } : state.day,
 			held: keepHeld(state.held, held, now),
 			shadow: capJournal(shadow, MAX_SHADOW).kept,
 			ideas: capJournal(ideas, MAX_SHADOW).kept,

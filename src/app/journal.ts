@@ -139,7 +139,7 @@ const signalSchema = z.object({
 	tier: z.enum(["green", "yellow", "hot"]).optional(),
 	grade: z.enum(["A", "B", "C"]).optional(),
 	factors: z.array(z.object({ key: z.string(), text: z.string(), weight: z.number() })).optional(),
-	odds: z.object({ p: z.number(), n: z.number() }).optional(),
+	odds: z.object({ p: z.number(), n: z.number(), r: z.number().optional() }).optional(),
 	manage: z.object({ breakevenR: z.number(), trailAtr: z.number() }).optional(),
 	maxBars: z.number().int().positive().optional(),
 });

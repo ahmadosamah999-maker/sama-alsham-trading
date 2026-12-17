@@ -7,7 +7,7 @@ import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
-import { checkText, lotOf, signalsText, whyText } from "./insights";
+import { boardText, checkText, lotOf, signalsText, whyText } from "./insights";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -21,6 +21,8 @@ export interface UserSettings {
 	readonly balance: string | null;
 	/** The last timeframe analysed, for the «🔍 التفاصيل الفنية» button. */
 	readonly lastTf?: AskTf | undefined;
+	/** false: 🧪 practice ideas are still recorded but not sent (/ideas toggles). */
+	readonly ideas?: boolean | undefined;
 }
 
 export interface CommandContext {
@@ -89,6 +91,8 @@ export const MENU = [
 	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
 	{ command: "calc", description: "حاسبة اللوت والخسارة" },
 	{ command: "signals", description: "إشارات اليوم، والموقوفة وسببها" },
+	{ command: "ideas", description: "تشغيل أو إيقاف الاقتراحات التجريبية 🧪" },
+	{ command: "board", description: "لوحة أداء كل نوع من الإشارات" },
 	{ command: "detail", description: "التفاصيل الفنية لآخر فريم طلبته" },
 	{ command: "why", description: "لماذا لا توجد إشارة؟ الإشارات الموقوفة اليوم وسببها" },
 	{ command: "check", description: "افحص صفقة تنوي دخولها" },
@@ -114,6 +118,8 @@ export const HELP = [
 	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
 	"/signals — إشارات اليوم ونتائجها، والموقوفة وسببها",
+	"/ideas — تشغيل أو إيقاف رسائل الاقتراحات التجريبية 🧪",
+	"/board — لوحة أداء كل نوع: عدد الصفقات، متوسطها، وحكم الإيقاف",
 	"/detail — التفاصيل الفنية (المؤشرات وقيمها) لآخر فريم طلبته",
 	"/why — الإشارات التي أوقفها البرنامج اليوم، ولماذا",
 	"/check شراء 3670 3660 3690 — افحص صفقة تنوي دخولها (الاتجاه، المستويات، الأخبار، العائد)",
@@ -171,8 +177,20 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 			return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
 		case "/why":
 			return keep(whyText(ctx.state, ctx.now));
+		case "/ideas": {
+			const on = s.ideas === false;
+			const { ideas: _old, ...rest } = s;
+			return {
+				settings: on ? rest : { ...rest, ideas: false },
+				reply: on
+					? "🧪 الاقتراحات التجريبية <b>تعمل</b>: ستصلك عند الحركات الواضحة، إلا قبل خبر قوي أو بعد صدمة. للإيقاف: /ideas"
+					: "🧪 الاقتراحات التجريبية <b>موقوفة</b>: لن تصلك، لكنها تُسجَّل وتُقاس في التقرير الأسبوعي. للتشغيل: /ideas",
+			};
+		}
 		case "/signals":
 			return keep(signalsText(ctx.state, ctx.now));
+		case "/board":
+			return keep(boardText(ctx.state));
 		case "/detail":
 			return { settings: s, reply: "", analyze: s.lastTf ?? "15m", detail: true };
 		case "/check":
@@ -304,6 +322,10 @@ export function statusText(state: BotState, now: number, quote: BrokerQuote | nu
 		state.settings.balance === null
 			? "الرصيد: غير مضبوط (/balance)"
 			: `الرصيد: ${state.settings.balance}$`,
+		state.settings.ideas === false
+			? "🧪 الاقتراحات التجريبية: موقوفة (/ideas للتشغيل)"
+			: "🧪 الاقتراحات التجريبية: تعمل (/ideas للإيقاف)",
+		"⭐ 🟢 و🔥 تُقاس في الظل ولا تُرسل حتى تثبت؛ تصلك 🟡 فقط.",
 	);
 	if (!STRATEGY_STATUS.accepted)
 		lines.push("", "<i>الإشارات تجريبية حتى تجتاز القواعد اختبارات الدستور.</i>");

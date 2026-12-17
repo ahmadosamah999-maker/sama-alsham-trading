@@ -53,7 +53,9 @@ export interface Signal {
 	/** Time limit in candles, when it differs from the strategy parameters' maxBarsInTrade. */
 	readonly maxBars?: number | undefined;
 	/** Estimated chance of reaching the target first, and how many past trades it rests on. */
-	readonly odds?: { readonly p: number; readonly n: number } | undefined;
+	readonly odds?:
+		| { readonly p: number; readonly n: number; readonly r?: number | undefined }
+		| undefined;
 }
 
 export type Decision =

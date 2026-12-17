@@ -116,10 +116,16 @@ export function greenPriorOf(tf: Timeframe, strategy: string): PriorRow | null {
  */
 export function successOdds(
 	prior: PriorRow | null,
-	recent: { readonly trades: number; readonly wins: number } | undefined = undefined,
-): { readonly p: number; readonly n: number } | null {
+	recent:
+		| { readonly trades: number; readonly wins: number; readonly expectancyR?: number }
+		| undefined = undefined,
+): { readonly p: number; readonly n: number; readonly r: number } | null {
 	const n = (prior?.[0] ?? 0) + (recent?.trades ?? 0);
 	if (n === 0) return null;
 	const wins = (prior?.[1] ?? 0) + (recent?.wins ?? 0);
-	return { p: (wins + 1) / (n + 2), n };
+	// The average result per trade (R, after costs): what the record is really worth. The
+	// research years (2019-2022) and the broker's recent candles do not overlap.
+	const sumR =
+		(prior ? prior[0] * prior[2] : 0) + (recent ? recent.trades * (recent.expectancyR ?? 0) : 0);
+	return { p: (wins + 1) / (n + 2), n, r: sumR / n };
 }

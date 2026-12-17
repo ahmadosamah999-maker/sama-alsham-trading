@@ -5,8 +5,10 @@ import type { Signal } from "../../src/analysis/decide";
 import type { JournalEntry } from "../../src/app/journal";
 import { handleCommand } from "../../src/server/commands";
 import {
+	boardText,
 	CHECK_HELP,
 	checkText,
+	familyStats,
 	type HeldSignal,
 	heldReasonAr,
 	ideaLines,
@@ -15,8 +17,10 @@ import {
 	keepHeld,
 	lotOf,
 	MAX_HELD,
+	newsWithin,
 	parseHeld,
 	signalsText,
+	verdict,
 	weeklyDue,
 	weeklyReport,
 	whyText,
@@ -406,5 +410,105 @@ describe("🎯 today's signals", () => {
 		const empty = signalsText(state(), NOW);
 		expect(empty).toContain("لا إشارات رسمية اليوم.");
 		expect(empty).toContain("لا اقتراحات تجريبية اليوم.");
+	});
+});
+
+describe("🧪 ideas on and off", () => {
+	it("toggles the practice ideas, keeping the other settings", () => {
+		const s0 = state({ settings: { balance: "100" } });
+		const off = handleCommand("/ideas", { state: s0, now: NOW, quote: null });
+		expect(off.settings).toEqual({ balance: "100", ideas: false });
+		expect(off.reply).toContain("<b>موقوفة</b>");
+		const on = handleCommand("/ideas", {
+			state: state({ settings: off.settings }),
+			now: NOW,
+			quote: null,
+		});
+		expect(on.settings).toEqual({ balance: "100" });
+		expect(on.reply).toContain("<b>تعمل</b>");
+		expect(
+			handleCommand("/status", { state: state({ settings: off.settings }), now: NOW, quote: null })
+				.reply,
+		).toContain("الاقتراحات التجريبية: موقوفة");
+		expect(handleCommand("/status", { state: s0, now: NOW, quote: null }).reply).toContain(
+			"الاقتراحات التجريبية: تعمل",
+		);
+	});
+});
+
+describe("📋 the performance board and its kill rule", () => {
+	const rs = (values: number[], tier: Signal["tier"] = "yellow", note = "") =>
+		values.map((r, k) => ({
+			...entry(NOW - (values.length - k) * HOUR, r, tier),
+			id: `${tier}${note}${k}`,
+			note,
+		}));
+
+	it("measures each family: trades, mean with its 95% interval, PF and the worst fall", () => {
+		const s = familyStats(rs([1, -1, 2, -1, -1, 1]));
+		expect(s.n).toBe(6);
+		expect(s.mean).toBeCloseTo(1 / 6);
+		expect(s.pf).toBeCloseTo(4 / 3);
+		expect(s.maxDD).toBe(2);
+		expect(s.ci?.[0]).toBeLessThan(0);
+		expect(familyStats([])).toMatchObject({ n: 0, mean: 0, ci: null, pf: null, maxDD: 0 });
+		expect(familyStats(rs([1, 2])).pf).toBeNull();
+		// Open trades do not count.
+		expect(familyStats([...rs([1]), entry(NOW, null)]).n).toBe(1);
+	});
+
+	it("applies the rule written in advance", () => {
+		const f = (n: number, mean: number, lo: number, hi: number) => ({
+			n,
+			mean,
+			ci: [lo, hi] as const,
+			pf: 1,
+			maxDD: 0,
+		});
+		expect(verdict(f(10, -1, -2, 0))).toBe("⏳ عينة قليلة");
+		expect(verdict(f(50, -0.3, -0.5, -0.1))).toContain("❌");
+		expect(verdict(f(220, -0.02, -0.2, 0.15))).toContain("❌");
+		expect(verdict(f(320, 0.15, 0.02, 0.28))).toContain("✅");
+		expect(verdict(f(320, 0.05, -0.05, 0.15))).toBe("🔄 قيد القياس");
+		expect(verdict(f(100, 0.1, -0.1, 0.3))).toBe("🔄 قيد القياس");
+	});
+
+	it("lists every family, sent, shadow, held and practice", () => {
+		const many = Array.from({ length: 40 }, (_, k) => (k % 3 === 0 ? 1.5 : -1));
+		const s = state({
+			journal: rs([1, -1]),
+			shadow: [
+				...rs(many, "green", "shadow"),
+				...rs([-1], "hot", "shadow"),
+				...rs([1], "yellow", "grade (score 0)"),
+			],
+			ideas: [
+				{
+					...entry(NOW - HOUR, 1),
+					signal: { ...entry(NOW, 1).signal, strategyVersion: "practice-extreme" },
+				},
+			],
+		});
+		const t = boardText(s);
+		expect(t).toContain("<b>📨 🟡 الأنماط المرسلة</b>: 2 صفقة · متوسط +0.00R");
+		expect(t).toContain("📨 🟢🔥 أُرسلت قبل الظل: لا صفقات مغلقة بعد");
+		expect(t).toContain("<b>👻 🟢 القواعد الأصلية (ظل)</b>: 40 صفقة");
+		expect(t).toContain("<b>👻 🔥 مستويات اليوم (ظل)</b>: 1 صفقة · متوسط -1.00R · PF 0.00");
+		expect(t).toContain("<b>🚫 ما أوقفته البوابة</b>: 1 صفقة");
+		expect(t).toContain("🧪 حركة قوية: لا صفقات مغلقة بعد");
+		expect(t).toContain("<b>🧪 ارتداد من طرف اليوم</b>: 1 صفقة");
+		expect(t).toContain("القاعدة مكتوبة مسبقاً");
+		expect(handleCommand("/board", { state: s, now: NOW, quote: null }).reply).toBe(t);
+		expect(weeklyReport(s, NOW)).toContain("📋 <b>لوحة أداء الإشارات</b>");
+		expect(signalsText(s, NOW)).toContain("/board");
+	});
+});
+
+describe("small helpers", () => {
+	it("names the news ahead and the shadow reason", () => {
+		// The US CPI of 2026-12-10 is at 13:30 UTC.
+		expect(newsWithin(Date.UTC(2026, 11, 10, 12), 2 * HOUR)).toContain("CPI");
+		expect(newsWithin(Date.UTC(2026, 11, 10, 10), 2 * HOUR)).toBeNull();
+		expect(heldReasonAr("shadow")).toContain("تُقاس في الظل");
 	});
 });

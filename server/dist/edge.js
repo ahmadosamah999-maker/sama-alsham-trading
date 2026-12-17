@@ -872,13 +872,22 @@ function trendOf(tf, candles) {
   else if (c < s && f2 < s && sPrev - s > minSlope) trend = "down";
   return { tf, trend, strong: adx >= 25, adx };
 }
+var hourIn = (zone) => {
+  const f2 = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", hourCycle: "h23" });
+  return (ms) => Number(f2.format(new Date(ms)));
+};
+var londonHour = hourIn("Europe/London");
+var newYorkHour = hourIn("America/New_York");
 function sessionAt(utcMs) {
-  const h = new Date(utcMs).getUTCHours();
-  if (h < 7) return "asia";
-  if (h < 13) return "london";
-  if (h < 16) return "overlap";
-  if (h < 21) return "newyork";
-  return "late";
+  const lh = londonHour(utcMs);
+  const nh = newYorkHour(utcMs);
+  const inLondon = lh >= 8 && lh < 17;
+  const inNewYork = nh >= 8 && nh < 17;
+  if (inLondon && inNewYork) return "overlap";
+  if (inLondon) return "london";
+  if (inNewYork) return "newyork";
+  if (nh >= 17 && nh < 20) return "late";
+  return "asia";
 }
 var SESSION_AR = {
   asia: "\u0622\u0633\u064A\u0627 (\u0633\u064A\u0648\u0644\u0629 \u0623\u0642\u0644)",
@@ -1767,7 +1776,7 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
   const trend = dir === "up" ? "\u{1F7E2} \u0635\u0627\u0639\u062F: \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 EMA21 \u0648EMA50" : dir === "down" ? "\u{1F534} \u0647\u0627\u0628\u0637: \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A EMA21 \u0648EMA50" : "\u26AA \u0639\u0631\u0636\u064A: \u0627\u0644\u0633\u0639\u0631 \u0628\u064A\u0646 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0627\u062A";
   const withTrend = read.side === "buyers" && dir === "up" || read.side === "sellers" && dir === "down";
   const against = read.side === "buyers" && dir === "down" || read.side === "sellers" && dir === "up";
-  const verdict = withTrend ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0645\u0639 \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0623\u0631\u062C\u062D." : against ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0636\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0625\u0634\u0627\u0631\u0629 \u0627\u0646\u0639\u0643\u0627\u0633 \u0645\u062D\u062A\u0645\u0644\u0629\u060C \u062A\u062D\u062A\u0627\u062C \u062A\u0623\u0643\u064A\u062F\u0627\u064B \u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629." : "\u0644\u0627 \u0623\u0641\u0636\u0644\u064A\u0629 \u0648\u0627\u0636\u062D\u0629: \u0627\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629.";
+  const verdict2 = withTrend ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0645\u0639 \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0623\u0631\u062C\u062D." : against ? "\u0627\u0644\u0634\u0645\u0639\u0629 \u0636\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647: \u0625\u0634\u0627\u0631\u0629 \u0627\u0646\u0639\u0643\u0627\u0633 \u0645\u062D\u062A\u0645\u0644\u0629\u060C \u062A\u062D\u062A\u0627\u062C \u062A\u0623\u0643\u064A\u062F\u0627\u064B \u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629." : "\u0644\u0627 \u0623\u0641\u0636\u0644\u064A\u0629 \u0648\u0627\u0636\u062D\u0629: \u0627\u0646\u062A\u0638\u0631 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629.";
   const oc = openCandle(c, live);
   const nowLines = [];
   if (oc) {
@@ -1810,7 +1819,7 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
     `\u{1F7E9} \u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${lowBelow ? p2(lowBelow.price) : "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629)"}`,
     `\u0642\u0645\u0629 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0633\u0627\u0628\u0642\u0629 ${p2(candles[n - 2].high)} \xB7 \u0642\u0627\u0639\u0647\u0627 ${p2(candles[n - 2].low)}`,
     "",
-    `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict)}`
+    `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict2)}`
   ].join("\n");
 }
 function readMarket(candles) {
@@ -2456,6 +2465,7 @@ function heldReasonAr(why) {
   if (why === "market closing or closed") return "\u0627\u0644\u0633\u0648\u0642 \u064A\u063A\u0644\u0642 \u0623\u0648 \u0641\u064A \u0627\u0633\u062A\u0631\u0627\u062D\u062A\u0647 \u0627\u0644\u064A\u0648\u0645\u064A\u0629";
   if (why.startsWith("news ")) return `\u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${why.slice(5)}`;
   if (why === "shock") return "\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0642\u0628\u0644 \u0642\u0644\u064A\u0644: \u062A\u0648\u0642\u0641 \u0645\u0624\u0642\u062A";
+  if (why === "shadow") return "\u062A\u064F\u0642\u0627\u0633 \u0641\u064A \u0627\u0644\u0638\u0644: \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639 \u0644\u0645 \u064A\u062B\u0628\u062A \u0631\u0628\u062D\u0647 \u0628\u0639\u062F";
   if (why === "daily" || why === "weekly" || why === "drawdown") return "\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062D\u0633\u0627\u0628 \u0645\u0646 \u0627\u0644\u062E\u0633\u0627\u0626\u0631";
   return why;
 }
@@ -2577,8 +2587,8 @@ function checkText(args, state, now, spread) {
       lots.lt(0.01) ? `\u{1F9EE} \u0631\u0635\u064A\u062F\u0643 ${balance}$ \u0644\u0627 \u064A\u0643\u0641\u064A \u0644\u0623\u0635\u063A\u0631 \u062D\u062C\u0645 0.01 \u0644\u0648\u062A \u0628\u0645\u062E\u0627\u0637\u0631\u0629 1% \u0645\u0639 \u0647\u0630\u0627 \u0627\u0644\u0648\u0642\u0641.` : `\u{1F9EE} \u0627\u0644\u062D\u062C\u0645 \u0644\u0645\u062E\u0627\u0637\u0631\u0629 1% \u0645\u0646 ${balance}$: <b>${lots.toFixed(2)} \u0644\u0648\u062A</b> (\u0627\u0644\u062E\u0633\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u0648\u0642\u0641 ${lots.times(perLot).toFixed(2)}$)`
     );
   } else lines.push("", "\u{1F9EE} \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0628\u0640 <code>/balance 1000</code> \u0644\u064A\u0638\u0647\u0631 \u062D\u062C\u0645 \u0627\u0644\u0644\u0648\u062A.");
-  const verdict = bad.length === 0 ? "\u{1F7E2} \u0644\u0627 \u0645\u0648\u0627\u0646\u0639 \u0648\u0627\u0636\u062D\u0629 \u0641\u064A \u0627\u0644\u062A\u062D\u0644\u064A\u0644." : bad.length === 1 ? "\u26AA \u0635\u0641\u0642\u0629 \u0645\u0645\u0643\u0646\u0629 \u0645\u0639 \u062A\u062D\u0641\u0651\u0638: \u0627\u0646\u062A\u0628\u0647 \u0644\u0644\u0646\u0642\u0637\u0629 \u0627\u0644\u0645\u0639\u0644\u0651\u0645\u0629 \u274C." : "\u{1F534} \u0635\u0641\u0642\u0629 \u0636\u0639\u064A\u0641\u0629: \u0623\u0643\u062B\u0631 \u0645\u0646 \u0633\u0628\u0628 \u0636\u062F\u0647\u0627.";
-  lines.push("", `<b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629: ${verdict}</b>`, "<i>\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629. \u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643.</i>");
+  const verdict2 = bad.length === 0 ? "\u{1F7E2} \u0644\u0627 \u0645\u0648\u0627\u0646\u0639 \u0648\u0627\u0636\u062D\u0629 \u0641\u064A \u0627\u0644\u062A\u062D\u0644\u064A\u0644." : bad.length === 1 ? "\u26AA \u0635\u0641\u0642\u0629 \u0645\u0645\u0643\u0646\u0629 \u0645\u0639 \u062A\u062D\u0641\u0651\u0638: \u0627\u0646\u062A\u0628\u0647 \u0644\u0644\u0646\u0642\u0637\u0629 \u0627\u0644\u0645\u0639\u0644\u0651\u0645\u0629 \u274C." : "\u{1F534} \u0635\u0641\u0642\u0629 \u0636\u0639\u064A\u0641\u0629: \u0623\u0643\u062B\u0631 \u0645\u0646 \u0633\u0628\u0628 \u0636\u062F\u0647\u0627.";
+  lines.push("", `<b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629: ${verdict2}</b>`, "<i>\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629. \u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643.</i>");
   return lines.join("\n");
 }
 function weeklyDue(now) {
@@ -2637,8 +2647,13 @@ function weeklyReport(state, now) {
     ...ideaLines(state.ideas, from),
     "",
     all.length ? `\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: ${all.length} \u0635\u0641\u0642\u0629 \u0645\u063A\u0644\u0642\u0629 \xB7 \u0627\u0644\u0645\u062C\u0645\u0648\u0639 ${r(allSum)}.` : "\u0645\u0646\u0630 \u0627\u0644\u0628\u062F\u0627\u064A\u0629: \u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0628\u0639\u062F.",
+    "",
+    boardText(state),
     "<i>\u0646\u062D\u062A\u0627\u062C \u0639\u0634\u0631\u0627\u062A \u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0642\u0628\u0644 \u0623\u064A \u062D\u0643\u0645: \u0623\u0633\u0628\u0648\u0639 \u0648\u0627\u062D\u062F \u0644\u0627 \u064A\u062B\u0628\u062A \u0634\u064A\u0626\u0627\u064B.</i>"
   ].join("\n");
+}
+function newsWithin(now, ms) {
+  return upcomingEvents(now, 1).find((v) => v.at - now <= ms)?.title ?? null;
 }
 var ideaKind = (e) => e.signal.strategyVersion === "practice-extreme" ? "extreme" : "move";
 function ideaText(e, newsSoon) {
@@ -2710,8 +2725,74 @@ function signalsText(state, now) {
     "\u{1F9EA} <b>\u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645</b>",
     ...ideas.length ? ideas.map((e) => row2(e, "\u{1F9EA}")) : ["\u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
     "",
-    whyText(state, now)
+    whyText(state, now),
+    "",
+    "\u{1F4CB} \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639 \u0639\u0644\u0649 \u0627\u0644\u0645\u062F\u0649 \u0627\u0644\u0637\u0648\u064A\u0644: /board"
   ].join("\n");
+}
+function familyStats(entries) {
+  const rs = entries.filter((e) => settled(e) && e.r !== null).sort((a, b) => a.signal.issuedAt - b.signal.issuedAt).map((e) => e.r);
+  const n = rs.length;
+  const mean = n ? rs.reduce((s, r2) => s + r2, 0) / n : 0;
+  const sd = n > 1 ? Math.sqrt(rs.reduce((s, r2) => s + (r2 - mean) ** 2, 0) / (n - 1)) : 0;
+  const half = n > 1 ? 1.96 * sd / Math.sqrt(n) : 0;
+  const gain = rs.filter((r2) => r2 > 0).reduce((s, r2) => s + r2, 0);
+  const loss = -rs.filter((r2) => r2 < 0).reduce((s, r2) => s + r2, 0);
+  let sum = 0;
+  let peak = 0;
+  let maxDD = 0;
+  for (const r2 of rs) {
+    sum += r2;
+    peak = Math.max(peak, sum);
+    maxDD = Math.max(maxDD, peak - sum);
+  }
+  return {
+    n,
+    mean,
+    ci: n > 1 ? [mean - half, mean + half] : null,
+    pf: loss > 0 ? gain / loss : null,
+    maxDD
+  };
+}
+function verdict(s) {
+  if (s.n < 30) return "\u23F3 \u0639\u064A\u0646\u0629 \u0642\u0644\u064A\u0644\u0629";
+  if (s.ci !== null && s.ci[1] < 0 || s.n >= 200 && s.mean < 0) return "\u274C \u064A\u064F\u0642\u062A\u0631\u062D \u0625\u064A\u0642\u0627\u0641\u0647 \u0646\u0647\u0627\u0626\u064A\u0627\u064B";
+  if (s.n >= 300 && s.ci !== null && s.ci[0] > 0) return "\u2705 \u0645\u0631\u0634\u0651\u062D \u0644\u0644\u0625\u0631\u0633\u0627\u0644 (\u0628\u0642\u0631\u0627\u0631\u0643)";
+  return "\u{1F504} \u0642\u064A\u062F \u0627\u0644\u0642\u064A\u0627\u0633";
+}
+var tierOf = (e) => e.signal.tier ?? "green";
+function families(state) {
+  const passed = state.shadow.filter((e) => e.note === "shadow");
+  const held = state.shadow.filter((e) => e.note !== "shadow");
+  return [
+    ["\u{1F4E8} \u{1F7E1} \u0627\u0644\u0623\u0646\u0645\u0627\u0637 \u0627\u0644\u0645\u0631\u0633\u0644\u0629", state.journal.filter((e) => tierOf(e) === "yellow")],
+    ["\u{1F4E8} \u{1F7E2}\u{1F525} \u0623\u064F\u0631\u0633\u0644\u062A \u0642\u0628\u0644 \u0627\u0644\u0638\u0644", state.journal.filter((e) => tierOf(e) !== "yellow")],
+    ["\u{1F47B} \u{1F7E2} \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0623\u0635\u0644\u064A\u0629 (\u0638\u0644)", passed.filter((e) => tierOf(e) === "green")],
+    ["\u{1F47B} \u{1F525} \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u064A\u0648\u0645 (\u0638\u0644)", passed.filter((e) => tierOf(e) === "hot")],
+    ["\u{1F6AB} \u0645\u0627 \u0623\u0648\u0642\u0641\u062A\u0647 \u0627\u0644\u0628\u0648\u0627\u0628\u0629", held],
+    ["\u{1F9EA} \u062D\u0631\u0643\u0629 \u0642\u0648\u064A\u0629", state.ideas.filter((e) => ideaKind(e) === "move")],
+    ["\u{1F9EA} \u0627\u0631\u062A\u062F\u0627\u062F \u0645\u0646 \u0637\u0631\u0641 \u0627\u0644\u064A\u0648\u0645", state.ideas.filter((e) => ideaKind(e) === "extreme")]
+  ];
+}
+var sR = (x) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+function boardText(state) {
+  const lines = ["\u{1F4CB} <b>\u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A</b> (\u0627\u0644\u0635\u0641\u0642\u0627\u062A \u0627\u0644\u0645\u063A\u0644\u0642\u0629\u060C \u0628\u0639\u062F \u0627\u0644\u0633\u0628\u0631\u064A\u062F)", ""];
+  for (const [name, list] of families(state)) {
+    const s = familyStats(list);
+    if (s.n === 0) {
+      lines.push(`${name}: \u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0628\u0639\u062F`);
+      continue;
+    }
+    lines.push(
+      `<b>${name}</b>: ${s.n} \u0635\u0641\u0642\u0629 \xB7 \u0645\u062A\u0648\u0633\u0637 ${sR(s.mean)}${s.ci ? ` (\u0628\u064A\u0646 ${sR(s.ci[0])} \u0648${sR(s.ci[1])})` : ""} \xB7 PF ${s.pf === null ? "\u2014" : s.pf.toFixed(2)} \xB7 \u0623\u0633\u0648\u0623 \u062A\u0631\u0627\u062C\u0639 ${s.maxDD.toFixed(1)}R`,
+      `\u21B3 ${verdict(s)}`
+    );
+  }
+  lines.push(
+    "",
+    "<i>\u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0645\u0643\u062A\u0648\u0628\u0629 \u0645\u0633\u0628\u0642\u0627\u064B: \u0623\u0642\u0644 \u0645\u0646 30 \u0635\u0641\u0642\u0629 \u0644\u0627 \u062D\u0643\u0645. \u0646\u0648\u0639 \u064A\u0628\u0642\u0649 \u062E\u0627\u0633\u0631\u0627\u064B \u0628\u0639\u062F 200 \u0635\u0641\u0642\u0629\u060C \u0623\u0648 \u0645\u062C\u0627\u0644\u0647 \u0643\u0644\u0647 \u062A\u062D\u062A \u0627\u0644\u0635\u0641\u0631\u060C \u064A\u062A\u0648\u0642\u0641 \u0646\u0647\u0627\u0626\u064A\u0627\u064B. \u0646\u0648\u0639 \u064A\u062A\u062C\u0627\u0648\u0632 300 \u0635\u0641\u0642\u0629 \u0648\u0645\u062C\u0627\u0644\u0647 \u0643\u0644\u0647 \u0641\u0648\u0642 \u0627\u0644\u0635\u0641\u0631 \u064A\u064F\u0642\u062A\u0631\u062D \u0644\u0644\u0625\u0631\u0633\u0627\u0644\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643.</i>"
+  );
+  return lines.join("\n");
 }
 
 // src/server/commands.ts
@@ -2762,6 +2843,8 @@ var MENU = [
   { command: "price", description: "\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643" },
   { command: "calc", description: "\u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629" },
   { command: "signals", description: "\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627" },
+  { command: "ideas", description: "\u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}" },
+  { command: "board", description: "\u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639 \u0645\u0646 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A" },
   { command: "detail", description: "\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647" },
   { command: "why", description: "\u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629\u061F \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0627\u0644\u064A\u0648\u0645 \u0648\u0633\u0628\u0628\u0647\u0627" },
   { command: "check", description: "\u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627" },
@@ -2785,6 +2868,8 @@ var HELP = [
   "/calc 3697 3712 10000 1 \u2014 \u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629 (\u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0627\u0644\u0648\u0642\u0641\u060C \u0627\u0644\u0631\u0635\u064A\u062F\u060C \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629%)",
   "/balance 10000 \u2014 \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0644\u062A\u0633\u062A\u062E\u062F\u0645\u0647 \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
   "/signals \u2014 \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627",
+  "/ideas \u2014 \u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}",
+  "/board \u2014 \u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639: \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u0642\u0627\u062A\u060C \u0645\u062A\u0648\u0633\u0637\u0647\u0627\u060C \u0648\u062D\u0643\u0645 \u0627\u0644\u0625\u064A\u0642\u0627\u0641",
   "/detail \u2014 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 (\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627) \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647",
   "/why \u2014 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u064A \u0623\u0648\u0642\u0641\u0647\u0627 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0644\u0645\u0627\u0630\u0627",
   "/check \u0634\u0631\u0627\u0621 3670 3660 3690 \u2014 \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u0629 \u062A\u0646\u0648\u064A \u062F\u062E\u0648\u0644\u0647\u0627 (\u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0623\u062E\u0628\u0627\u0631\u060C \u0627\u0644\u0639\u0627\u0626\u062F)",
@@ -2833,8 +2918,18 @@ function handleCommand(text, ctx) {
       return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
     case "/why":
       return keep(whyText(ctx.state, ctx.now));
+    case "/ideas": {
+      const on = s.ideas === false;
+      const { ideas: _old, ...rest } = s;
+      return {
+        settings: on ? rest : { ...rest, ideas: false },
+        reply: on ? "\u{1F9EA} \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 <b>\u062A\u0639\u0645\u0644</b>: \u0633\u062A\u0635\u0644\u0643 \u0639\u0646\u062F \u0627\u0644\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0648\u0627\u0636\u062D\u0629\u060C \u0625\u0644\u0627 \u0642\u0628\u0644 \u062E\u0628\u0631 \u0642\u0648\u064A \u0623\u0648 \u0628\u0639\u062F \u0635\u062F\u0645\u0629. \u0644\u0644\u0625\u064A\u0642\u0627\u0641: /ideas" : "\u{1F9EA} \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 <b>\u0645\u0648\u0642\u0648\u0641\u0629</b>: \u0644\u0646 \u062A\u0635\u0644\u0643\u060C \u0644\u0643\u0646\u0647\u0627 \u062A\u064F\u0633\u062C\u064E\u0651\u0644 \u0648\u062A\u064F\u0642\u0627\u0633 \u0641\u064A \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u0623\u0633\u0628\u0648\u0639\u064A. \u0644\u0644\u062A\u0634\u063A\u064A\u0644: /ideas"
+      };
+    }
     case "/signals":
       return keep(signalsText(ctx.state, ctx.now));
+    case "/board":
+      return keep(boardText(ctx.state));
     case "/detail":
       return { settings: s, reply: "", analyze: s.lastTf ?? "15m", detail: true };
     case "/check":
@@ -2938,7 +3033,9 @@ function statusText(state, now, quote) {
     `\u0635\u0641\u0642\u0627\u062A \u0645\u0641\u062A\u0648\u062D\u0629: ${open} \xB7 \u0625\u0634\u0627\u0631\u0627\u062A \u0645\u0633\u062C\u0644\u0629: ${state.journal.length}`,
     guard.active ? `\u26D4\uFE0F \u0627\u0644\u062D\u0645\u0627\u064A\u0629: ${esc(guard.reason)}` : "\u0627\u0644\u062D\u0645\u0627\u064A\u0629: \u0644\u0627 \u0642\u064A\u0648\u062F.",
     events.length ? `\u062E\u0628\u0631 \u0642\u0648\u064A \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629: ${events.map((e) => esc(e.title)).join("\u060C ")}` : "\u0644\u0627 \u0623\u062E\u0628\u0627\u0631 \u0642\u0648\u064A\u0629 \u062E\u0644\u0627\u0644 24 \u0633\u0627\u0639\u0629.",
-    state.settings.balance === null ? "\u0627\u0644\u0631\u0635\u064A\u062F: \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 (/balance)" : `\u0627\u0644\u0631\u0635\u064A\u062F: ${state.settings.balance}$`
+    state.settings.balance === null ? "\u0627\u0644\u0631\u0635\u064A\u062F: \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 (/balance)" : `\u0627\u0644\u0631\u0635\u064A\u062F: ${state.settings.balance}$`,
+    state.settings.ideas === false ? "\u{1F9EA} \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629: \u0645\u0648\u0642\u0648\u0641\u0629 (/ideas \u0644\u0644\u062A\u0634\u063A\u064A\u0644)" : "\u{1F9EA} \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629: \u062A\u0639\u0645\u0644 (/ideas \u0644\u0644\u0625\u064A\u0642\u0627\u0641)",
+    "\u2B50 \u{1F7E2} \u0648\u{1F525} \u062A\u064F\u0642\u0627\u0633 \u0641\u064A \u0627\u0644\u0638\u0644 \u0648\u0644\u0627 \u062A\u064F\u0631\u0633\u0644 \u062D\u062A\u0649 \u062A\u062B\u0628\u062A\u061B \u062A\u0635\u0644\u0643 \u{1F7E1} \u0641\u0642\u0637."
   );
   if (!STRATEGY_STATUS.accepted)
     lines.push("", "<i>\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u062D\u062A\u0649 \u062A\u062C\u062A\u0627\u0632 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A \u0627\u0644\u062F\u0633\u062A\u0648\u0631.</i>");
@@ -3269,7 +3366,8 @@ function successOdds(prior, recent = void 0) {
   const n = (prior?.[0] ?? 0) + (recent?.trades ?? 0);
   if (n === 0) return null;
   const wins = (prior?.[1] ?? 0) + (recent?.wins ?? 0);
-  return { p: (wins + 1) / (n + 2), n };
+  const sumR = (prior ? prior[0] * prior[2] : 0) + (recent ? recent.trades * (recent.expectancyR ?? 0) : 0);
+  return { p: (wins + 1) / (n + 2), n, r: sumR / n };
 }
 
 // src/analysis/grade.ts
@@ -3631,7 +3729,7 @@ var signalSchema = z4.object({
   tier: z4.enum(["green", "yellow", "hot"]).optional(),
   grade: z4.enum(["A", "B", "C"]).optional(),
   factors: z4.array(z4.object({ key: z4.string(), text: z4.string(), weight: z4.number() })).optional(),
-  odds: z4.object({ p: z4.number(), n: z4.number() }).optional(),
+  odds: z4.object({ p: z4.number(), n: z4.number(), r: z4.number().optional() }).optional(),
   manage: z4.object({ breakevenR: z4.number(), trailAtr: z4.number() }).optional(),
   maxBars: z4.number().int().positive().optional()
 });
@@ -3927,7 +4025,7 @@ function signalMessage(m) {
   const cons = (s.factors ?? []).filter((f2) => f2.weight < 0);
   const notes = (s.factors ?? []).filter((f2) => f2.weight === 0);
   const rr = m.effectiveRR ?? s.rr;
-  const odds = s.odds ? `\u{1F4CA} \u0633\u062C\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639: <b>${Math.round(s.odds.p * 100)}%</b> \u0635\u0641\u0642\u0627\u062A \u0631\u0627\u0628\u062D\u0629 \u0645\u0646 ${s.odds.n} (\u0646\u0633\u0628\u0629 \u0645\u0627\u0636\u064A\u0629\u060C \u0644\u0627 \u0627\u062D\u062A\u0645\u0627\u0644 \u0645\u0636\u0645\u0648\u0646\u061B \u0627\u0644\u062A\u0639\u0627\u062F\u0644 \u064A\u062D\u062A\u0627\u062C ${Math.round(breakEven(rr) * 100)}%)` : `\u{1F4CA} \u0633\u062C\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639: \u0644\u0627 \u064A\u0648\u062C\u062F \u0628\u0639\u062F (\u0627\u0644\u062A\u0639\u0627\u062F\u0644 \u064A\u062D\u062A\u0627\u062C ${Math.round(breakEven(rr) * 100)}%)`;
+  const odds = s.odds?.r !== void 0 ? `\u{1F4CA} \u0633\u062C\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639: \u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0635\u0641\u0642\u0629 <b>${s.odds.r >= 0 ? "+" : ""}${s.odds.r.toFixed(2)}R</b> \u0639\u0644\u0649 ${s.odds.n} \u0635\u0641\u0642\u0629${s.odds.n < 300 ? " (\u0639\u064A\u0646\u0629 \u0635\u063A\u064A\u0631\u0629: \u0644\u0627 \u062A\u062B\u0628\u062A \u0634\u064A\u0626\u0627\u064B \u0628\u0639\u062F)" : ""}${s.odds.r < 0 ? " \xB7 \u26A0\uFE0F \u062E\u0627\u0633\u0631 \u0641\u064A \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631" : ""}` : s.odds ? `\u{1F4CA} \u0633\u062C\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639: ${s.odds.n} \u0635\u0641\u0642\u0629 \u0633\u0627\u0628\u0642\u0629\u060C \u0628\u0644\u0627 \u0645\u062A\u0648\u0633\u0637 \u0645\u062D\u0633\u0648\u0628` : `\u{1F4CA} \u0633\u062C\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0648\u0639: \u0644\u0627 \u064A\u0648\u062C\u062F \u0628\u0639\u062F (\u0627\u0644\u062A\u0639\u0627\u062F\u0644 \u064A\u062D\u062A\u0627\u062C ${Math.round(breakEven(rr) * 100)}% \u0635\u0641\u0642\u0627\u062A \u0631\u0627\u0628\u062D\u0629)`;
   const details = [
     `${escapeHtml(s.pattern ?? m.strategy)} \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`,
     `\u0627\u0644\u0639\u0627\u0626\u062F/\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 1:${s.rr.toFixed(2)} \u0645\u0646 \u0633\u0639\u0631 \u0627\u0644\u0625\u0634\u0627\u0631\u0629 \xB7 1:${rr.toFixed(2)} \u0645\u0646 \u0623\u0633\u0648\u0623 \u062F\u062E\u0648\u0644 \u0628\u0639\u062F \u0627\u0644\u0633\u0628\u0631\u064A\u062F`,
@@ -4013,6 +4111,7 @@ var CLOSE_GRACE_MS = 5e3;
 var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
 var BREAKOUT_LIVE = false;
+var LIVE_TIERS = ["yellow"];
 var GREEN_TFS = ["15m"];
 var MAX_SHADOW = 500;
 var MAX_JOURNAL = 1e3;
@@ -4061,7 +4160,8 @@ function parseSettings(raw) {
   const lastTf = tfs.find((t) => t === s["lastTf"]);
   return {
     balance: typeof s["balance"] === "string" ? s["balance"] : null,
-    ...lastTf ? { lastTf } : {}
+    ...lastTf ? { lastTf } : {},
+    ...s["ideas"] === false ? { ideas: false } : {}
   };
 }
 function parseState(raw) {
@@ -4111,7 +4211,9 @@ function sendBlock(setup, tf, ctx) {
   const guard = guardState(ctx.journal, ctx.now);
   if (guard.active) return guard.rule;
   if (at2 < ctx.shockUntil) return "shock";
-  return exposureBlock(ctx.journal, sig, ctx.now) ?? qualityBlock(sig, ctx.spread);
+  const block = exposureBlock(ctx.journal, sig, ctx.now) ?? qualityBlock(sig, ctx.spread);
+  if (block) return block;
+  return (ctx.live ?? LIVE_TIERS).includes(sig.tier ?? "green") ? null : "shadow";
 }
 function lastClosedOpen(now, step) {
   return Math.floor((now - CLOSE_GRACE_MS) / step) * step - step;
@@ -4286,6 +4388,7 @@ async function runOnce(input, deps) {
   const newBars = [];
   const snaps = /* @__PURE__ */ new Map();
   let day = null;
+  let dayNotes = [];
   let shockUntil = state.shockUntil;
   const shocks = [];
   const fresh = isQuoteFresh(quote, now);
@@ -4363,7 +4466,13 @@ async function runOnce(input, deps) {
       const sig = setup.signal;
       const icon = sig.tier === "yellow" ? "\u{1F7E1}" : sig.tier === "hot" ? "\u{1F525}" : "\u{1F7E2}";
       const tag = `${tf}: ${icon} ${sig.side} ${sig.grade ?? ""}`;
-      const why = sendBlock(setup, tf, { journal, now, shockUntil, spread: 2 * costs.slippage });
+      const why = sendBlock(setup, tf, {
+        journal,
+        now,
+        shockUntil,
+        spread: 2 * costs.slippage,
+        ...deps.liveTiers ? { live: deps.liveTiers } : {}
+      });
       if (why) {
         shadow = addSignal(shadow, { ...sig }, now, costs).map(
           (e) => e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e
@@ -4408,10 +4517,14 @@ async function runOnce(input, deps) {
         ) : null);
         const recent = (e) => e.signal.strategyVersion === idea?.signal.strategyVersion && e.signal.side === idea.signal.side && (e.status === "open" || e.signal.issuedAt > idea.signal.issuedAt - PRACTICE.windowBars * step);
         if (idea && !ideas.some(recent)) {
+          const at2 = idea.signal.issuedAt + 1;
+          const quiet2 = state.settings.ideas === false ? "off" : blockingEvent(at2, INTERVALS["15m"]) ? "news" : at2 < shockUntil ? "shock" : "";
           ideas = addSignal(ideas, idea.signal, now, costs).map(
-            (e) => e.id === entryId(idea.signal) && e.note === "" ? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}` } : e
+            (e) => e.id === entryId(idea.signal) && e.note === "" ? { ...e, note: `${idea.from.toFixed(2)}|${idea.move.toFixed(2)}|${quiet2}` } : e
           );
-          log.push(`15m: \u{1F9EA} ${idea.kind} ${idea.signal.side}`);
+          log.push(
+            `15m: \u{1F9EA} ${idea.kind} ${idea.signal.side}${quiet2 ? ` (not sent: ${quiet2})` : ""}`
+          );
         }
       }
       const quiet = !isWeekendWindow(last.closeTime + 1) && !isBrokerBreak(last.closeTime + 1) && blockingEvent(last.closeTime + 1, step) === null;
@@ -4481,6 +4594,16 @@ async function runOnce(input, deps) {
       c15: set["15m"] ?? [],
       c1h: set["1h"] ?? []
     });
+    if (day) {
+      const c15 = set["15m"] ?? [];
+      const atr15 = readMarket(c15)?.atr;
+      dayNotes = [
+        bigPictureLine(set["1d"], day.price),
+        ...driverLines({ events: upcomingEvents(now, 1), now }),
+        atr15 === void 0 ? null : chaseWarning(c15, atr15),
+        ...reports["15m"]?.notes ?? []
+      ].filter((x) => x !== null);
+    }
     const five = snaps.get("5m");
     if (day && five) {
       const last5 = five.candles.at(-1);
@@ -4541,13 +4664,13 @@ async function runOnce(input, deps) {
   }
   for (const e of ideas) {
     const key = `idea:${e.id}`;
-    if (e.status === "open" && e.signal.expiresAt > now)
-      await deliver(key, ideaText(e, blockingEvent(now, INTERVALS["15m"])?.title ?? null));
+    const quiet = (e.note.split("|")[2] ?? "") !== "";
+    if (e.status === "open" && e.signal.expiresAt > now && !quiet)
+      await deliver(key, ideaText(e, newsWithin(now, 2 * 36e5)));
     if (e.status !== "open" && sent.includes(key))
       await deliver(`idea-res:${e.id}`, ideaResultText(e));
   }
-  if (day && newBars.includes("15m"))
-    await deliver(`day:${day.at}`, dayText(day, reports["15m"]?.notes ?? []));
+  if (day && newBars.includes("15m")) await deliver(`day:${day.at}`, dayText(day, dayNotes));
   const guard = guardState(journal, now);
   if (guard.active)
     await deliver(
@@ -4600,7 +4723,7 @@ ${esc(guard.reason)}`
       reports,
       feedDownSince,
       shockUntil,
-      day: day ? { report: day, notes: reports["15m"]?.notes ?? [] } : state.day,
+      day: day ? { report: day, notes: dayNotes } : state.day,
       held: keepHeld(state.held, held, now),
       shadow: capJournal(shadow, MAX_SHADOW).kept,
       ideas: capJournal(ideas, MAX_SHADOW).kept
@@ -4811,7 +4934,7 @@ Deno.serve(async (req) => {
       );
     }
     await send(reply, KEYBOARD);
-    if (token && await claimKey("menu:3"))
+    if (token && await claimKey("menu:4"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
         method: "POST",
         headers: { "content-type": "application/json" },

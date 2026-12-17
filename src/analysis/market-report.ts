@@ -65,14 +65,28 @@ export type Volatility = "calm" | "normal" | "high";
 
 export type Session = "asia" | "london" | "overlap" | "newyork" | "late";
 
-/** Gold's trading sessions by UTC hour (London/New York overlap is the most liquid). */
+const hourIn = (zone: string) => {
+	const f = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", hourCycle: "h23" });
+	return (ms: number) => Number(f.format(new Date(ms)));
+};
+const londonHour = hourIn("Europe/London");
+const newYorkHour = hourIn("America/New_York");
+
+/**
+ * Gold's trading sessions by the real local time of London and New York, so summer time
+ * moves them (review 2026-12-17): each market 08:00-17:00 local, both together = overlap
+ * (the most liquid), New York 17:00-20:00 = late, the rest = Asia.
+ */
 export function sessionAt(utcMs: number): Session {
-	const h = new Date(utcMs).getUTCHours();
-	if (h < 7) return "asia";
-	if (h < 13) return "london";
-	if (h < 16) return "overlap";
-	if (h < 21) return "newyork";
-	return "late";
+	const lh = londonHour(utcMs);
+	const nh = newYorkHour(utcMs);
+	const inLondon = lh >= 8 && lh < 17;
+	const inNewYork = nh >= 8 && nh < 17;
+	if (inLondon && inNewYork) return "overlap";
+	if (inLondon) return "london";
+	if (inNewYork) return "newyork";
+	if (nh >= 17 && nh < 20) return "late";
+	return "asia";
 }
 
 export const SESSION_AR: Record<Session, string> = {

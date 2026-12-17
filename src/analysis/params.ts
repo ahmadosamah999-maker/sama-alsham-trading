@@ -58,14 +58,17 @@ export const PARAMS_V1: StrategyParams = {
 };
 
 /**
- * Number of rule sets x timeframes tested so far (constitution: count every try).
- * 1 parameter version (1.0.0) x 5 timeframes (1m, 5m, 10m, 15m, 1h).
- * Raise this whenever a new version or timeframe is tested.
+ * Every try counts (constitution). Today: the 20 pre-registered research trials of
+ * docs/RESEARCH.md (T1-T20; the batch-5 correction of T16/T17 was a rerun, not a trial),
+ * which already include the V1 rules per timeframe. Pattern families, grade thresholds and
+ * the untested 🔥/🧪 ideas are not trials yet: they are measured in the shadow first.
+ * Raise this whenever anything new is tested on the same data.
  */
-export const TRIALS_SO_FAR = 5;
+export const TRIALS_SO_FAR = 20;
 
 /**
- * Result of the last full evaluation on REAL Binance data (docs/DECISIONS.md, 2026-12-14).
+ * Result of the last full evaluation (docs/DECISIONS.md, docs/RESEARCH.md): no rule set has
+ * passed the constitution's checks on gold.
  * While `accepted` is false every signal is labelled experimental, on the page and in Telegram.
  * Only a new evaluation that passes every check may set it to true.
  */

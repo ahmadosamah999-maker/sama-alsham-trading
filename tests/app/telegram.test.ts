@@ -72,7 +72,26 @@ describe("messages", () => {
 			expires: "الاثنين 16:00",
 		});
 		expect(text.split("\n")[0]).toBe("🧪 <b>إشارة تجريبية: 🟢 شراء الذهب</b>");
-		expect(text).toContain("📊 سجل هذا النوع: لا يوجد بعد (التعادل يحتاج 33%)");
+		expect(text).toContain("📊 سجل هذا النوع: لا يوجد بعد (التعادل يحتاج 33% صفقات رابحة)");
+		const withR = (odds: { p: number; n: number; r?: number }) =>
+			signalMessage({
+				signal: { ...SIG, odds },
+				timeframe: "ساعة",
+				strategy: "x",
+				zone: ["1", "2"],
+				stop: "0",
+				target: "3",
+				platform: "MT4",
+				issued: "x",
+				expires: "x",
+			});
+		expect(withR({ p: 0.4, n: 43, r: 0.12 })).toContain(
+			"متوسط الصفقة <b>+0.12R</b> على 43 صفقة (عينة صغيرة: لا تثبت شيئاً بعد)",
+		);
+		expect(withR({ p: 0.4, n: 512, r: -0.05 })).toContain(
+			"<b>-0.05R</b> على 512 صفقة · ⚠️ خاسر في الاختبار",
+		);
+		expect(withR({ p: 0.4, n: 9 })).toContain("9 صفقة سابقة، بلا متوسط محسوب");
 		expect(text).not.toContain("معها");
 		// Until the strategy passes on real data, every signal says it is experimental.
 		expect(text).toContain("تجريبية، ليست توصية");

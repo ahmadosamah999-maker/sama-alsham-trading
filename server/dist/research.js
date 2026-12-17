@@ -327,7 +327,7 @@ var PARAMS_V1 = {
   entryZoneAtr: 0.5,
   maxBarsInTrade: 24
 };
-var TRIALS_SO_FAR = 5;
+var TRIALS_SO_FAR = 20;
 
 // src/app/platform.ts
 import Decimal2 from "npm:decimal.js@10.6.0";

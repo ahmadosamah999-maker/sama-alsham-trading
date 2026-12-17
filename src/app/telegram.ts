@@ -101,9 +101,14 @@ export function signalMessage(m: SignalMessageInput): string {
 	const notes = (s.factors ?? []).filter((f) => f.weight === 0);
 	// What the signal is really worth: from the worst entry, after the spread.
 	const rr = m.effectiveRR ?? s.rr;
-	const odds = s.odds
-		? `📊 سجل هذا النوع: <b>${Math.round(s.odds.p * 100)}%</b> صفقات رابحة من ${s.odds.n} (نسبة ماضية، لا احتمال مضمون؛ التعادل يحتاج ${Math.round(breakEven(rr) * 100)}%)`
-		: `📊 سجل هذا النوع: لا يوجد بعد (التعادل يحتاج ${Math.round(breakEven(rr) * 100)}%)`;
+	// The record as the average result per trade and its sample, not a "chance of success":
+	// a win rate alone says nothing without the size of wins and losses (review 2026-12-17).
+	const odds =
+		s.odds?.r !== undefined
+			? `📊 سجل هذا النوع: متوسط الصفقة <b>${s.odds.r >= 0 ? "+" : ""}${s.odds.r.toFixed(2)}R</b> على ${s.odds.n} صفقة${s.odds.n < 300 ? " (عينة صغيرة: لا تثبت شيئاً بعد)" : ""}${s.odds.r < 0 ? " · ⚠️ خاسر في الاختبار" : ""}`
+			: s.odds
+				? `📊 سجل هذا النوع: ${s.odds.n} صفقة سابقة، بلا متوسط محسوب`
+				: `📊 سجل هذا النوع: لا يوجد بعد (التعادل يحتاج ${Math.round(breakEven(rr) * 100)}% صفقات رابحة)`;
 	const details = [
 		`${escapeHtml(s.pattern ?? m.strategy)} · فريم ${escapeHtml(m.timeframe)}`,
 		`العائد/المخاطرة 1:${s.rr.toFixed(2)} من سعر الإشارة · 1:${rr.toFixed(2)} من أسوأ دخول بعد السبريد`,

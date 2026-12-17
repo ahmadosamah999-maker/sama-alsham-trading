@@ -22,6 +22,7 @@ import {
 	FALLBACK_SPREAD,
 	FEED_DOWN_MS,
 	KEYS_TEXT,
+	LIVE_TIERS,
 	lastClosedOpen,
 	MAX_JOURNAL,
 	parseSettings,
@@ -122,6 +123,9 @@ describe("helpers", () => {
 	});
 });
 
+/** Every family sent, as before the shadow-only rule: for tests of the sending itself. */
+const ALL_TIERS = ["green", "yellow", "hot"] as const;
+
 describe("runOnce", () => {
 	const n = findSignalEnd();
 	const history = all.slice(0, n);
@@ -144,6 +148,7 @@ describe("runOnce", () => {
 			},
 			timeframes: ["1h"] as const,
 			greenTimeframes: ["1h"] as const,
+			liveTiers: ALL_TIERS,
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(messages[0]).toBe(WELCOME);
@@ -184,6 +189,7 @@ describe("runOnce", () => {
 				},
 				timeframes: ["1h"],
 				greenTimeframes: ["1h"],
+				liveTiers: ALL_TIERS,
 			},
 		);
 		// The market report is kept for the page; Telegram gets the "gold today" report instead.
@@ -201,6 +207,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(r.state.lastBar["1h"]).toBeUndefined();
 		expect(r.log).toContain("1h: waiting for the newest candle");
@@ -222,6 +229,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(reads).toBe(0);
 		expect(idle.state.lastBar).toEqual({});
@@ -233,6 +241,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(stale.state.decisions["1h"]?.kind).toBe("bad_data");
 		const empty = await runOnce(EMPTY_STATE, {
@@ -242,6 +251,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(empty.state.decisions["1h"]?.kind).toBe("bad_data");
 		const broken = await runOnce(EMPTY_STATE, {
@@ -251,6 +261,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(broken.log.some((l) => l.includes("database down"))).toBe(true);
 	});
@@ -272,6 +283,7 @@ describe("runOnce", () => {
 			send: async () => true,
 			timeframes: ["1h"],
 			greenTimeframes: ["1h"],
+			liveTiers: ALL_TIERS,
 		});
 		expect(r.state.lastBar["1h"]).toBe(last.openTime);
 		expect(r.log.some((l) => l.includes("context down"))).toBe(true);
@@ -290,6 +302,7 @@ describe("runOnce", () => {
 			},
 			timeframes: ["1h"] as const,
 			greenTimeframes: ["1h"] as const,
+			liveTiers: ALL_TIERS,
 		};
 		const r1 = await runOnce(EMPTY_STATE, deps);
 		expect(r1.state.sent).toEqual([]);
@@ -546,6 +559,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				},
 				timeframes: ["1h"],
 				greenTimeframes: ["1h"],
+				liveTiers: ALL_TIERS,
 				...patch,
 			},
 		).then((r) => ({ ...r, messages }));
@@ -634,6 +648,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				now: () => (clockNow = now),
 				timeframes: ["1h"],
 				greenTimeframes: ["1h"],
+				liveTiers: ALL_TIERS,
 				claim: async (k) => {
 					claimed.push(k);
 					return !k.startsWith("welcome");
@@ -784,6 +799,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 				send: async () => true,
 				timeframes: ["1h"],
 				greenTimeframes: ["1h"],
+				liveTiers: ALL_TIERS,
 			},
 		);
 		const yellow = r.state.journal.find((e) => e.signal.tier === "yellow");
@@ -855,6 +871,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 					},
 					timeframes: ["1h"],
 					greenTimeframes: ["1h"],
+					liveTiers: ALL_TIERS,
 					...(breakoutLive === undefined ? {} : { breakoutLive }),
 				},
 			);
@@ -1094,7 +1111,14 @@ describe("one send gate for every family (review phase 3)", () => {
 		send,
 		graded: { score: 3, grade, factors: [] },
 	});
-	const ctx = { journal: [], now: at + 60_000, shockUntil: 0, spread: 0.3, events: [] };
+	const ctx = {
+		journal: [],
+		now: at + 60_000,
+		shockUntil: 0,
+		spread: 0.3,
+		events: [],
+		live: ALL_TIERS,
+	};
 
 	it("sends a good signal of each family, and holds each for the same reasons", () => {
 		for (const over of [
@@ -1112,6 +1136,22 @@ describe("one send gate for every family (review phase 3)", () => {
 			expect(sendBlock(setup(s), "15m", { ...ctx, shockUntil: at + HOUR })).toBe("shock");
 			expect(sendBlock(setup({ ...s, target: 4005 }), "15m", ctx)).toContain("العائد بعد السبريد");
 		}
+	});
+
+	it("sends only the families allowed live; 🟢 and 🔥 are measured in the shadow", () => {
+		const { live: _all, ...byDefault } = ctx;
+		expect(LIVE_TIERS).toEqual(["yellow"]);
+		expect(sendBlock(setup(sig({ tier: "yellow" })), "15m", byDefault)).toBeNull();
+		expect(
+			sendBlock(setup(sig({ tier: "green", strategy: "trend_pullback" })), "15m", byDefault),
+		).toBe("shadow");
+		expect(sendBlock(setup(sig({ tier: "hot", strategy: "day_setup" })), "15m", byDefault)).toBe(
+			"shadow",
+		);
+		// A signal of no family counts as 🟢.
+		expect(sendBlock(setup(sig({ tier: undefined })), "15m", byDefault)).toBe("shadow");
+		// The other checks come first, so the shadow also records why it would have been held.
+		expect(sendBlock(setup(sig({ tier: "green" }), false), "15m", byDefault)).toContain("grade");
 	});
 
 	it("holds signals when the market is closed or at its daily break", () => {
@@ -1182,6 +1222,32 @@ describe("🧪 practice ideas on clear moves", () => {
 		// The next run on the same candle sends nothing new.
 		await runOnce(r1.state, deps(c1));
 		expect(messages.filter((m) => m.startsWith("🧪 <b>اقتراح تجريبي"))).toHaveLength(1);
+		// Turned off by the user: still recorded, not sent.
+		const quietMsgs = messages.length;
+		const off = await runOnce(
+			{
+				...EMPTY_STATE,
+				sent: ["welcome:4", "keys:4"],
+				lastDaily: damascusDate(t1),
+				settings: { balance: null, ideas: false },
+			},
+			deps(c1),
+		);
+		expect(off.state.ideas).toHaveLength(1);
+		expect(off.log).toContain("15m: 🧪 move short (not sent: off)");
+		expect(messages.slice(quietMsgs).some((m) => m.startsWith("🧪 <b>اقتراح تجريبي"))).toBe(false);
+		// Nor in a shock pause.
+		const shocked = await runOnce(
+			{
+				...EMPTY_STATE,
+				sent: ["welcome:4", "keys:4"],
+				lastDaily: damascusDate(t1),
+				shockUntil: t1 + HOUR,
+			},
+			deps(c1),
+		);
+		expect(shocked.log).toContain("15m: 🧪 move short (not sent: shock)");
+		messages.length = quietMsgs;
 		const r2 = await runOnce(r1.state, deps([...c1, ...fall]));
 		expect(r2.state.ideas[0]?.status).toBe("win");
 		expect(messages.some((m) => m.includes("✅ وصل الهدف"))).toBe(true);
@@ -1234,5 +1300,7 @@ describe("the system's decision for the simple analysis", () => {
 		).toEqual({});
 		expect(parseSettings({ balance: "10", lastTf: "4h" })).toEqual({ balance: "10", lastTf: "4h" });
 		expect(parseSettings({ lastTf: "2m" })).toEqual({ balance: null });
+		expect(parseSettings({ ideas: false })).toEqual({ balance: null, ideas: false });
+		expect(parseSettings({ ideas: true })).toEqual({ balance: null });
 	});
 });

@@ -65,6 +65,7 @@ export function heldReasonAr(why: string): string {
 	if (why === "market closing or closed") return "السوق يغلق أو في استراحته اليومية";
 	if (why.startsWith("news ")) return `خبر قوي قريب: ${why.slice(5)}`;
 	if (why === "shock") return "حركة مفاجئة قبل قليل: توقف مؤقت";
+	if (why === "shadow") return "تُقاس في الظل: هذا النوع لم يثبت ربحه بعد";
 	if (why === "daily" || why === "weekly" || why === "drawdown") return "حماية الحساب من الخسائر";
 	return why;
 }
@@ -302,8 +303,15 @@ export function weeklyReport(state: BotState, now: number): string {
 		all.length
 			? `منذ البداية: ${all.length} صفقة مغلقة · المجموع ${fmt.r(allSum)}.`
 			: "منذ البداية: لا صفقات مغلقة بعد.",
+		"",
+		boardText(state),
 		"<i>نحتاج عشرات الصفقات قبل أي حكم: أسبوع واحد لا يثبت شيئاً.</i>",
 	].join("\n");
+}
+
+/** The title of the next high-impact event within `ms`, or null. */
+export function newsWithin(now: number, ms: number): string | null {
+	return upcomingEvents(now, 1).find((v) => v.at - now <= ms)?.title ?? null;
 }
 
 const ideaKind = (e: JournalEntry): PracticeKind =>
@@ -395,5 +403,101 @@ export function signalsText(state: BotState, now: number): string {
 		...(ideas.length ? ideas.map((e) => row(e, "🧪")) : ["لا اقتراحات تجريبية اليوم."]),
 		"",
 		whyText(state, now),
+		"",
+		"📋 أداء كل نوع على المدى الطويل: /board",
 	].join("\n");
+}
+
+/** The numbers of one family of signals, from its settled trades (R after costs). */
+export interface FamilyStats {
+	readonly n: number;
+	readonly mean: number;
+	/** 95% interval of the mean (normal approximation), null below 2 trades. */
+	readonly ci: readonly [number, number] | null;
+	readonly pf: number | null;
+	/** Deepest fall of the running sum, in R. */
+	readonly maxDD: number;
+}
+
+export function familyStats(entries: ReadonlyArray<JournalEntry>): FamilyStats {
+	const rs = entries
+		.filter((e) => settled(e) && e.r !== null)
+		.sort((a, b) => a.signal.issuedAt - b.signal.issuedAt)
+		.map((e) => e.r as number);
+	const n = rs.length;
+	const mean = n ? rs.reduce((s, r) => s + r, 0) / n : 0;
+	const sd = n > 1 ? Math.sqrt(rs.reduce((s, r) => s + (r - mean) ** 2, 0) / (n - 1)) : 0;
+	const half = n > 1 ? (1.96 * sd) / Math.sqrt(n) : 0;
+	const gain = rs.filter((r) => r > 0).reduce((s, r) => s + r, 0);
+	const loss = -rs.filter((r) => r < 0).reduce((s, r) => s + r, 0);
+	let sum = 0;
+	let peak = 0;
+	let maxDD = 0;
+	for (const r of rs) {
+		sum += r;
+		peak = Math.max(peak, sum);
+		maxDD = Math.max(maxDD, peak - sum);
+	}
+	return {
+		n,
+		mean,
+		ci: n > 1 ? [mean - half, mean + half] : null,
+		pf: loss > 0 ? gain / loss : null,
+		maxDD,
+	};
+}
+
+/**
+ * The kill rule, written before any result (review 2026-12-17, docs/DECISIONS.md 4.13):
+ * below 30 trades nothing is said; a family whose 95% interval is all below zero, or still
+ * negative after 200 trades, is stopped for good (a change of its rules is a NEW family);
+ * one with 300 trades and its interval all above zero may be proposed for sending.
+ */
+export function verdict(s: FamilyStats): string {
+	if (s.n < 30) return "⏳ عينة قليلة";
+	if ((s.ci !== null && s.ci[1] < 0) || (s.n >= 200 && s.mean < 0)) return "❌ يُقترح إيقافه نهائياً";
+	if (s.n >= 300 && s.ci !== null && s.ci[0] > 0) return "✅ مرشّح للإرسال (بقرارك)";
+	return "🔄 قيد القياس";
+}
+
+const tierOf = (e: JournalEntry) => e.signal.tier ?? "green";
+
+/** Every family of the system: sent, measured in the shadow, and the practice ideas. */
+export function families(
+	state: BotState,
+): ReadonlyArray<readonly [string, ReadonlyArray<JournalEntry>]> {
+	const passed = state.shadow.filter((e) => e.note === "shadow");
+	const held = state.shadow.filter((e) => e.note !== "shadow");
+	return [
+		["📨 🟡 الأنماط المرسلة", state.journal.filter((e) => tierOf(e) === "yellow")],
+		["📨 🟢🔥 أُرسلت قبل الظل", state.journal.filter((e) => tierOf(e) !== "yellow")],
+		["👻 🟢 القواعد الأصلية (ظل)", passed.filter((e) => tierOf(e) === "green")],
+		["👻 🔥 مستويات اليوم (ظل)", passed.filter((e) => tierOf(e) === "hot")],
+		["🚫 ما أوقفته البوابة", held],
+		["🧪 حركة قوية", state.ideas.filter((e) => ideaKind(e) === "move")],
+		["🧪 ارتداد من طرف اليوم", state.ideas.filter((e) => ideaKind(e) === "extreme")],
+	];
+}
+
+const sR = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+
+/** 📋 /board: one line per family with its numbers and the kill-rule verdict. */
+export function boardText(state: BotState): string {
+	const lines = ["📋 <b>لوحة أداء الإشارات</b> (الصفقات المغلقة، بعد السبريد)", ""];
+	for (const [name, list] of families(state)) {
+		const s = familyStats(list);
+		if (s.n === 0) {
+			lines.push(`${name}: لا صفقات مغلقة بعد`);
+			continue;
+		}
+		lines.push(
+			`<b>${name}</b>: ${s.n} صفقة · متوسط ${sR(s.mean)}${s.ci ? ` (بين ${sR(s.ci[0])} و${sR(s.ci[1])})` : ""} · PF ${s.pf === null ? "—" : s.pf.toFixed(2)} · أسوأ تراجع ${s.maxDD.toFixed(1)}R`,
+			`↳ ${verdict(s)}`,
+		);
+	}
+	lines.push(
+		"",
+		"<i>القاعدة مكتوبة مسبقاً: أقل من 30 صفقة لا حكم. نوع يبقى خاسراً بعد 200 صفقة، أو مجاله كله تحت الصفر، يتوقف نهائياً. نوع يتجاوز 300 صفقة ومجاله كله فوق الصفر يُقترح للإرسال، والقرار لك.</i>",
+	);
+	return lines.join("\n");
 }

@@ -34,15 +34,21 @@ describe("trendOf", () => {
 });
 
 describe("sessionAt", () => {
-	it("maps UTC hours to gold sessions", () => {
+	it("maps hours to gold sessions by London and New York local time", () => {
+		// Winter: London = UTC, New York = UTC-5.
 		const at = (h: number) => sessionAt(Date.UTC(2026, 11, 15, h));
-		expect([at(3), at(8), at(14), at(18), at(22)]).toEqual([
+		expect([at(3), at(8), at(14), at(18), at(22), at(1)]).toEqual([
 			"asia",
 			"london",
 			"overlap",
 			"newyork",
 			"late",
+			"asia",
 		]);
+		// Summer moves them an hour earlier: London opens at 07:00 UTC, overlap from 12:00.
+		const summer = (h: number) => sessionAt(Date.UTC(2026, 6, 15, h));
+		expect([summer(7), summer(12), summer(21)]).toEqual(["london", "overlap", "late"]);
+		expect(sessionAt(Date.UTC(2026, 11, 15, 7))).toBe("asia");
 	});
 });
 
