@@ -156,7 +156,7 @@ export const WELCOME = [
 ].join("\n");
 
 /** Bumped when the keyboard changes, so the new buttons reach the chat once. */
-export const KEYS_KEY = "keys:4";
+export const KEYS_KEY = "keys:5";
 
 export const KEYS_TEXT = [
 	"⌨️ <b>الأزرار الجديدة أسفل المحادثة</b>",
@@ -165,6 +165,7 @@ export const KEYS_TEXT = [
 	"🎯 «الإشارات»: إشارات اليوم ونتائجها، والموقوفة وسببها.",
 	"📈 «حالة السوق»: تحليل اليوم كله.",
 	"💰 السعر · 🧮 الحاسبة · 🩺 الحالة (هل MT4 متصل) · 🧭 افحص صفقتي",
+	"🤖 Groq · ✨ Gemini: مساعدا ذكاء اصطناعي يكتبان تحليلاً لكل الفريمات (رأي غير مختبر).",
 	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد أو انتظار",
 ].join("\n");
 

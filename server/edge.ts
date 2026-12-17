@@ -25,8 +25,9 @@ import {
 	parseQuote,
 	rowsToCandles,
 } from "../src/data/source";
+import { AI_TFS, aiReply, askAi, marketBrief } from "../src/server/ai";
 import { secretMatches } from "../src/server/auth";
-import { candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
+import { type AskTf, candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
 import { parseIngest, parseStatus, readStatus } from "../src/server/ingest";
 import { parseSettings, parseState, runOnce, systemDecision } from "../src/server/runner";
@@ -60,6 +61,9 @@ interface Row {
 	ingest_key: string;
 	broker: unknown;
 	updated_at: string;
+	/** AI assistants' keys (service role only, never in the repository). */
+	groq_key: string | null;
+	gemini_key: string | null;
 }
 
 Deno.serve(async (req) => {
@@ -149,7 +153,7 @@ Deno.serve(async (req) => {
 	// ---- authenticated ----
 	const rows = (await (
 		await rest(
-			"sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at",
+			"sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at,groq_key,gemini_key",
 		)
 	).json()) as Row[];
 	const row = rows[0];
@@ -244,8 +248,37 @@ Deno.serve(async (req) => {
 		}
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
+		// An AI assistant reads all the timeframes; its answer follows in the background, so
+		// Telegram gets its answer at once and never retries the update.
+		if (out.ai) {
+			const ai = out.ai;
+			const job = async () => {
+				const now = Date.now();
+				const sets: Partial<Record<AskTf, ReturnType<typeof closedCandles>>> = {};
+				for (const tf of AI_TFS) sets[tf] = closedCandles(await readCandles(tf, 300), now);
+				const live = freshQuote(quote, now);
+				const last = sets["5m"]?.at(-1);
+				const brief = marketBrief(sets, live ? live.bid : (last?.close ?? 0), {
+					daily: closedCandles(await readCandles("1d", 260), now),
+					usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+					events: upcomingEvents(now, 1),
+					now,
+				});
+				const key = ai === "groq" ? row.groq_key : row.gemini_key;
+				const answer = brief
+					? aiReply(ai, await askAi(ai, key ?? null, brief))
+					: "⚠️ لا توجد شموع كافية بعد للتحليل. تأكد أن MT4 يعمل.";
+				await send(answer, KEYBOARD);
+			};
+			const safe = () =>
+				job().catch(async () => {
+					await send("⚠️ تعذّر تحليل المساعد الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);
+				});
+			if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(safe());
+			else await safe();
+		}
 		// The "/" menu of the bot, set once.
-		if (token && (await claimKey("menu:4")))
+		if (token && (await claimKey("menu:5")))
 			await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },

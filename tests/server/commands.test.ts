@@ -247,7 +247,12 @@ describe("buttons", () => {
 			BUTTONS.calc,
 			BUTTONS.status,
 			BUTTONS.check,
+			BUTTONS.groq,
+			BUTTONS.gemini,
 		]);
+		expect(handleCommand(BUTTONS.groq, ctx())).toMatchObject({ ai: "groq" });
+		expect(handleCommand("/gemini", ctx())).toMatchObject({ ai: "gemini" });
+		expect(handleCommand(BUTTONS.gemini, ctx()).reply).toContain("✨ Gemini يقرأ كل الفريمات");
 		// Labels of an older keyboard still answer.
 		for (const old of [BUTTONS["30m"], BUTTONS["1d"], BUTTONS.day, BUTTONS.why])
 			expect(shown).not.toContain(old);

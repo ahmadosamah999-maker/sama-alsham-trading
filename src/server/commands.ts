@@ -5,6 +5,7 @@ import * as fmt from "../app/format";
 import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
+import { AI_LABEL, type AiName } from "./ai";
 import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
 import type { FeedStatus } from "./ingest";
@@ -41,6 +42,8 @@ export interface CommandResult {
 	readonly analyze?: AskTf | undefined;
 	/** With analyze: the technical details instead of the simple analysis. */
 	readonly detail?: boolean | undefined;
+	/** Set when an AI assistant should read all the timeframes (done by the caller). */
+	readonly ai?: AiName | undefined;
 }
 
 /** The buttons that always stay under the chat (Telegram reply keyboard). */
@@ -60,6 +63,8 @@ export const BUTTONS = {
 	detail: "🔍 التفاصيل الفنية",
 	signals: "🎯 الإشارات",
 	market: "📈 حالة السوق",
+	groq: "🤖 Groq",
+	gemini: "✨ Gemini",
 } as const;
 
 export const KEYBOARD = {
@@ -77,6 +82,7 @@ export const KEYBOARD = {
 			{ text: BUTTONS.status },
 			{ text: BUTTONS.check },
 		],
+		[{ text: BUTTONS.groq }, { text: BUTTONS.gemini }],
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -94,6 +100,8 @@ export const MENU = [
 	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
 	{ command: "calc", description: "حاسبة اللوت والخسارة" },
 	{ command: "signals", description: "إشارات اليوم، والموقوفة وسببها" },
+	{ command: "groq", description: "🤖 مساعد Groq يحلل كل الفريمات" },
+	{ command: "gemini", description: "✨ مساعد Gemini يحلل كل الفريمات" },
 	{ command: "ideas", description: "تشغيل أو إيقاف الاقتراحات التجريبية 🧪" },
 	{ command: "board", description: "لوحة أداء كل نوع من الإشارات" },
 	{ command: "detail", description: "التفاصيل الفنية لآخر فريم طلبته" },
@@ -121,6 +129,7 @@ export const HELP = [
 	"/calc 3697 3712 10000 1 — حاسبة اللوت والخسارة (الدخول، الوقف، الرصيد، المخاطرة%)",
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
 	"/signals — إشارات اليوم ونتائجها، والموقوفة وسببها",
+	"/groq و /gemini — مساعدا ذكاء اصطناعي يكتبان تحليلاً لكل الفريمات (رأي غير مختبر)",
 	"/ideas — تشغيل أو إيقاف رسائل الاقتراحات التجريبية 🧪",
 	"/board — لوحة أداء كل نوع: عدد الصفقات، متوسطها، وحكم الإيقاف",
 	"/detail — التفاصيل الفنية (المؤشرات وقيمها) لآخر فريم طلبته",
@@ -147,6 +156,8 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	if (button === "day" || button === "market") text = "/scan";
 	else if (button === "signals") text = "/signals";
 	else if (button === "detail") text = "/detail";
+	else if (button === "groq") text = "/groq";
+	else if (button === "gemini") text = "/gemini";
 	else if (button === "price") text = "/price";
 	else if (button === "calc") text = "/calc";
 	else if (button === "why") text = "/why";
@@ -192,6 +203,15 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		}
 		case "/signals":
 			return keep(signalsText(ctx.state, ctx.now));
+		case "/groq":
+		case "/gemini": {
+			const ai: AiName = cmd === "/groq" ? "groq" : "gemini";
+			return {
+				settings: s,
+				reply: `⏳ ${AI_LABEL[ai]} يقرأ كل الفريمات من 5 دقائق إلى اليوم… يصلك تحليله خلال دقيقة.`,
+				ai,
+			};
+		}
 		case "/board":
 			return keep(boardText(ctx.state));
 		case "/detail":

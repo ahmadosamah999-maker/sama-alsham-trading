@@ -1052,17 +1052,57 @@ var tickSizeOf = (q) => (1 / 10 ** q.digits).toFixed(q.digits);
 var freshQuote = (q, now) => q !== null && now - q.at <= QUOTE_STALE_MS ? q : null;
 var isQuoteFresh = (q, now) => freshQuote(q, now) !== null;
 
-// src/server/auth.ts
-var MIN_SECRET_LENGTH = 16;
-function secretMatches(given, expected) {
-  if (typeof given !== "string" || typeof expected !== "string") return false;
-  if (expected.length < MIN_SECRET_LENGTH) return false;
-  const a = new TextEncoder().encode(given);
-  const b = new TextEncoder().encode(expected);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
-  return diff === 0;
+// src/app/format.ts
+var damascus = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+  timeZone: "Asia/Damascus",
+  weekday: "short",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false
+});
+var damascusSec = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+  timeZone: "Asia/Damascus",
+  weekday: "short",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false
+});
+var dateTimeSec = (ms) => damascusSec.format(new Date(ms));
+var clockFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Damascus",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false
+});
+var r = (x) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+var dateTime = (ms) => damascus.format(new Date(ms));
+var shortFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Damascus",
+  day: "2-digit",
+  month: "2-digit",
+  year: "2-digit"
+});
+var clock = (ms) => `${clockFmt.format(new Date(ms))} \u062F\u0645\u0634\u0642`;
+function esc(s) {
+  return String(s).replace(
+    /[&<>"']/g,
+    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]
+  );
 }
+var stampFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Damascus",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23"
+});
 
 // src/analysis/candle-patterns.ts
 var MIN_RANGE_ATR = 0.6;
@@ -1637,58 +1677,6 @@ function patternStats(candles, stepMs, costs, maxBars) {
   return out;
 }
 
-// src/app/format.ts
-var damascus = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
-  timeZone: "Asia/Damascus",
-  weekday: "short",
-  day: "2-digit",
-  month: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false
-});
-var damascusSec = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
-  timeZone: "Asia/Damascus",
-  weekday: "short",
-  day: "2-digit",
-  month: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false
-});
-var dateTimeSec = (ms) => damascusSec.format(new Date(ms));
-var clockFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Asia/Damascus",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false
-});
-var r = (x) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
-var dateTime = (ms) => damascus.format(new Date(ms));
-var shortFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Asia/Damascus",
-  day: "2-digit",
-  month: "2-digit",
-  year: "2-digit"
-});
-var clock = (ms) => `${clockFmt.format(new Date(ms))} \u062F\u0645\u0634\u0642`;
-function esc(s) {
-  return String(s).replace(
-    /[&<>"']/g,
-    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]
-  );
-}
-var stampFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Asia/Damascus",
-  day: "2-digit",
-  month: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23"
-});
-
 // src/server/candle-analysis.ts
 var ASK_TF_AR = {
   "5m": "5 \u062F\u0642\u0627\u0626\u0642",
@@ -2050,6 +2038,139 @@ function summaryBox(tf, candles, price, context = {}) {
     "<i>\u0627\u0644\u0645\u064A\u0644 \u064A\u0635\u0641 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646\u060C \u0648\u0644\u0627 \u064A\u0636\u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629.</i>",
     ""
   ];
+}
+
+// src/server/ai.ts
+var AI_LABEL = { groq: "\u{1F916} Groq", gemini: "\u2728 Gemini" };
+var AI_MODELS = {
+  groq: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+  gemini: ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-flash-latest"]
+};
+var AI_TFS = ["5m", "15m", "1h", "4h", "1d"];
+var DIR = { up: "\u0635\u0627\u0639\u062F", down: "\u0646\u0627\u0632\u0644", flat: "\u0639\u0631\u0636\u064A" };
+var n2 = (x) => x === null ? "\u0644\u0627 \u064A\u0648\u062C\u062F" : x.toFixed(2);
+function marketBrief(sets, price, context = {}) {
+  const lines = [];
+  for (const tf of AI_TFS) {
+    const c = sets[tf] ?? [];
+    const m = readMarket(c);
+    const last = c.at(-1);
+    if (!m || !last) continue;
+    const v = m.votes;
+    lines.push(
+      [
+        `[${ASK_TF_AR[tf]}] \u0622\u062E\u0631 \u0625\u063A\u0644\u0627\u0642 ${last.close.toFixed(2)} (${clock(last.closeTime + 1)})`,
+        `\u0627\u0644\u0627\u062A\u062C\u0627\u0647 ${DIR[m.dir]}\u060C \u0627\u0644\u0642\u0648\u0629 ${m.strength ?? "\u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0628\u0629"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
+        `${m.control.text}`,
+        `\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A: ${v.up} \u0635\u0627\u0639\u062F\u0629\u060C ${v.down} \u0647\u0627\u0628\u0637\u0629\u060C ${v.flat} \u0645\u062D\u0627\u064A\u062F\u0629 \u0645\u0646 ${v.total} (${m.agreement})`,
+        `\u0645\u0642\u0627\u0648\u0645\u0629 ${n2(m.resistance)} \u062B\u0645 ${n2(m.resistance2)}\u060C \u062F\u0639\u0645 ${n2(m.support)} \u062B\u0645 ${n2(m.support2)}`,
+        `\u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u0629 \u0644\u0644\u0634\u0645\u0639\u0629 \xB1${m.atr.toFixed(2)}$${m.wide ? "\u060C \u0648\u0622\u062E\u0631 \u0634\u0645\u0639\u0629 \u0643\u0627\u0646\u062A \u0623\u0643\u0628\u0631 \u0645\u0646 \u0636\u0639\u0641\u0647\u0627" : ""}`,
+        chaseWarning(c, m.atr) ?? ""
+      ].filter(Boolean).join(" \xB7 ")
+    );
+  }
+  if (!lines.length) return null;
+  const extra = [
+    bigPictureLine(context.daily, price),
+    ...driverLines({ ...context, events: (context.events ?? []).slice(0, 3) })
+  ].filter((x) => x !== null);
+  return [`\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 ${price.toFixed(2)}`, ...lines, ...extra].join("\n");
+}
+var AI_RULES = [
+  "\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0641\u0646\u064A \u0644\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 (XAUUSD) \u062A\u0643\u062A\u0628 \u0644\u0645\u062A\u062F\u0627\u0648\u0644 \u0639\u0627\u062F\u064A \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0628\u0633\u064A\u0637\u0629.",
+  "\u062D\u0644\u0651\u0644 \u0641\u0642\u0637 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0645\u0639\u0637\u0627\u0629 \u0644\u0643\u060C \u0648\u0644\u0627 \u062A\u062E\u062A\u0631\u0639 \u0623\u064A \u0633\u0639\u0631 \u0623\u0648 \u0645\u0624\u0634\u0631 \u0623\u0648 \u062E\u0628\u0631 \u063A\u064A\u0631 \u0645\u0630\u0643\u0648\u0631.",
+  "\u0644\u0627 \u062A\u0643\u062A\u0628 \u0646\u0633\u0628\u0629 \u0627\u062D\u062A\u0645\u0627\u0644 \u0648\u0644\u0627 \u062A\u0639\u062F \u0628\u0631\u0628\u062D\u060C \u0648\u0644\u0627 \u062A\u0642\u0644 \xAB\u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646\xBB. \u0627\u0644\u0633\u0648\u0642 \u0642\u062F \u064A\u062E\u0627\u0644\u0641 \u0623\u064A \u062A\u062D\u0644\u064A\u0644.",
+  "\u0627\u0643\u062A\u0628 \u0646\u0635\u0627\u064B \u0639\u0627\u062F\u064A\u0627\u064B \u0628\u0644\u0627 Markdown \u0648\u0628\u0644\u0627 \u062C\u062F\u0627\u0648\u0644\u060C \u0648\u0627\u0633\u062A\u062E\u062F\u0645 \u0641\u0642\u0637 \u0647\u0630\u0647 \u0627\u0644\u0631\u0645\u0648\u0632: \u{1F7E2} \u0644\u0644\u0635\u0639\u0648\u062F\u060C \u{1F534} \u0644\u0644\u0646\u0632\u0648\u0644\u060C \u26AA \u0644\u0644\u0645\u062D\u0627\u064A\u062F.",
+  "\u0627\u0644\u0637\u0648\u0644 \u0623\u0642\u0644 \u0645\u0646 1500 \u062D\u0631\u0641\u060C \u0628\u0647\u0630\u0627 \u0627\u0644\u062A\u0631\u062A\u064A\u0628 \u0648\u0628\u0647\u0630\u0647 \u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646:",
+  "\u0627\u0644\u062E\u0644\u0627\u0635\u0629: \u0633\u0637\u0631 \u0648\u0627\u062D\u062F \u0639\u0646 \u062D\u0627\u0644 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646.",
+  "\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A: \u0633\u0637\u0631 \u0644\u0643\u0644 \u0641\u0631\u064A\u0645\u060C \u0648\u0627\u0630\u0643\u0631 \u0625\u0646 \u0643\u0627\u0646\u062A \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u062A\u0641\u0642\u0629 \u0623\u0648 \u0645\u062A\u0639\u0627\u0631\u0636\u0629.",
+  "\u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A: \u0623\u0647\u0645 \u0645\u0642\u0627\u0648\u0645\u0629 \u0648\u0623\u0647\u0645 \u062F\u0639\u0645.",
+  "\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648 \u0627\u0644\u0623\u0648\u0644 \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648 \u0627\u0644\u062B\u0627\u0646\u064A: \u0645\u0627\u0630\u0627 \u064A\u062D\u062F\u062B \u0641\u0648\u0642 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629 \u0648\u062A\u062D\u062A \u0627\u0644\u062F\u0639\u0645.",
+  "\u0627\u0646\u062A\u0628\u0647: \u0627\u0644\u0623\u062E\u0628\u0627\u0631\u060C \u0623\u0648 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0645\u062A\u062F\u0629\u060C \u0623\u0648 \u0627\u0644\u062A\u0639\u0627\u0631\u0636 \u0628\u064A\u0646 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A."
+].join("\n");
+async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    if (name === "groq") {
+      const res2 = await fetchFn("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: AI_RULES },
+            { role: "user", content: brief }
+          ],
+          temperature: 0.3,
+          max_completion_tokens: 2e3,
+          ...model.startsWith("openai/") ? { reasoning_effort: "low" } : {}
+        })
+      });
+      if (!res2.ok) throw new Error(`${model}: ${res2.status}`);
+      const j2 = await res2.json();
+      return j2.choices?.[0]?.message?.content?.trim() ?? "";
+    }
+    const res = await fetchFn(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: AI_RULES }] },
+          contents: [{ role: "user", parts: [{ text: brief }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 4096 }
+        })
+      }
+    );
+    if (!res.ok) throw new Error(`${model}: ${res.status}`);
+    const j = await res.json();
+    return (j.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("").trim();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function askAi(name, key, brief, fetchFn = fetch, timeoutMs = 45e3) {
+  if (!key) return { ok: false, error: "no key" };
+  const errors = [];
+  for (const model of AI_MODELS[name]) {
+    try {
+      const text = await callOne(name, model, key, brief, fetchFn, timeoutMs);
+      if (text) return { ok: true, text, model };
+      errors.push(`${model}: empty`);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return { ok: false, error: errors.join("; ") };
+}
+var MAX_TEXT = 3300;
+function aiReply(name, result) {
+  if (!result.ok)
+    return `${AI_LABEL[name]}
+\u26A0\uFE0F \u0627\u0644\u0645\u0633\u0627\u0639\u062F \u0644\u0645 \u064A\u0631\u062F \u0627\u0644\u0622\u0646 (${esc(result.error.slice(0, 200))}). \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644\u060C \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0645 \u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A.`;
+  const text = result.text.length > MAX_TEXT ? `${result.text.slice(0, MAX_TEXT)}\u2026` : result.text;
+  return [
+    `${AI_LABEL[name]} <b>\xB7 \u062A\u062D\u0644\u064A\u0644 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A</b>`,
+    "",
+    esc(text),
+    "",
+    `<i>\u0631\u0623\u064A \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A (${esc(result.model)}) \u0645\u0628\u0646\u064A \u0639\u0644\u0649 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0646\u0638\u0627\u0645\u060C \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631\u060C \u0648\u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629.</i>`
+  ].join("\n");
+}
+
+// src/server/auth.ts
+var MIN_SECRET_LENGTH = 16;
+function secretMatches(given, expected) {
+  if (typeof given !== "string" || typeof expected !== "string") return false;
+  if (expected.length < MIN_SECRET_LENGTH) return false;
+  const a = new TextEncoder().encode(given);
+  const b = new TextEncoder().encode(expected);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
+  return diff === 0;
 }
 
 // src/server/commands.ts
@@ -2857,7 +2978,9 @@ var BUTTONS = {
   status: "\u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629",
   detail: "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629",
   signals: "\u{1F3AF} \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A",
-  market: "\u{1F4C8} \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642"
+  market: "\u{1F4C8} \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642",
+  groq: "\u{1F916} Groq",
+  gemini: "\u2728 Gemini"
 };
 var KEYBOARD = {
   keyboard: [
@@ -2873,7 +2996,8 @@ var KEYBOARD = {
       { text: BUTTONS.calc },
       { text: BUTTONS.status },
       { text: BUTTONS.check }
-    ]
+    ],
+    [{ text: BUTTONS.groq }, { text: BUTTONS.gemini }]
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -2889,6 +3013,8 @@ var MENU = [
   { command: "price", description: "\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643" },
   { command: "calc", description: "\u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629" },
   { command: "signals", description: "\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627" },
+  { command: "groq", description: "\u{1F916} \u0645\u0633\u0627\u0639\u062F Groq \u064A\u062D\u0644\u0644 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A" },
+  { command: "gemini", description: "\u2728 \u0645\u0633\u0627\u0639\u062F Gemini \u064A\u062D\u0644\u0644 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A" },
   { command: "ideas", description: "\u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}" },
   { command: "board", description: "\u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639 \u0645\u0646 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A" },
   { command: "detail", description: "\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647" },
@@ -2914,6 +3040,7 @@ var HELP = [
   "/calc 3697 3712 10000 1 \u2014 \u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629 (\u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0627\u0644\u0648\u0642\u0641\u060C \u0627\u0644\u0631\u0635\u064A\u062F\u060C \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629%)",
   "/balance 10000 \u2014 \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0644\u062A\u0633\u062A\u062E\u062F\u0645\u0647 \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
   "/signals \u2014 \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627",
+  "/groq \u0648 /gemini \u2014 \u0645\u0633\u0627\u0639\u062F\u0627 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u064A\u0643\u062A\u0628\u0627\u0646 \u062A\u062D\u0644\u064A\u0644\u0627\u064B \u0644\u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A (\u0631\u0623\u064A \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631)",
   "/ideas \u2014 \u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}",
   "/board \u2014 \u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639: \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u0642\u0627\u062A\u060C \u0645\u062A\u0648\u0633\u0637\u0647\u0627\u060C \u0648\u062D\u0643\u0645 \u0627\u0644\u0625\u064A\u0642\u0627\u0641",
   "/detail \u2014 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 (\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627) \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647",
@@ -2933,6 +3060,8 @@ function handleCommand(text, ctx) {
   if (button === "day" || button === "market") text = "/scan";
   else if (button === "signals") text = "/signals";
   else if (button === "detail") text = "/detail";
+  else if (button === "groq") text = "/groq";
+  else if (button === "gemini") text = "/gemini";
   else if (button === "price") text = "/price";
   else if (button === "calc") text = "/calc";
   else if (button === "why") text = "/why";
@@ -2974,6 +3103,15 @@ function handleCommand(text, ctx) {
     }
     case "/signals":
       return keep(signalsText(ctx.state, ctx.now));
+    case "/groq":
+    case "/gemini": {
+      const ai = cmd === "/groq" ? "groq" : "gemini";
+      return {
+        settings: s,
+        reply: `\u23F3 ${AI_LABEL[ai]} \u064A\u0642\u0631\u0623 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u0646 5 \u062F\u0642\u0627\u0626\u0642 \u0625\u0644\u0649 \u0627\u0644\u064A\u0648\u0645\u2026 \u064A\u0635\u0644\u0643 \u062A\u062D\u0644\u064A\u0644\u0647 \u062E\u0644\u0627\u0644 \u062F\u0642\u064A\u0642\u0629.`,
+        ai
+      };
+    }
     case "/board":
       return keep(boardText(ctx.state));
     case "/detail":
@@ -4197,7 +4335,7 @@ var WELCOME = [
   "",
   "<i>\u0645\u0633\u0627\u0639\u062F \u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
-var KEYS_KEY = "keys:4";
+var KEYS_KEY = "keys:5";
 var KEYS_TEXT = [
   "\u2328\uFE0F <b>\u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
   "\u{1F56F} 5 \u062F \xB7 15 \u062F \xB7 \u0633\u0627\u0639\u0629 \xB7 4 \u0633\u0627\u0639\u0627\u062A: \u062A\u062D\u0644\u064A\u0644 \u0645\u0628\u0633\u0637: \u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0642\u0648\u0629\u060C \u0627\u0644\u0633\u064A\u0637\u0631\u0629\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0642\u0631\u0627\u0631 \u0648\u0633\u0628\u0628\u0647\u060C \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646.",
@@ -4205,6 +4343,7 @@ var KEYS_TEXT = [
   "\u{1F3AF} \xAB\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A\xBB: \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627.",
   "\u{1F4C8} \xAB\u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642\xBB: \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u064A\u0648\u0645 \u0643\u0644\u0647.",
   "\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629 \xB7 \u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629 (\u0647\u0644 MT4 \u0645\u062A\u0635\u0644) \xB7 \u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
+  "\u{1F916} Groq \xB7 \u2728 Gemini: \u0645\u0633\u0627\u0639\u062F\u0627 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u064A\u0643\u062A\u0628\u0627\u0646 \u062A\u062D\u0644\u064A\u0644\u0627\u064B \u0644\u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A (\u0631\u0623\u064A \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631).",
   "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F \u0623\u0648 \u0627\u0646\u062A\u0638\u0627\u0631"
 ].join("\n");
 var EMPTY_SETTINGS = { balance: null };
@@ -4920,7 +5059,7 @@ Deno.serve(async (req) => {
     return json(publicView(parseState(r2.state), Date.now(), r2.updated_at, parseQuote(r2.broker)));
   }
   const rows = await (await rest(
-    "sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at"
+    "sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at,groq_key,gemini_key"
   )).json();
   const row2 = rows[0];
   if (!row2) return json({ error: "state row missing" }, 500);
@@ -5002,7 +5141,31 @@ Deno.serve(async (req) => {
       );
     }
     await send(reply, KEYBOARD);
-    if (token && await claimKey("menu:4"))
+    if (out.ai) {
+      const ai = out.ai;
+      const job = async () => {
+        const now = Date.now();
+        const sets = {};
+        for (const tf of AI_TFS) sets[tf] = closedCandles(await readCandles(tf, 300), now);
+        const live = freshQuote(quote, now);
+        const last = sets["5m"]?.at(-1);
+        const brief = marketBrief(sets, live ? live.bid : last?.close ?? 0, {
+          daily: closedCandles(await readCandles("1d", 260), now),
+          usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+          events: upcomingEvents(now, 1),
+          now
+        });
+        const key2 = ai === "groq" ? row2.groq_key : row2.gemini_key;
+        const answer = brief ? aiReply(ai, await askAi(ai, key2 ?? null, brief)) : "\u26A0\uFE0F \u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644. \u062A\u0623\u0643\u062F \u0623\u0646 MT4 \u064A\u0639\u0645\u0644.";
+        await send(answer, KEYBOARD);
+      };
+      const safe = () => job().catch(async () => {
+        await send("\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0645\u0633\u0627\u0639\u062F \u0627\u0644\u0622\u0646. \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.", KEYBOARD).catch(() => void 0);
+      });
+      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(safe());
+      else await safe();
+    }
+    if (token && await claimKey("menu:5"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
         method: "POST",
         headers: { "content-type": "application/json" },
