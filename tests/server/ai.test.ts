@@ -67,7 +67,8 @@ describe("🤖✨ the AI assistants", () => {
 		expect(calls[0]?.url).toBe("https://api.groq.com/openai/v1/chat/completions");
 		expect(calls[0]?.headers["authorization"]).toBe("Bearer k-groq");
 		expect(calls[0]?.body).toMatchObject({ model: "openai/gpt-oss-120b", reasoning_effort: "low" });
-		expect((calls[0]?.body["messages"] as { content: string }[])[0]?.content).toBe(AI_RULES);
+		const first = calls[0] as Call;
+		expect((first.body["messages"] as { content: string }[])[0]?.content).toBe(AI_RULES);
 	});
 
 	it("moves to the next model when one is busy or answers nothing, and says when all failed", async () => {
