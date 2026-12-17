@@ -105,6 +105,7 @@ async function callOne(
 	model: string,
 	key: string,
 	brief: string,
+	rules: string,
 	fetchFn: Fetch,
 	timeoutMs: number,
 ): Promise<string> {
@@ -119,7 +120,7 @@ async function callOne(
 				body: JSON.stringify({
 					model,
 					messages: [
-						{ role: "system", content: AI_RULES },
+						{ role: "system", content: rules },
 						{ role: "user", content: brief },
 					],
 					temperature: 0.3,
@@ -138,7 +139,7 @@ async function callOne(
 				signal: ctrl.signal,
 				headers: { "content-type": "application/json", "x-goog-api-key": key },
 				body: JSON.stringify({
-					systemInstruction: { parts: [{ text: AI_RULES }] },
+					systemInstruction: { parts: [{ text: rules }] },
 					contents: [{ role: "user", parts: [{ text: brief }] }],
 					generationConfig: { temperature: 0.3, maxOutputTokens: 4096 },
 				}),
@@ -158,6 +159,15 @@ async function callOne(
 	}
 }
 
+export interface AskOptions {
+	readonly fetchFn?: Fetch;
+	readonly modelMs?: number;
+	readonly deadlineMs?: number;
+	readonly clock?: () => number;
+	/** The instructions: the full reading (default) or the short vote. */
+	readonly rules?: string;
+}
+
 /**
  * Asks one assistant, trying its models in order, within one overall deadline (each model at
  * most `modelMs`). Never throws.
@@ -166,10 +176,13 @@ export async function askAi(
 	name: AiName,
 	key: string | null,
 	brief: string,
-	fetchFn: Fetch = fetch,
-	modelMs = AI_MODEL_MS,
-	deadlineMs = AI_DEADLINE_MS,
-	clock: () => number = Date.now,
+	{
+		fetchFn = fetch,
+		modelMs = AI_MODEL_MS,
+		deadlineMs = AI_DEADLINE_MS,
+		clock = Date.now,
+		rules = AI_RULES,
+	}: AskOptions = {},
 ): Promise<AiResult> {
 	if (!key) return { ok: false, error: "no key" };
 	const errors: string[] = [];
@@ -181,7 +194,7 @@ export async function askAi(
 			break;
 		}
 		try {
-			const text = await callOne(name, model, key, brief, fetchFn, Math.min(modelMs, left));
+			const text = await callOne(name, model, key, brief, rules, fetchFn, Math.min(modelMs, left));
 			if (text) return { ok: true, text, model };
 			errors.push(`${model}: empty`);
 		} catch (e) {
@@ -206,4 +219,116 @@ export function aiReply(name: AiName, result: AiResult): string {
 		"",
 		`<i>رأي ذكاء اصطناعي (${fmt.esc(result.model)}) مبني على أرقام النظام، غير مختبر، وليس توصية.</i>`,
 	].join("\n");
+}
+
+/** The short instruction for the scored vote: one line, nothing else. */
+export const AI_VOTE_RULES = [
+	"أنت محلل فني لسعر الذهب. لكل فريم، قرّر: هل ستغلق الشمعة القادمة على هذا الفريم أعلى من افتتاحها (up) أم أدنى (down)؟",
+	"إذا لم يكن لديك رأي، اكتب flat. اعتمد فقط على الأرقام المعطاة.",
+	"أجب بسطر واحد فقط بالإنجليزية بهذا الشكل بالضبط، دون أي كلمة أخرى:",
+	"VOTES 5m:up 15m:down 1h:flat 4h:up 1d:down",
+].join("\n");
+
+export type VoteDir = "up" | "down" | "flat";
+
+/** The votes in an answer, per timeframe (the last mention of each wins). */
+export function parseVotes(text: string): Partial<Record<AskTf, VoteDir>> {
+	const out: Partial<Record<AskTf, VoteDir>> = {};
+	for (const m of text.matchAll(/\b(5m|15m|1h|4h|1d)\s*[:=]\s*(up|down|flat)\b/gi))
+		out[(m[1] as string).toLowerCase() as AskTf] = (m[2] as string).toLowerCase() as VoteDir;
+	return out;
+}
+
+/**
+ * One scored vote: for timeframe `tf`, the candle opening at `start` (the first one after the
+ * vote) closes above its open (up) or below (down). `hit` is set once that candle has closed.
+ */
+export interface AiVote {
+	readonly ai: AiName;
+	readonly tf: AskTf;
+	readonly dir: VoteDir;
+	readonly at: number;
+	readonly start: number;
+	readonly hit?: boolean | null | undefined;
+}
+
+export const MAX_VOTES = 3000;
+
+export function parseAiVotes(raw: unknown): AiVote[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.filter(
+		(v): v is AiVote =>
+			typeof v === "object" &&
+			v !== null &&
+			(v.ai === "groq" || v.ai === "gemini") &&
+			AI_TFS.includes(v.tf) &&
+			(v.dir === "up" || v.dir === "down" || v.dir === "flat") &&
+			typeof v.at === "number" &&
+			typeof v.start === "number",
+	);
+}
+
+/**
+ * The open time of the first candle that opens after `at`, following the broker's own grid
+ * (its 4h and daily candles do not start on UTC boundaries): from the last closed candle.
+ */
+export function nextOpen(at: number, step: number, lastOpen?: number): number {
+	let s = lastOpen === undefined ? Math.floor(at / step) * step : lastOpen;
+	while (s <= at) s += step;
+	return s;
+}
+
+/**
+ * Scores the votes whose candle has closed: `hit` true or false (a flat vote: null). A vote
+ * whose candle never came (market closed) is dropped after 3 more candles... or 4 days.
+ */
+export function scoreVotes(
+	votes: ReadonlyArray<AiVote>,
+	candles: Partial<Record<AskTf, ReadonlyArray<Candle>>>,
+	steps: Record<AskTf, number>,
+	now: number,
+): AiVote[] {
+	const out: AiVote[] = [];
+	for (const v of votes) {
+		if (v.hit !== undefined) {
+			out.push(v);
+			continue;
+		}
+		// The first candle from that time on (after a weekend it opens later than planned), as
+		// long as it comes within the waiting window.
+		const wait = Math.max(4 * steps[v.tf], 4 * 86_400_000);
+		const c = candles[v.tf]?.find((k) => k.openTime >= v.start && k.openTime < v.start + wait);
+		if (c) {
+			out.push({
+				...v,
+				hit: v.dir === "flat" ? null : v.dir === "up" ? c.close > c.open : c.close < c.open,
+			});
+			continue;
+		}
+		if (now < v.start + wait) out.push(v);
+	}
+	return out.slice(-MAX_VOTES);
+}
+
+/** 📋 How often each assistant called the next candle right, per timeframe, against a coin. */
+export function voteBoardLines(votes: ReadonlyArray<AiVote>): string[] {
+	const lines = ["", "🤖✨ <b>آراء المساعدين: هل أصابا لون الشمعة القادمة؟</b> (الصدفة = 50%)"];
+	for (const ai of ["groq", "gemini"] as const) {
+		const parts: string[] = [];
+		for (const tf of AI_TFS) {
+			const done = votes.filter((v) => v.ai === ai && v.tf === tf && typeof v.hit === "boolean");
+			if (!done.length) continue;
+			const hits = done.filter((v) => v.hit).length;
+			const p = hits / done.length;
+			// 95% interval of the hit rate; "better than chance" only when all of it is above 50%.
+			const half = 1.96 * Math.sqrt((p * (1 - p)) / done.length);
+			const mark = done.length < 30 ? "⏳" : p - half > 0.5 ? "✅" : p + half < 0.5 ? "❌" : "⚪";
+			parts.push(`${ASK_TF_AR[tf]} ${Math.round(p * 100)}% من ${done.length} ${mark}`);
+		}
+		lines.push(`${AI_LABEL[ai]}: ${parts.length ? parts.join(" · ") : "لا آراء مقاسة بعد"}`);
+	}
+	lines.push(
+		"<i>⏳ أقل من 30 رأياً · ✅ أفضل من الصدفة بثقة · ❌ أسوأ من الصدفة · ⚪ لا يختلف عن الصدفة. الآراء تُجمع كل 15 دقيقة بصمت ولا تُرسل كإشارات.</i>",
+	);
+	return lines;
 }

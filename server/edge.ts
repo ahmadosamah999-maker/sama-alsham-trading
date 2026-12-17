@@ -25,7 +25,7 @@ import {
 	parseQuote,
 	rowsToCandles,
 } from "../src/data/source";
-import { AI_TFS, aiReply, askAi, marketBrief } from "../src/server/ai";
+import { AI_TFS, AI_VOTE_RULES, aiReply, askAi, marketBrief } from "../src/server/ai";
 import { secretMatches } from "../src/server/auth";
 import { type AskTf, candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
@@ -50,7 +50,7 @@ const json = (body: unknown, status = 200) =>
 const PAGE = 1000;
 const MAX_PUBLIC_CANDLES = 20_000;
 /** A run holds the lease at most this long; a crashed run frees it by expiry. */
-const LEASE_MS = 50_000;
+const LEASE_MS = 90_000;
 
 interface Row {
 	state: unknown;
@@ -374,7 +374,23 @@ Deno.serve(async (req) => {
 
 		let result = await runOnce(
 			{ ...parseState(current.state), settings: parseSettings(current.settings) },
-			{ source, quote, feed, now: () => Date.now(), send, claim, release, fx: readFx },
+			{
+				source,
+				quote,
+				feed,
+				now: () => Date.now(),
+				send,
+				claim,
+				release,
+				fx: readFx,
+				// The assistants' short votes, both at once, within 20 s.
+				aiVote: (ai, brief) =>
+					askAi(ai, ai === "groq" ? row.groq_key : row.gemini_key, brief, {
+						rules: AI_VOTE_RULES,
+						modelMs: 12_000,
+						deadlineMs: 20_000,
+					}),
+			},
 		);
 		// Settled entries leaving the live state are kept in the archive, never deleted.
 		if (result.archived.length) {

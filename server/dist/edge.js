@@ -2090,7 +2090,7 @@ var AI_RULES = [
   "\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648 \u0627\u0644\u0623\u0648\u0644 \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648 \u0627\u0644\u062B\u0627\u0646\u064A: \u0645\u0627\u0630\u0627 \u064A\u062D\u062F\u062B \u0641\u0648\u0642 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629 \u0648\u062A\u062D\u062A \u0627\u0644\u062F\u0639\u0645.",
   "\u0627\u0646\u062A\u0628\u0647: \u0627\u0644\u0623\u062E\u0628\u0627\u0631\u060C \u0623\u0648 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0645\u062A\u062F\u0629\u060C \u0623\u0648 \u0627\u0644\u062A\u0639\u0627\u0631\u0636 \u0628\u064A\u0646 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A."
 ].join("\n");
-async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
+async function callOne(name, model, key, brief, rules, fetchFn, timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -2102,7 +2102,7 @@ async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
         body: JSON.stringify({
           model,
           messages: [
-            { role: "system", content: AI_RULES },
+            { role: "system", content: rules },
             { role: "user", content: brief }
           ],
           temperature: 0.3,
@@ -2121,7 +2121,7 @@ async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
         signal: ctrl.signal,
         headers: { "content-type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: AI_RULES }] },
+          systemInstruction: { parts: [{ text: rules }] },
           contents: [{ role: "user", parts: [{ text: brief }] }],
           generationConfig: { temperature: 0.3, maxOutputTokens: 4096 }
         })
@@ -2134,7 +2134,13 @@ async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
     clearTimeout(timer);
   }
 }
-async function askAi(name, key, brief, fetchFn = fetch, modelMs = AI_MODEL_MS, deadlineMs = AI_DEADLINE_MS, clock2 = Date.now) {
+async function askAi(name, key, brief, {
+  fetchFn = fetch,
+  modelMs = AI_MODEL_MS,
+  deadlineMs = AI_DEADLINE_MS,
+  clock: clock2 = Date.now,
+  rules = AI_RULES
+} = {}) {
   if (!key) return { ok: false, error: "no key" };
   const errors = [];
   const end = clock2() + deadlineMs;
@@ -2145,7 +2151,7 @@ async function askAi(name, key, brief, fetchFn = fetch, modelMs = AI_MODEL_MS, d
       break;
     }
     try {
-      const text = await callOne(name, model, key, brief, fetchFn, Math.min(modelMs, left));
+      const text = await callOne(name, model, key, brief, rules, fetchFn, Math.min(modelMs, left));
       if (text) return { ok: true, text, model };
       errors.push(`${model}: empty`);
     } catch (e) {
@@ -2167,6 +2173,70 @@ function aiReply(name, result) {
     "",
     `<i>\u0631\u0623\u064A \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A (${esc(result.model)}) \u0645\u0628\u0646\u064A \u0639\u0644\u0649 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0646\u0638\u0627\u0645\u060C \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631\u060C \u0648\u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629.</i>`
   ].join("\n");
+}
+var AI_VOTE_RULES = [
+  "\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0641\u0646\u064A \u0644\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628. \u0644\u0643\u0644 \u0641\u0631\u064A\u0645\u060C \u0642\u0631\u0651\u0631: \u0647\u0644 \u0633\u062A\u063A\u0644\u0642 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0645 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0641\u062A\u062A\u0627\u062D\u0647\u0627 (up) \u0623\u0645 \u0623\u062F\u0646\u0649 (down)\u061F",
+  "\u0625\u0630\u0627 \u0644\u0645 \u064A\u0643\u0646 \u0644\u062F\u064A\u0643 \u0631\u0623\u064A\u060C \u0627\u0643\u062A\u0628 flat. \u0627\u0639\u062A\u0645\u062F \u0641\u0642\u0637 \u0639\u0644\u0649 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0645\u0639\u0637\u0627\u0629.",
+  "\u0623\u062C\u0628 \u0628\u0633\u0637\u0631 \u0648\u0627\u062D\u062F \u0641\u0642\u0637 \u0628\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0634\u0643\u0644 \u0628\u0627\u0644\u0636\u0628\u0637\u060C \u062F\u0648\u0646 \u0623\u064A \u0643\u0644\u0645\u0629 \u0623\u062E\u0631\u0649:",
+  "VOTES 5m:up 15m:down 1h:flat 4h:up 1d:down"
+].join("\n");
+function parseVotes(text) {
+  const out = {};
+  for (const m of text.matchAll(/\b(5m|15m|1h|4h|1d)\s*[:=]\s*(up|down|flat)\b/gi))
+    out[m[1].toLowerCase()] = m[2].toLowerCase();
+  return out;
+}
+var MAX_VOTES = 3e3;
+function parseAiVotes(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (v) => typeof v === "object" && v !== null && (v.ai === "groq" || v.ai === "gemini") && AI_TFS.includes(v.tf) && (v.dir === "up" || v.dir === "down" || v.dir === "flat") && typeof v.at === "number" && typeof v.start === "number"
+  );
+}
+function nextOpen(at2, step, lastOpen) {
+  let s = lastOpen === void 0 ? Math.floor(at2 / step) * step : lastOpen;
+  while (s <= at2) s += step;
+  return s;
+}
+function scoreVotes(votes, candles, steps, now) {
+  const out = [];
+  for (const v of votes) {
+    if (v.hit !== void 0) {
+      out.push(v);
+      continue;
+    }
+    const wait = Math.max(4 * steps[v.tf], 4 * 864e5);
+    const c = candles[v.tf]?.find((k) => k.openTime >= v.start && k.openTime < v.start + wait);
+    if (c) {
+      out.push({
+        ...v,
+        hit: v.dir === "flat" ? null : v.dir === "up" ? c.close > c.open : c.close < c.open
+      });
+      continue;
+    }
+    if (now < v.start + wait) out.push(v);
+  }
+  return out.slice(-MAX_VOTES);
+}
+function voteBoardLines(votes) {
+  const lines = ["", "\u{1F916}\u2728 <b>\u0622\u0631\u0627\u0621 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u064A\u0646: \u0647\u0644 \u0623\u0635\u0627\u0628\u0627 \u0644\u0648\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629\u061F</b> (\u0627\u0644\u0635\u062F\u0641\u0629 = 50%)"];
+  for (const ai of ["groq", "gemini"]) {
+    const parts = [];
+    for (const tf of AI_TFS) {
+      const done = votes.filter((v) => v.ai === ai && v.tf === tf && typeof v.hit === "boolean");
+      if (!done.length) continue;
+      const hits = done.filter((v) => v.hit).length;
+      const p = hits / done.length;
+      const half = 1.96 * Math.sqrt(p * (1 - p) / done.length);
+      const mark = done.length < 30 ? "\u23F3" : p - half > 0.5 ? "\u2705" : p + half < 0.5 ? "\u274C" : "\u26AA";
+      parts.push(`${ASK_TF_AR[tf]} ${Math.round(p * 100)}% \u0645\u0646 ${done.length} ${mark}`);
+    }
+    lines.push(`${AI_LABEL[ai]}: ${parts.length ? parts.join(" \xB7 ") : "\u0644\u0627 \u0622\u0631\u0627\u0621 \u0645\u0642\u0627\u0633\u0629 \u0628\u0639\u062F"}`);
+  }
+  lines.push(
+    "<i>\u23F3 \u0623\u0642\u0644 \u0645\u0646 30 \u0631\u0623\u064A\u0627\u064B \xB7 \u2705 \u0623\u0641\u0636\u0644 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \u0628\u062B\u0642\u0629 \xB7 \u274C \u0623\u0633\u0648\u0623 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \xB7 \u26AA \u0644\u0627 \u064A\u062E\u062A\u0644\u0641 \u0639\u0646 \u0627\u0644\u0635\u062F\u0641\u0629. \u0627\u0644\u0622\u0631\u0627\u0621 \u062A\u064F\u062C\u0645\u0639 \u0643\u0644 15 \u062F\u0642\u064A\u0642\u0629 \u0628\u0635\u0645\u062A \u0648\u0644\u0627 \u062A\u064F\u0631\u0633\u0644 \u0643\u0625\u0634\u0627\u0631\u0627\u062A.</i>"
+  );
+  return lines;
 }
 
 // src/server/auth.ts
@@ -2963,6 +3033,7 @@ function boardText(state) {
       `\u21B3 ${verdict(s)}`
     );
   }
+  lines.push(...voteBoardLines(state.aiVotes));
   lines.push(
     "",
     "<i>\u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0645\u0643\u062A\u0648\u0628\u0629 \u0645\u0633\u0628\u0642\u0627\u064B: \u0623\u0642\u0644 \u0645\u0646 30 \u0635\u0641\u0642\u0629 \u0644\u0627 \u062D\u0643\u0645. \u0646\u0648\u0639 \u064A\u0628\u0642\u0649 \u062E\u0627\u0633\u0631\u0627\u064B \u0628\u0639\u062F 200 \u0635\u0641\u0642\u0629\u060C \u0623\u0648 \u0645\u062C\u0627\u0644\u0647 \u0643\u0644\u0647 \u062A\u062D\u062A \u0627\u0644\u0635\u0641\u0631\u060C \u064A\u062A\u0648\u0642\u0641 \u0646\u0647\u0627\u0626\u064A\u0627\u064B. \u0646\u0648\u0639 \u064A\u062A\u062C\u0627\u0648\u0632 300 \u0635\u0641\u0642\u0629 \u0648\u0645\u062C\u0627\u0644\u0647 \u0643\u0644\u0647 \u0641\u0648\u0642 \u0627\u0644\u0635\u0641\u0631 \u064A\u064F\u0642\u062A\u0631\u062D \u0644\u0644\u0625\u0631\u0633\u0627\u0644\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643.</i>"
@@ -3477,9 +3548,9 @@ function isBrokerBreak(utcMs) {
   return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
 }
 var MAX_HOLIDAY_MS = 4 * 24 * 36e5;
-function gapDuringClosedMarket(prevOpen, nextOpen, stepMs) {
-  if (nextOpen - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen)) return true;
-  for (let t = prevOpen + stepMs; t < nextOpen; t += stepMs) {
+function gapDuringClosedMarket(prevOpen, nextOpen2, stepMs) {
+  if (nextOpen2 - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen2)) return true;
+  for (let t = prevOpen + stepMs; t < nextOpen2; t += stepMs) {
     if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
   }
   return true;
@@ -4327,6 +4398,14 @@ var CLOSE_GRACE_MS = 5e3;
 var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
 var BREAKOUT_LIVE = false;
+var AI_STEPS = {
+  "5m": 5 * 6e4,
+  "15m": 15 * 6e4,
+  "30m": 30 * 6e4,
+  "1h": 36e5,
+  "4h": 4 * 36e5,
+  "1d": 864e5
+};
 var LIVE_TIERS = ["yellow"];
 var GREEN_TFS = ["15m"];
 var MAX_SHADOW = 500;
@@ -4368,7 +4447,8 @@ var EMPTY_STATE = {
   day: null,
   held: [],
   shadow: [],
-  ideas: []
+  ideas: [],
+  aiVotes: []
 };
 var isObject = (v) => typeof v === "object" && v !== null;
 function parseSettings(raw) {
@@ -4414,7 +4494,8 @@ function parseState(raw) {
     day: isObject(raw["day"]) && isObject(raw["day"]["report"]) && Array.isArray(raw["day"]["notes"]) ? raw["day"] : null,
     held: parseHeld(raw["held"]),
     shadow: journalOf(raw["shadow"]).entries,
-    ideas: journalOf(raw["ideas"]).entries
+    ideas: journalOf(raw["ideas"]).entries,
+    aiVotes: parseAiVotes(raw["aiVotes"])
   };
 }
 var journalOf = (raw) => parseJournalReport(JSON.stringify(raw ?? []));
@@ -4591,6 +4672,7 @@ async function runOnce(input, deps) {
   const held = [];
   let shadow = input.shadow;
   let ideas = input.ideas;
+  let aiVotes = [...input.aiVotes];
   if (input.journalDropped)
     log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
   const now = deps.now();
@@ -4821,6 +4903,35 @@ async function runOnce(input, deps) {
         ...reports["15m"]?.notes ?? []
       ].filter((x) => x !== null);
     }
+    aiVotes = scoreVotes(aiVotes, set, AI_STEPS, now);
+    if (deps.aiVote && newBars.includes("15m")) {
+      const last = (set["5m"] ?? []).at(-1);
+      const brief = last ? marketBrief(set, last.close, {
+        daily: set["1d"],
+        usd,
+        events: upcomingEvents(now, 1),
+        now
+      }) : null;
+      if (brief) {
+        const ask = deps.aiVote;
+        const answers = await Promise.all(
+          ["groq", "gemini"].map(async (ai) => [ai, await ask(ai, brief)])
+        );
+        for (const [ai, r2] of answers) {
+          if (!r2.ok) {
+            log.push(`vote ${ai}: ${r2.error.slice(0, 120)}`);
+            continue;
+          }
+          const v = parseVotes(r2.text);
+          for (const tf of AI_TFS) {
+            const dir = v[tf];
+            const lastOpen = (set[tf] ?? []).at(-1)?.openTime;
+            if (dir)
+              aiVotes.push({ ai, tf, dir, at: now, start: nextOpen(now, AI_STEPS[tf], lastOpen) });
+          }
+        }
+      }
+    }
     const five = snaps.get("5m");
     if (day && five) {
       const last5 = five.candles.at(-1);
@@ -4939,7 +5050,8 @@ ${esc(guard.reason)}`
       day: day ? { report: day, notes: dayNotes } : state.day,
       held: keepHeld(state.held, held, now),
       shadow: capJournal(shadow, MAX_SHADOW).kept,
-      ideas: capJournal(ideas, MAX_SHADOW).kept
+      ideas: capJournal(ideas, MAX_SHADOW).kept,
+      aiVotes: aiVotes.slice(-MAX_VOTES)
     },
     log
   };
@@ -4991,7 +5103,7 @@ var json = (body2, status = 200) => new Response(JSON.stringify(body2), {
 });
 var PAGE = 1e3;
 var MAX_PUBLIC_CANDLES = 2e4;
-var LEASE_MS = 5e4;
+var LEASE_MS = 9e4;
 Deno.serve(async (req) => {
   const url = Deno.env.get("SUPABASE_URL");
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -5252,7 +5364,22 @@ Deno.serve(async (req) => {
     };
     let result = await runOnce(
       { ...parseState(current.state), settings: parseSettings(current.settings) },
-      { source, quote, feed, now: () => Date.now(), send, claim, release, fx: readFx }
+      {
+        source,
+        quote,
+        feed,
+        now: () => Date.now(),
+        send,
+        claim,
+        release,
+        fx: readFx,
+        // The assistants' short votes, both at once, within 20 s.
+        aiVote: (ai, brief) => askAi(ai, ai === "groq" ? row2.groq_key : row2.gemini_key, brief, {
+          rules: AI_VOTE_RULES,
+          modelMs: 12e3,
+          deadlineMs: 2e4
+        })
+      }
     );
     if (result.archived.length) {
       const res = await rest("sama_journal_archive?on_conflict=id", {

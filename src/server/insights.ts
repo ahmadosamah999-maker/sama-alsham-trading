@@ -6,6 +6,7 @@ import type { JournalEntry } from "../app/journal";
 import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
 import { FAILURE_AR, topFailures } from "../learning/failure";
+import { voteBoardLines } from "./ai";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -495,6 +496,7 @@ export function boardText(state: BotState): string {
 			`↳ ${verdict(s)}`,
 		);
 	}
+	lines.push(...voteBoardLines(state.aiVotes));
 	lines.push(
 		"",
 		"<i>القاعدة مكتوبة مسبقاً: أقل من 30 صفقة لا حكم. نوع يبقى خاسراً بعد 200 صفقة، أو مجاله كله تحت الصفر، يتوقف نهائياً. نوع يتجاوز 300 صفقة ومجاله كله فوق الصفر يُقترح للإرسال، والقرار لك.</i>",

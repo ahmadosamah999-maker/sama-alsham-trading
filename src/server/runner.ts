@@ -62,6 +62,18 @@ import {
 import { ema } from "../indicators";
 import { FAILURE_AR, failureReasons, learnedWeights, topFailures } from "../learning/failure";
 import {
+	AI_TFS,
+	type AiName,
+	type AiResult,
+	type AiVote,
+	MAX_VOTES,
+	marketBrief,
+	nextOpen,
+	parseAiVotes,
+	parseVotes,
+	scoreVotes,
+} from "./ai";
+import {
 	type AskTf,
 	bigPictureLine,
 	chaseWarning,
@@ -132,6 +144,16 @@ export const BREAKOUT_LIVE = false;
  * levels: never tested) are measured in the shadow only, until a family shows a positive
  * expectancy on 300 shadow trades (review 2026-12-17; docs/DECISIONS.md 4.13).
  */
+/** Candle length of each timeframe the assistants vote on. */
+const AI_STEPS: Record<AskTf, number> = {
+	"5m": 5 * 60_000,
+	"15m": 15 * 60_000,
+	"30m": 30 * 60_000,
+	"1h": 3_600_000,
+	"4h": 4 * 3_600_000,
+	"1d": 86_400_000,
+};
+
 export const LIVE_TIERS: ReadonlyArray<"green" | "yellow" | "hot"> = ["yellow"];
 export const GREEN_TFS: ReadonlyArray<Timeframe> = ["15m"];
 
@@ -209,6 +231,8 @@ export interface BotState {
 	readonly shadow: ReadonlyArray<JournalEntry>;
 	/** 🧪 Practice ideas as virtual trades (`note` = "from|move"), reported, never the journal. */
 	readonly ideas: ReadonlyArray<JournalEntry>;
+	/** 🤖✨ The assistants' scored votes on the next candle of each timeframe. */
+	readonly aiVotes: ReadonlyArray<AiVote>;
 }
 
 export const EMPTY_SETTINGS: UserSettings = { balance: null };
@@ -227,6 +251,7 @@ export const EMPTY_STATE: BotState = {
 	held: [],
 	shadow: [],
 	ideas: [],
+	aiVotes: [],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -287,6 +312,7 @@ export function parseState(raw: unknown): BotState {
 		held: parseHeld(raw["held"]),
 		shadow: journalOf(raw["shadow"]).entries,
 		ideas: journalOf(raw["ideas"]).entries,
+		aiVotes: parseAiVotes(raw["aiVotes"]),
 	};
 }
 
@@ -302,6 +328,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** Asks an assistant for its short vote (AI_VOTE_RULES); none = no votes collected. */
+	readonly aiVote?: (ai: AiName, brief: string) => Promise<AiResult>;
 	/** SamaFeed's last status report (4.6+), to say why the feed stopped. */
 	readonly feed?: FeedStatus | null;
 	/** Families sent to the user (default LIVE_TIERS). */
@@ -575,6 +603,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const held: HeldSignal[] = [];
 	let shadow: ReadonlyArray<JournalEntry> = input.shadow;
 	let ideas: ReadonlyArray<JournalEntry> = input.ideas;
+	let aiVotes: AiVote[] = [...input.aiVotes];
 	if (input.journalDropped)
 		log.push(`journal: ${input.journalDropped} damaged entr(y/ies) set aside, the rest kept`);
 	const now = deps.now();
@@ -855,6 +884,39 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				...(reports["15m"]?.notes ?? []),
 			].filter((x): x is string => x !== null);
 		}
+		// 🤖✨ Scored votes: the assistants' verdict on the next candle of every timeframe, every
+		// 15 minutes, silent. Earlier votes are scored as their candles close.
+		aiVotes = scoreVotes(aiVotes, set as Partial<Record<AskTf, Candle[]>>, AI_STEPS, now);
+		if (deps.aiVote && newBars.includes("15m")) {
+			const last = (set["5m"] ?? []).at(-1);
+			const brief = last
+				? marketBrief(set as Partial<Record<AskTf, Candle[]>>, last.close, {
+						daily: set["1d"],
+						usd,
+						events: upcomingEvents(now, 1),
+						now,
+					})
+				: null;
+			if (brief) {
+				const ask = deps.aiVote;
+				const answers = await Promise.all(
+					(["groq", "gemini"] as const).map(async (ai) => [ai, await ask(ai, brief)] as const),
+				);
+				for (const [ai, r] of answers) {
+					if (!r.ok) {
+						log.push(`vote ${ai}: ${r.error.slice(0, 120)}`);
+						continue;
+					}
+					const v = parseVotes(r.text);
+					for (const tf of AI_TFS) {
+						const dir = v[tf];
+						const lastOpen = ((set as Partial<Record<AskTf, Candle[]>>)[tf] ?? []).at(-1)?.openTime;
+						if (dir)
+							aiVotes.push({ ai, tf, dir, at: now, start: nextOpen(now, AI_STEPS[tf], lastOpen) });
+					}
+				}
+			}
+		}
 		const five = snaps.get("5m");
 		if (day && five) {
 			const last5 = five.candles.at(-1) as Candle;
@@ -994,6 +1056,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			held: keepHeld(state.held, held, now),
 			shadow: capJournal(shadow, MAX_SHADOW).kept,
 			ideas: capJournal(ideas, MAX_SHADOW).kept,
+			aiVotes: aiVotes.slice(-MAX_VOTES),
 		},
 		log,
 	};

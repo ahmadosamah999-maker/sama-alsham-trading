@@ -1226,8 +1226,19 @@ describe("🧪 practice ideas on clear moves", () => {
 		expect(t1 > DAY_OPEN).toBe(true);
 		const r1 = await runOnce(
 			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(t1) },
-			deps(c1),
+			{
+				...deps(c1),
+				// The assistants vote silently: Groq on every timeframe, Gemini fails.
+				aiVote: async (ai: "groq" | "gemini") =>
+					ai === "groq"
+						? { ok: true as const, text: "VOTES 5m:up 15m:down 1h:flat 4h:up 1d:down", model: "m" }
+						: { ok: false as const, error: "busy" },
+			},
 		);
+		expect(r1.state.aiVotes.filter((v) => v.ai === "groq")).toHaveLength(5);
+		expect(r1.state.aiVotes.every((v) => v.start > t1 - 1)).toBe(true);
+		expect(r1.log).toContain("vote gemini: busy");
+		expect(messages.some((m) => m.includes("VOTES"))).toBe(false);
 		expect(r1.log).toContain("15m: 🧪 move short");
 		expect(r1.state.ideas).toHaveLength(1);
 		expect(r1.state.journal).toHaveLength(0);
@@ -1270,6 +1281,7 @@ describe("🧪 practice ideas on clear moves", () => {
 
 	it("reads stored ideas back", () => {
 		expect(parseState({}).ideas).toEqual([]);
+		expect(parseState({}).aiVotes).toEqual([]);
 	});
 });
 
