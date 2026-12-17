@@ -28,7 +28,7 @@ import {
 import { secretMatches } from "../src/server/auth";
 import { candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
-import { parseIngest } from "../src/server/ingest";
+import { parseIngest, parseStatus, readStatus } from "../src/server/ingest";
 import { parseSettings, parseState, runOnce, systemDecision } from "../src/server/runner";
 
 declare const Deno: {
@@ -195,6 +195,7 @@ Deno.serve(async (req) => {
 	};
 	const settings = parseSettings(row.settings);
 	let quote: BrokerQuote | null = parseQuote(row.broker);
+	const feed = readStatus(row.broker);
 
 	// Telegram: a command is answered the moment it is sent. Only the user's chat.
 	if (fromTelegram) {
@@ -206,6 +207,7 @@ Deno.serve(async (req) => {
 			state: { ...parseState(row.state), settings },
 			now: Date.now(),
 			quote,
+			feed,
 		});
 		let reply = out.reply;
 		if (out.analyze) {
@@ -260,7 +262,17 @@ Deno.serve(async (req) => {
 	// EA: store the candles and the quote, then analyse at once.
 	let stored = 0;
 	if (fromEa) {
-		const parsed = parseIngest(await req.json().catch(() => null), Date.now());
+		const body = await req.json().catch(() => null);
+		// SamaFeed's own state while no price arrives: kept with the quote, nothing to analyse.
+		const status = parseStatus(body, Date.now());
+		if (status) {
+			await rest("sama_trading_bot_state?id=eq.1", {
+				method: "PATCH",
+				body: JSON.stringify({ broker: { ...((row.broker as object | null) ?? {}), status } }),
+			});
+			return json({ ok: true, status: true });
+		}
+		const parsed = parseIngest(body, Date.now());
 		if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
 		const { batch } = parsed;
 		// A dollar pair: stored apart (closes only), never analysed as gold, quote untouched.
@@ -292,7 +304,9 @@ Deno.serve(async (req) => {
 			const prev = (row.broker as { forming?: unknown } | null)?.forming;
 			await rest("sama_trading_bot_state?id=eq.1", {
 				method: "PATCH",
-				body: JSON.stringify({ broker: { ...quote, forming: batch.forming ?? prev ?? null } }),
+				body: JSON.stringify({
+					broker: { ...quote, forming: batch.forming ?? prev ?? null, status: feed },
+				}),
 			});
 		}
 		// A heartbeat without candles needs no analysis.
@@ -329,7 +343,7 @@ Deno.serve(async (req) => {
 
 		let result = await runOnce(
 			{ ...parseState(current.state), settings: parseSettings(current.settings) },
-			{ source, quote, now: () => Date.now(), send, claim, release, fx: readFx },
+			{ source, quote, feed, now: () => Date.now(), send, claim, release, fx: readFx },
 		);
 		// Settled entries leaving the live state are kept in the archive, never deleted.
 		if (result.archived.length) {

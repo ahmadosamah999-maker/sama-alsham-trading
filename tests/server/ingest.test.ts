@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_BARS_PER_BATCH, parseIngest } from "../../src/server/ingest";
+import { MAX_BARS_PER_BATCH, parseIngest, parseStatus, readStatus } from "../../src/server/ingest";
 
 const NOW = Date.UTC(2026, 11, 15, 10, 7, 3);
 const T = Date.UTC(2026, 11, 15, 10, 0) / 1000; // the 10:00 5m bar closed at 10:05
@@ -89,5 +89,30 @@ describe("parseIngest", () => {
 			bad({ bars: Array.from({ length: MAX_BARS_PER_BATCH + 1 }, () => base.bars[0]) }),
 		).toContain("bad payload");
 		expect(parseIngest(null, NOW).ok).toBe(false);
+	});
+});
+
+describe("SamaFeed's status report (4.6)", () => {
+	it("reads whether MT4 is connected and how long without a price", () => {
+		const now = Date.UTC(2026, 11, 17, 15);
+		expect(
+			parseStatus({ symbol: "XAUUSD", status: { connected: false, idleSec: 300 } }, now),
+		).toEqual({
+			connected: false,
+			idleSec: 300,
+			seenAt: now,
+		});
+		expect(
+			parseStatus({ symbol: "EURUSD", status: { connected: true, idleSec: 1 } }, now),
+		).toBeNull();
+		expect(parseStatus({ symbol: "XAUUSD", bid: 1 }, now)).toBeNull();
+		expect(parseStatus(null, now)).toBeNull();
+		expect(readStatus({ bid: 1, status: { connected: true, idleSec: 5, seenAt: now } })).toEqual({
+			connected: true,
+			idleSec: 5,
+			seenAt: now,
+		});
+		expect(readStatus({ status: { connected: "yes" } })).toBeNull();
+		expect(readStatus(null)).toBeNull();
 	});
 });

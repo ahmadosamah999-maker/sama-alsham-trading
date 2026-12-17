@@ -2985,7 +2985,7 @@ function handleCommand(text, ctx) {
     case "/price":
       return keep(priceText(ctx.quote, ctx.now));
     case "/status":
-      return keep(statusText(ctx.state, ctx.now, ctx.quote));
+      return keep(statusText(ctx.state, ctx.now, ctx.quote, ctx.feed ?? null));
     default:
       return keep(HELP);
   }
@@ -3040,11 +3040,22 @@ function ago(ms) {
   if (m < 60) return `${m} \u062F\u0642\u064A\u0642\u0629`;
   return `${Math.floor(m / 60)} \u0633\u0627\u0639\u0629 \u0648${m % 60} \u062F\u0642\u064A\u0642\u0629`;
 }
-function feedLine(quote, now) {
+var STATUS_FRESH_MS = 3 * 6e4;
+function feedDownText(since, status, now) {
+  const at2 = esc(clock(since));
+  if (status && now - status.seenAt < STATUS_FRESH_MS)
+    return status.connected ? `\u26AA <b>MT4 \u0645\u062A\u0635\u0644 \u0644\u0643\u0646 \u0644\u0627 \u062A\u0635\u0644 \u0623\u0633\u0639\u0627\u0631 \u062C\u062F\u064A\u062F\u0629</b> \u0645\u0646\u0630 ${at2}
+SamaFeed \u064A\u0639\u0645\u0644. \u0642\u062F \u064A\u0643\u0648\u0646 \u0627\u0644\u0630\u0647\u0628 \u0645\u062A\u0648\u0642\u0641\u0627\u064B \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0622\u0646\u060C \u0623\u0648 \u0627\u0644\u0631\u0633\u0645 \u0644\u064A\u0633 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628.` : `\u{1F534} <b>MT4 \u0645\u0641\u062A\u0648\u062D \u0644\u0643\u0646\u0647 \u063A\u064A\u0631 \u0645\u062A\u0635\u0644 \u0628\u0633\u064A\u0631\u0641\u0631 \u0627\u0644\u0648\u0633\u064A\u0637</b> \u0645\u0646\u0630 ${at2}
+SamaFeed \u064A\u0639\u0645\u0644 \u0648\u064A\u0646\u062A\u0638\u0631. \u0627\u0636\u063A\u0637 \u0645\u0624\u0634\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0623\u0633\u0641\u0644 \u064A\u0645\u064A\u0646 MT4 \u0648\u0627\u062E\u062A\u0631 \u0633\u064A\u0631\u0641\u0631 \u0627\u0644\u0648\u0633\u064A\u0637\u060C \u0623\u0648 \u0623\u0639\u062F \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0645\u0646 File \u062B\u0645 Login.`;
+  return `\u{1F534} <b>MT4 \u0644\u0627 \u064A\u0631\u0633\u0644 \u0634\u064A\u0626\u0627\u064B</b> \u0645\u0646\u0630 ${at2}
+\u0627\u0644\u0633\u0628\u0628 \u0623\u062D\u062F \u062B\u0644\u0627\u062B\u0629: MT4 \u0645\u063A\u0644\u0642\u060C \u0623\u0648 SamaFeed \u0644\u064A\u0633 \u0639\u0644\u0649 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628\u060C \u0623\u0648 \u0632\u0631 AutoTrading \u0645\u0637\u0641\u0623 (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0623\u062E\u0636\u0631). \u0644\u0627 \u062A\u062D\u0644\u064A\u0644 \u0648\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u064A\u0639\u0648\u062F.`;
+}
+function feedLine(quote, now, status = null) {
   if (quote === null) return "\u{1F534} \u0644\u0645 \u062A\u0635\u0644 \u0623\u064A \u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0646 \u0648\u0633\u064A\u0637\u0643 \u0628\u0639\u062F: \u062B\u0628\u0651\u062A \u0628\u0631\u0646\u0627\u0645\u062C SamaFeed \u0641\u064A MT4.";
   const age = Math.max(0, now - quote.at);
   if (!isQuoteFresh(quote, now))
-    return `\u{1F534} <b>MT4 \u0645\u062A\u0648\u0642\u0641</b> \u0645\u0646\u0630 ${esc(dateTime(quote.at))} (${ago(age)}): \u0634\u063A\u0651\u0644\u0647 \u0639\u0644\u0649 \u0627\u0644\u0643\u0645\u0628\u064A\u0648\u062A\u0631\u060C \u0648\u062A\u0623\u0643\u062F \u0645\u0646 SamaFeed \u{1F642} \u0639\u0644\u0649 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628.`;
+    return `${feedDownText(quote.at, status, now)}
+(\u0622\u062E\u0631 \u0633\u0639\u0631 \u0642\u0628\u0644 ${ago(age)})`;
   return `\u{1F7E2} <b>MT4 \u0645\u062A\u0635\u0644</b>: \u0622\u062E\u0631 \u0633\u0639\u0631 \u0642\u0628\u0644 ${ago(age)} (${esc(quote.symbol)})`;
 }
 function priceText(quote, now) {
@@ -3058,8 +3069,8 @@ function priceText(quote, now) {
     `\u0627\u0644\u0648\u0642\u062A: ${esc(dateTimeSec(q.at))}`
   ].join("\n");
 }
-function statusText(state, now, quote) {
-  const lines = ["<b>\u{1F4CA} \u062D\u0627\u0644\u0629 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \u0627\u0644\u0622\u0646</b>", feedLine(quote, now), ""];
+function statusText(state, now, quote, feed = null) {
+  const lines = ["<b>\u{1F4CA} \u062D\u0627\u0644\u0629 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 \u0627\u0644\u0622\u0646</b>", feedLine(quote, now, feed), ""];
   for (const tf of TFS) {
     const d = state.decisions[tf];
     if (!d) {
@@ -3197,6 +3208,19 @@ function parseIngest(raw, now) {
       ) : null
     }
   };
+}
+var statusPayload = z3.object({
+  symbol: z3.string().min(1).max(32),
+  status: z3.object({ connected: z3.boolean(), idleSec: z3.number().int().nonnegative() })
+});
+function parseStatus(raw, now) {
+  const p = statusPayload.safeParse(raw);
+  if (!p.success || !GOLD_SYMBOL.test(p.data.symbol)) return null;
+  return { ...p.data.status, seenAt: now };
+}
+function readStatus(raw) {
+  const s = raw?.status;
+  return s && typeof s.connected === "boolean" && typeof s.idleSec === "number" && typeof s.seenAt === "number" ? { connected: s.connected, idleSec: s.idleSec, seenAt: s.seenAt } : null;
 }
 
 // src/analysis/breakout.ts
@@ -4733,11 +4757,7 @@ ${esc(guard.reason)}`
     feedDownSince = null;
   } else if (!fresh && feedDownSince === null && quote !== null && now - quote.at > FEED_DOWN_MS && !isWeekendWindow(now)) {
     feedDownSince = quote.at;
-    await deliver(
-      `feed:down:${quote.at}`,
-      `\u{1F534} <b>MT4 \u0645\u062A\u0648\u0642\u0641</b> \u0645\u0646\u0630 ${esc(clock(quote.at))}
-\u0634\u063A\u0651\u0644 MT4 \u0639\u0644\u0649 \u0627\u0644\u0643\u0645\u0628\u064A\u0648\u062A\u0631 \u0648\u062A\u0623\u0643\u062F \u0645\u0646 SamaFeed \u{1F642} \u0639\u0644\u0649 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628. \u0644\u0627 \u062A\u062D\u0644\u064A\u0644 \u0648\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u064A\u0639\u0648\u062F.`
-    );
+    await deliver(`feed:down:${quote.at}`, feedDownText(quote.at, deps.feed ?? null, now));
   }
   const week = weeklyDue(now);
   if (week)
@@ -4942,13 +4962,15 @@ Deno.serve(async (req) => {
   };
   const settings = parseSettings(row2.settings);
   let quote = parseQuote(row2.broker);
+  const feed = readStatus(row2.broker);
   if (fromTelegram) {
     const update = await req.json().catch(() => ({}));
     if (String(update.message?.chat?.id ?? "") !== row2.chat_id) return json({ ok: true });
     const out = handleCommand(update.message?.text ?? "", {
       state: { ...parseState(row2.state), settings },
       now: Date.now(),
-      quote
+      quote,
+      feed
     });
     let reply = out.reply;
     if (out.analyze) {
@@ -4995,7 +5017,16 @@ Deno.serve(async (req) => {
   }
   let stored = 0;
   if (fromEa) {
-    const parsed = parseIngest(await req.json().catch(() => null), Date.now());
+    const body2 = await req.json().catch(() => null);
+    const status = parseStatus(body2, Date.now());
+    if (status) {
+      await rest("sama_trading_bot_state?id=eq.1", {
+        method: "PATCH",
+        body: JSON.stringify({ broker: { ...row2.broker ?? {}, status } })
+      });
+      return json({ ok: true, status: true });
+    }
+    const parsed = parseIngest(body2, Date.now());
     if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
     const { batch } = parsed;
     if (batch.fx !== null) {
@@ -5025,7 +5056,9 @@ Deno.serve(async (req) => {
       const prev = row2.broker?.forming;
       await rest("sama_trading_bot_state?id=eq.1", {
         method: "PATCH",
-        body: JSON.stringify({ broker: { ...quote, forming: batch.forming ?? prev ?? null } })
+        body: JSON.stringify({
+          broker: { ...quote, forming: batch.forming ?? prev ?? null, status: feed }
+        })
       });
     }
     if (!stored) return json({ ok: true, stored });
@@ -5050,7 +5083,7 @@ Deno.serve(async (req) => {
     };
     let result = await runOnce(
       { ...parseState(current.state), settings: parseSettings(current.settings) },
-      { source, quote, now: () => Date.now(), send, claim, release, fx: readFx }
+      { source, quote, feed, now: () => Date.now(), send, claim, release, fx: readFx }
     );
     if (result.archived.length) {
       const res = await rest("sama_journal_archive?on_conflict=id", {

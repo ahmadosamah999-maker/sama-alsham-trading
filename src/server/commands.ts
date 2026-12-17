@@ -7,6 +7,7 @@ import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import type { AskTf } from "./candle-analysis";
 import { dayText } from "./day-report";
+import type { FeedStatus } from "./ingest";
 import { boardText, checkText, lotOf, signalsText, whyText } from "./insights";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
@@ -29,6 +30,8 @@ export interface CommandContext {
 	readonly state: BotState;
 	readonly now: number;
 	readonly quote: BrokerQuote | null;
+	/** SamaFeed's last status report, if any. */
+	readonly feed?: FeedStatus | null | undefined;
 }
 
 export interface CommandResult {
@@ -200,7 +203,7 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		case "/price":
 			return keep(priceText(ctx.quote, ctx.now));
 		case "/status":
-			return keep(statusText(ctx.state, ctx.now, ctx.quote));
+			return keep(statusText(ctx.state, ctx.now, ctx.quote, ctx.feed ?? null));
 		default:
 			return keep(HELP);
 	}
@@ -276,11 +279,32 @@ export function ago(ms: number): string {
 	return `${Math.floor(m / 60)} ساعة و${m % 60} دقيقة`;
 }
 
-export function feedLine(quote: BrokerQuote | null, now: number): string {
+/** A status from SamaFeed counts while it is less than 3 minutes old (it comes every minute). */
+const STATUS_FRESH_MS = 3 * 60_000;
+
+/**
+ * Why no price arrives, said plainly: from SamaFeed's own status when it still reports (MT4
+ * open but not connected to the broker, or connected without new prices), else the three
+ * usual causes of total silence.
+ */
+export function feedDownText(since: number, status: FeedStatus | null, now: number): string {
+	const at = fmt.esc(fmt.clock(since));
+	if (status && now - status.seenAt < STATUS_FRESH_MS)
+		return status.connected
+			? `⚪ <b>MT4 متصل لكن لا تصل أسعار جديدة</b> منذ ${at}\nSamaFeed يعمل. قد يكون الذهب متوقفاً عند وسيطك الآن، أو الرسم ليس رسم الذهب.`
+			: `🔴 <b>MT4 مفتوح لكنه غير متصل بسيرفر الوسيط</b> منذ ${at}\nSamaFeed يعمل وينتظر. اضغط مؤشر الاتصال أسفل يمين MT4 واختر سيرفر الوسيط، أو أعد تسجيل الدخول من File ثم Login.`;
+	return `🔴 <b>MT4 لا يرسل شيئاً</b> منذ ${at}\nالسبب أحد ثلاثة: MT4 مغلق، أو SamaFeed ليس على رسم الذهب، أو زر AutoTrading مطفأ (يجب أن يكون أخضر). لا تحليل ولا إشارات حتى يعود.`;
+}
+
+export function feedLine(
+	quote: BrokerQuote | null,
+	now: number,
+	status: FeedStatus | null = null,
+): string {
 	if (quote === null) return "🔴 لم تصل أي بيانات من وسيطك بعد: ثبّت برنامج SamaFeed في MT4.";
 	const age = Math.max(0, now - quote.at);
 	if (!isQuoteFresh(quote, now))
-		return `🔴 <b>MT4 متوقف</b> منذ ${fmt.esc(fmt.dateTime(quote.at))} (${ago(age)}): شغّله على الكمبيوتر، وتأكد من SamaFeed 🙂 على رسم الذهب.`;
+		return `${feedDownText(quote.at, status, now)}\n(آخر سعر قبل ${ago(age)})`;
 	return `🟢 <b>MT4 متصل</b>: آخر سعر قبل ${ago(age)} (${fmt.esc(quote.symbol)})`;
 }
 
@@ -296,8 +320,13 @@ export function priceText(quote: BrokerQuote | null, now: number): string {
 	].join("\n");
 }
 
-export function statusText(state: BotState, now: number, quote: BrokerQuote | null): string {
-	const lines = ["<b>📊 حالة سما الشام الآن</b>", feedLine(quote, now), ""];
+export function statusText(
+	state: BotState,
+	now: number,
+	quote: BrokerQuote | null,
+	feed: FeedStatus | null = null,
+): string {
+	const lines = ["<b>📊 حالة سما الشام الآن</b>", feedLine(quote, now, feed), ""];
 	for (const tf of TFS) {
 		const d = state.decisions[tf];
 		if (!d) {

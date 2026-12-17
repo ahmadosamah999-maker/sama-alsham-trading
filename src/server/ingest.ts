@@ -135,3 +135,40 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 		},
 	};
 }
+
+/**
+ * SamaFeed 4.6 reports its own state when no price has arrived for two minutes: whether MT4
+ * is connected to the broker's server and how long it has gone without a price. It tells
+ * "MT4 is open but not connected" apart from "MT4 sends nothing at all" (closed, SamaFeed
+ * removed, AutoTrading off).
+ */
+export interface FeedStatus {
+	readonly connected: boolean;
+	/** Seconds since the last price reached MT4 (a large number when none since the start). */
+	readonly idleSec: number;
+	/** When the server received it (UTC ms). */
+	readonly seenAt: number;
+}
+
+const statusPayload = z.object({
+	symbol: z.string().min(1).max(32),
+	status: z.object({ connected: z.boolean(), idleSec: z.number().int().nonnegative() }),
+});
+
+/** A status report from the EA, or null when the body is not one. */
+export function parseStatus(raw: unknown, now: number): FeedStatus | null {
+	const p = statusPayload.safeParse(raw);
+	if (!p.success || !GOLD_SYMBOL.test(p.data.symbol)) return null;
+	return { ...p.data.status, seenAt: now };
+}
+
+/** A stored status (from the broker column), or null. */
+export function readStatus(raw: unknown): FeedStatus | null {
+	const s = (raw as { status?: unknown } | null)?.status as Partial<FeedStatus> | undefined;
+	return s &&
+		typeof s.connected === "boolean" &&
+		typeof s.idleSec === "number" &&
+		typeof s.seenAt === "number"
+		? { connected: s.connected, idleSec: s.idleSec, seenAt: s.seenAt }
+		: null;
+}

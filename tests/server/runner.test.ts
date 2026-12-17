@@ -331,13 +331,26 @@ describe("runOnce", () => {
 			now: () => (clockNow = tue),
 		});
 		expect(down.state.feedDownSince).toBe(tue - FEED_DOWN_MS - 1);
-		expect(msgs.filter((m) => m.includes("MT4 متوقف"))).toHaveLength(1);
+		expect(msgs.filter((m) => m.includes("MT4 لا يرسل شيئاً"))).toHaveLength(1);
+		// With SamaFeed 4.6 still reporting, the alert says MT4 is not connected to the broker.
+		const said: string[] = [];
+		await runOnce(start, {
+			...base,
+			send: async (m: string) => {
+				said.push(m);
+				return true;
+			},
+			quote: quoteAt(tue - FEED_DOWN_MS - 1),
+			feed: { connected: false, idleSec: 700, seenAt: tue - 30_000 },
+			now: () => (clockNow = tue),
+		});
+		expect(said.some((m) => m.includes("غير متصل بسيرفر الوسيط"))).toBe(true);
 		await runOnce(down.state, {
 			...base,
 			quote: quoteAt(tue - FEED_DOWN_MS - 1),
 			now: () => (clockNow = tue + 60_000),
 		});
-		expect(msgs.filter((m) => m.includes("MT4 متوقف"))).toHaveLength(1);
+		expect(msgs.filter((m) => m.includes("MT4 لا يرسل شيئاً"))).toHaveLength(1);
 		const up = await runOnce(down.state, {
 			...base,
 			quote: quoteAt(tue + 120_000),

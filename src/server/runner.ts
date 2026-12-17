@@ -69,8 +69,9 @@ import {
 	readMarket,
 	type SystemDecision,
 } from "./candle-analysis";
-import { KEYBOARD, type UserSettings } from "./commands";
+import { feedDownText, KEYBOARD, type UserSettings } from "./commands";
 import { dayText } from "./day-report";
+import type { FeedStatus } from "./ingest";
 import {
 	type HeldSignal,
 	ideaResultText,
@@ -300,6 +301,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** SamaFeed's last status report (4.6+), to say why the feed stopped. */
+	readonly feed?: FeedStatus | null;
 	/** Families sent to the user (default LIVE_TIERS). */
 	readonly liveTiers?: ReadonlyArray<"green" | "yellow" | "hot">;
 	/** Send breakout signals (default BREAKOUT_LIVE). */
@@ -951,10 +954,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		!isWeekendWindow(now)
 	) {
 		feedDownSince = quote.at;
-		await deliver(
-			`feed:down:${quote.at}`,
-			`🔴 <b>MT4 متوقف</b> منذ ${fmt.esc(fmt.clock(quote.at))}\nشغّل MT4 على الكمبيوتر وتأكد من SamaFeed 🙂 على رسم الذهب. لا تحليل ولا إشارات حتى يعود.`,
-		);
+		await deliver(`feed:down:${quote.at}`, feedDownText(quote.at, deps.feed ?? null, now));
 	}
 
 	const week = weeklyDue(now);

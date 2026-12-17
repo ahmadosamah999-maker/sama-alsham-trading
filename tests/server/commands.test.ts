@@ -74,7 +74,7 @@ describe("handleCommand", () => {
 describe("feed and price lines", () => {
 	it("says whether the broker feed is live, stale or never set up", () => {
 		expect(feedLine(quote, T)).toContain("🟢");
-		expect(feedLine({ ...quote, at: T - 10 * 60_000 }, T)).toContain("MT4 متوقف");
+		expect(feedLine({ ...quote, at: T - 10 * 60_000 }, T)).toContain("MT4 لا يرسل شيئاً");
 		expect(feedLine(null, T)).toContain("SamaFeed");
 		const p = priceText(quote, T);
 		expect(p).toContain("<code>3667.22</code>");

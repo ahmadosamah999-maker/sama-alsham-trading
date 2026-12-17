@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SamaFeed.mq4 - Sama Al-Sham Trading 4.5                          |
+//| SamaFeed.mq4 - Sama Al-Sham Trading 4.6                          |
 //|                                                                  |
 //| READ-ONLY. Sends the closed gold candles (M5, M15, H1, H4, D1),  |
 //| the current price of YOUR broker, and the hourly closes of       |
@@ -8,7 +8,7 @@
 //| OrderClose, OrderModify or OrderDelete. It cannot trade.         |
 //+------------------------------------------------------------------+
 #property copyright "Sama Al-Sham Trading"
-#property version   "4.50"
+#property version   "4.60"
 #property strict
 
 input string ServerUrl    = "https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1";
@@ -25,6 +25,7 @@ int      g_periods[TF_COUNT] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4, PER
 string   g_names[TF_COUNT]   = {"5m", "15m", "1h", "4h", "1d"};
 datetime g_lastSent[TF_COUNT];
 datetime g_lastBeat = 0;
+datetime g_lastStatus = 0; // local time of the last status report
 datetime g_lastTick = 0;   // local time of the last tick
 int      g_offset   = 0;   // broker time minus UTC, in seconds
 bool     g_ready    = false;
@@ -94,11 +95,18 @@ void OnTick()
 //+------------------------------------------------------------------+
 void OnTimer()
   {
-   if(!g_ready)
+   // No price for 2 minutes (or none since the start): nothing new to send, but say once a
+   // minute that SamaFeed is alive and whether MT4 is connected to the broker's server, so the
+   // server can tell "not connected" apart from "MT4 closed".
+   if(!g_ready || TimeLocal() - g_lastTick > 120)
+     {
+      if(TimeLocal() - g_lastStatus >= 60)
+        {
+         if(PostStatus())
+            g_lastStatus = TimeLocal();
+        }
       return;
-   // No tick for 2 minutes: the market is closed or quiet. Nothing new to send.
-   if(TimeLocal() - g_lastTick > 120)
-      return;
+     }
    RefreshRates();
    for(int k = 0; k < TF_COUNT; k++)
      {
@@ -216,6 +224,18 @@ string Px(double v)
   }
 
 //+------------------------------------------------------------------+
+//| SamaFeed's own state: connected to the broker? seconds without a price.|
+//+------------------------------------------------------------------+
+bool PostStatus()
+  {
+   long idle = (g_lastTick == 0) ? 999999 : (long)(TimeLocal() - g_lastTick);
+   string body = "{\"symbol\":\"" + Symbol() + "\""
+                 + ",\"status\":{\"connected\":" + (IsConnected() ? "true" : "false")
+                 + ",\"idleSec\":" + IntegerToString(idle) + "}}";
+   return(Send(body));
+  }
+
+//+------------------------------------------------------------------+
 //| One HTTPS POST to the server. Returns true when it was stored.   |
 //+------------------------------------------------------------------+
 bool Post(string sym, string tf, string bars)
@@ -229,6 +249,12 @@ bool Post(string sym, string tf, string bars)
                  + ",\"tf\":\"" + tf + "\""
                  + (sym == Symbol() ? ",\"forming\":" + Forming() : "")
                  + ",\"bars\":[" + bars + "]}";
+   return(Send(body));
+  }
+
+//+------------------------------------------------------------------+
+bool Send(string body)
+  {
    char data[];
    char result[];
    string resultHeaders;

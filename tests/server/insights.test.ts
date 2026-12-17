@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DayReport } from "../../src/analysis/day";
 import type { Signal } from "../../src/analysis/decide";
 import type { JournalEntry } from "../../src/app/journal";
-import { handleCommand } from "../../src/server/commands";
+import { feedDownText, handleCommand } from "../../src/server/commands";
 import {
 	boardText,
 	CHECK_HELP,
@@ -386,9 +386,9 @@ describe("🩺 status button", () => {
 		const press = (quote: ReturnType<typeof q> | null) =>
 			handleCommand("🩺 الحالة", { state: state(), now: NOW, quote }).reply;
 		expect(press(q(NOW - 5_000))).toContain("🟢 <b>MT4 متصل</b>: آخر سعر قبل 5 ثانية");
-		expect(press(q(NOW - 30 * 60_000))).toContain("🔴 <b>MT4 متوقف</b>");
-		expect(press(q(NOW - 30 * 60_000))).toContain("(30 دقيقة)");
-		expect(press(q(NOW - 170 * 60_000))).toContain("(2 ساعة و50 دقيقة)");
+		expect(press(q(NOW - 30 * 60_000))).toContain("🔴 <b>MT4 لا يرسل شيئاً</b>");
+		expect(press(q(NOW - 30 * 60_000))).toContain("(آخر سعر قبل 30 دقيقة)");
+		expect(press(q(NOW - 170 * 60_000))).toContain("(آخر سعر قبل 2 ساعة و50 دقيقة)");
 		expect(press(null)).toContain("🔴 لم تصل أي بيانات");
 	});
 });
@@ -510,5 +510,31 @@ describe("small helpers", () => {
 		expect(newsWithin(Date.UTC(2026, 11, 10, 12), 2 * HOUR)).toContain("CPI");
 		expect(newsWithin(Date.UTC(2026, 11, 10, 10), 2 * HOUR)).toBeNull();
 		expect(heldReasonAr("shadow")).toContain("تُقاس في الظل");
+	});
+});
+
+describe("why the feed stopped", () => {
+	it("says MT4 is not connected, or connected without prices, or sends nothing at all", () => {
+		const since = NOW - 20 * 60_000;
+		const st = (connected: boolean, age: number) => ({
+			connected,
+			idleSec: 900,
+			seenAt: NOW - age,
+		});
+		expect(feedDownText(since, st(false, 30_000), NOW)).toContain(
+			"MT4 مفتوح لكنه غير متصل بسيرفر الوسيط",
+		);
+		expect(feedDownText(since, st(true, 30_000), NOW)).toContain("MT4 متصل لكن لا تصل أسعار جديدة");
+		expect(feedDownText(since, st(false, 10 * 60_000), NOW)).toContain("MT4 لا يرسل شيئاً");
+		expect(feedDownText(since, null, NOW)).toContain("زر AutoTrading مطفأ");
+		const q = { symbol: "XAUUSD", bid: 3655, ask: 3655.3, digits: 2, at: since };
+		const t = handleCommand("/status", {
+			state: state(),
+			now: NOW,
+			quote: q,
+			feed: st(false, 30_000),
+		}).reply;
+		expect(t).toContain("غير متصل بسيرفر الوسيط");
+		expect(t).toContain("(آخر سعر قبل 20 دقيقة)");
 	});
 });
