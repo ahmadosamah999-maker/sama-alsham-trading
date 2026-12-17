@@ -97,6 +97,15 @@ describe("🤖✨ the AI assistants", () => {
 			});
 		const late = await askAi("groq", "k", "brief", slow, 5);
 		expect(late.ok ? "" : late.error).toContain("timeout");
+		// No time left for another model: stop and say so.
+		let t = 0;
+		const clock = () => t;
+		const spent = async (_u: string, _i: RequestInit) => {
+			t += 27_000;
+			return busy();
+		};
+		const out = await askAi("gemini", "k", "brief", spent, 15_000, 28_000, clock);
+		expect(out.ok ? "" : out.error).toContain("out of time");
 	});
 
 	it("asks Gemini with its key, skips its thinking, and falls back when the first model is busy", async () => {
@@ -114,7 +123,7 @@ describe("🤖✨ the AI assistants", () => {
 		]);
 		const r = await askAi("gemini", "k-gem", "brief", fn);
 		expect(r).toEqual({ ok: true, text: "الخلاصة: ⚪ عرضي", model: AI_MODELS.gemini[1] });
-		expect(calls[0]?.url).toContain("/models/gemini-4-hydrogen:generateContent");
+		expect(calls[0]?.url).toContain("/models/gemini-3.5-flash:generateContent");
 		expect(calls[0]?.headers["x-goog-api-key"]).toBe("k-gem");
 		expect(calls[0]?.body).toMatchObject({ systemInstruction: { parts: [{ text: AI_RULES }] } });
 		const none = fakeFetch([ok({})]);

@@ -21,11 +21,20 @@ export type AiName = "groq" | "gemini";
 
 export const AI_LABEL: Record<AiName, string> = { groq: "🤖 Groq", gemini: "✨ Gemini" };
 
-/** Tried in order: the next one when a model is busy or gone (checked live 2026-12-17). */
+/**
+ * Tried in order: the next one when a model is busy, slow or gone (checked live 2026-12-17).
+ * Gemini's fast model comes first: gemini-4-hydrogen was overloaded (503) in the live test and
+ * a slow first try left no time for the others.
+ */
 export const AI_MODELS: Record<AiName, ReadonlyArray<string>> = {
 	groq: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
-	gemini: ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-flash-latest"],
+	gemini: ["gemini-3.5-flash", "gemini-4-hydrogen", "gemini-flash-latest"],
 };
+
+/** The whole answer must come within this time (Telegram waits for it). */
+export const AI_DEADLINE_MS = 28_000;
+/** One model gets at most this long. */
+export const AI_MODEL_MS = 15_000;
 
 export const AI_TFS: ReadonlyArray<AskTf> = ["5m", "15m", "1h", "4h", "1d"];
 
@@ -149,19 +158,30 @@ async function callOne(
 	}
 }
 
-/** Asks one assistant, trying its models in order. Never throws. */
+/**
+ * Asks one assistant, trying its models in order, within one overall deadline (each model at
+ * most `modelMs`). Never throws.
+ */
 export async function askAi(
 	name: AiName,
 	key: string | null,
 	brief: string,
 	fetchFn: Fetch = fetch,
-	timeoutMs = 45_000,
+	modelMs = AI_MODEL_MS,
+	deadlineMs = AI_DEADLINE_MS,
+	clock: () => number = Date.now,
 ): Promise<AiResult> {
 	if (!key) return { ok: false, error: "no key" };
 	const errors: string[] = [];
+	const end = clock() + deadlineMs;
 	for (const model of AI_MODELS[name]) {
+		const left = end - clock();
+		if (left < 2_000) {
+			errors.push("out of time");
+			break;
+		}
 		try {
-			const text = await callOne(name, model, key, brief, fetchFn, timeoutMs);
+			const text = await callOne(name, model, key, brief, fetchFn, Math.min(modelMs, left));
 			if (text) return { ok: true, text, model };
 			errors.push(`${model}: empty`);
 		} catch (e) {

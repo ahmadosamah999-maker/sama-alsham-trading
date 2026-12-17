@@ -248,8 +248,7 @@ Deno.serve(async (req) => {
 		}
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
-		// An AI assistant reads all the timeframes; its answer follows in the background, so
-		// Telegram gets its answer at once and never retries the update.
+		// An AI assistant reads all the timeframes; the waiting note went first.
 		if (out.ai) {
 			const ai = out.ai;
 			const job = async () => {
@@ -270,12 +269,11 @@ Deno.serve(async (req) => {
 					: "⚠️ لا توجد شموع كافية بعد للتحليل. تأكد أن MT4 يعمل.";
 				await send(answer, KEYBOARD);
 			};
-			const safe = () =>
-				job().catch(async () => {
-					await send("⚠️ تعذّر تحليل المساعد الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);
-				});
-			if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(safe());
-			else await safe();
+			// Done before answering Telegram (within AI_DEADLINE_MS): a background task can be cut
+			// when the worker shuts down, and the answer was lost that way on 2026-12-17.
+			await job().catch(async () => {
+				await send("⚠️ تعذّر تحليل المساعد الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);
+			});
 		}
 		// The "/" menu of the bot, set once.
 		if (token && (await claimKey("menu:5")))

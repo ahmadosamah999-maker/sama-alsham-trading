@@ -2044,8 +2044,10 @@ function summaryBox(tf, candles, price, context = {}) {
 var AI_LABEL = { groq: "\u{1F916} Groq", gemini: "\u2728 Gemini" };
 var AI_MODELS = {
   groq: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
-  gemini: ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-flash-latest"]
+  gemini: ["gemini-3.5-flash", "gemini-4-hydrogen", "gemini-flash-latest"]
 };
+var AI_DEADLINE_MS = 28e3;
+var AI_MODEL_MS = 15e3;
 var AI_TFS = ["5m", "15m", "1h", "4h", "1d"];
 var DIR = { up: "\u0635\u0627\u0639\u062F", down: "\u0646\u0627\u0632\u0644", flat: "\u0639\u0631\u0636\u064A" };
 var n2 = (x) => x === null ? "\u0644\u0627 \u064A\u0648\u062C\u062F" : x.toFixed(2);
@@ -2132,12 +2134,18 @@ async function callOne(name, model, key, brief, fetchFn, timeoutMs) {
     clearTimeout(timer);
   }
 }
-async function askAi(name, key, brief, fetchFn = fetch, timeoutMs = 45e3) {
+async function askAi(name, key, brief, fetchFn = fetch, modelMs = AI_MODEL_MS, deadlineMs = AI_DEADLINE_MS, clock2 = Date.now) {
   if (!key) return { ok: false, error: "no key" };
   const errors = [];
+  const end = clock2() + deadlineMs;
   for (const model of AI_MODELS[name]) {
+    const left = end - clock2();
+    if (left < 2e3) {
+      errors.push("out of time");
+      break;
+    }
     try {
-      const text = await callOne(name, model, key, brief, fetchFn, timeoutMs);
+      const text = await callOne(name, model, key, brief, fetchFn, Math.min(modelMs, left));
       if (text) return { ok: true, text, model };
       errors.push(`${model}: empty`);
     } catch (e) {
@@ -5159,11 +5167,9 @@ Deno.serve(async (req) => {
         const answer = brief ? aiReply(ai, await askAi(ai, key2 ?? null, brief)) : "\u26A0\uFE0F \u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644. \u062A\u0623\u0643\u062F \u0623\u0646 MT4 \u064A\u0639\u0645\u0644.";
         await send(answer, KEYBOARD);
       };
-      const safe = () => job().catch(async () => {
+      await job().catch(async () => {
         await send("\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0645\u0633\u0627\u0639\u062F \u0627\u0644\u0622\u0646. \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.", KEYBOARD).catch(() => void 0);
       });
-      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(safe());
-      else await safe();
     }
     if (token && await claimKey("menu:5"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
