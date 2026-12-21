@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBrokerBreak, isWeekendWindow } from "../../src/analysis/session";
+import { isBrokerBreak, isWeekendWindow, marketClose } from "../../src/analysis/session";
 
 describe("isBrokerBreak", () => {
 	it("covers 16:45 to 18:15 New York time in winter", () => {
@@ -61,5 +61,20 @@ describe("gapDuringClosedMarket", () => {
 		expect(gapDuringClosedMarket(Date.UTC(2026, 10, 16, 10), Date.UTC(2026, 10, 23, 23), H1)).toBe(
 			false,
 		);
+	});
+});
+
+describe("marketClose", () => {
+	it("follows New York time in summer and winter, and skips the weekend", () => {
+		const summer = Date.UTC(2026, 6, 15, 21);
+		expect(marketClose(summer + 5)).toEqual({
+			weekend: false,
+			closedAt: summer,
+			reopensAt: Date.UTC(2026, 6, 15, 22),
+		});
+		// The clocks go back on Sunday 1 November 2026.
+		expect(marketClose(Date.UTC(2026, 9, 30, 21, 5))?.reopensAt).toBe(Date.UTC(2026, 10, 1, 23));
+		expect(marketClose(Date.UTC(2026, 11, 21, 21, 59))).toBeNull();
+		expect(marketClose(Date.UTC(2026, 11, 19, 22, 5))).toBeNull();
 	});
 });

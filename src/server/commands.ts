@@ -369,6 +369,28 @@ export function ago(ms: number): string {
 /** A status from SamaFeed counts while it is less than 3 minutes old (it comes every minute). */
 const STATUS_FRESH_MS = 3 * 60_000;
 
+/** 🔒 The market has closed: the last price and when it opens again (Damascus time). */
+export function marketClosedText(
+	close: { readonly weekend: boolean; readonly reopensAt: number },
+	price: number | null,
+): string {
+	const opens = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+		timeZone: "Asia/Damascus",
+		weekday: "long",
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	}).format(new Date(close.reopensAt));
+	return [
+		close.weekend
+			? "🔒 <b>أغلق سوق الذهب لعطلة نهاية الأسبوع</b>"
+			: "🔒 <b>أغلق سوق الذهب</b> (استراحة يومية لمدة ساعة)",
+		...(price === null ? [] : [`آخر سعر: ${price.toFixed(2)}`]),
+		`يفتح: ${opens} بتوقيت دمشق.`,
+		"لا تحليل ولا إشارات حتى يفتح.",
+	].join("\n");
+}
+
 /**
  * Why no price arrives, said plainly: from SamaFeed's own status when it still reports (MT4
  * open but not connected to the broker, or connected without new prices), else the three

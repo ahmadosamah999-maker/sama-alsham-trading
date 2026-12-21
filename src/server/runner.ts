@@ -25,7 +25,7 @@ import { blockingEvent, type EconEvent, upcomingEvents } from "../analysis/news"
 import { PARAMS_V1, type StrategyParams } from "../analysis/params";
 import { extremeIdea, moveIdea, PRACTICE } from "../analysis/practice";
 import { effectiveRR, qualityBlock } from "../analysis/quality";
-import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
+import { isBrokerBreak, isWeekendWindow, marketClose } from "../analysis/session";
 import {
 	breakoutSetup,
 	goldenSetup,
@@ -83,7 +83,7 @@ import {
 	readMarket,
 	type SystemDecision,
 } from "./candle-analysis";
-import { feedDownText, KEYBOARD, type UserSettings } from "./commands";
+import { feedDownText, KEYBOARD, marketClosedText, type UserSettings } from "./commands";
 import {
 	AI_MEMBERS,
 	type AiMember,
@@ -180,6 +180,8 @@ export function ruleMemberVotes(
 export const DEEP_HOURS = 2600;
 /** Broker data older than this during market hours means the feed has stopped. */
 export const FEED_DOWN_MS = 10 * 60_000;
+/** No price for this long after the closing hour: the broker has closed. */
+const MARKET_QUIET_MS = 2 * 60_000;
 /** Used only when no fresh broker quote is known. */
 export const FALLBACK_SPREAD = 0.35;
 /**
@@ -1148,11 +1150,17 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		feedDownSince === null &&
 		quote !== null &&
 		now - quote.at > FEED_DOWN_MS &&
-		!isWeekendWindow(now)
+		!isWeekendWindow(now) &&
+		!isBrokerBreak(now)
 	) {
 		feedDownSince = quote.at;
 		await deliver(`feed:down:${quote.at}`, feedDownText(quote.at, deps.feed ?? null, now));
 	}
+
+	// 🔒 The market's close, said once. A price still arriving means the broker is not closed yet.
+	const close = marketClose(now);
+	if (close && (quote === null || now - quote.at > MARKET_QUIET_MS))
+		await deliver(`closed:${close.closedAt}`, marketClosedText(close, quote?.bid ?? null));
 
 	const week = weeklyDue(now);
 	if (week)

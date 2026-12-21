@@ -443,6 +443,10 @@ function isSessionReopen(utcMs) {
   const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
   return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
+var nyWeekday = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  weekday: "short"
+});
 
 // src/analysis/decide.ts
 var noTrade = (regime, reason) => ({

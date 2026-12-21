@@ -368,6 +368,45 @@ describe("runOnce", () => {
 		expect(weekend.state.feedDownSince).toBeNull();
 	});
 
+	it("says once that the market closed, and does not call the daily break an outage", async () => {
+		const run = async (state: BotState, at: number, quoteTime: number | null) => {
+			const msgs: string[] = [];
+			const r = await runOnce(state, {
+				source: fakeSource(() => []),
+				quote: quoteTime === null ? null : quoteAt(quoteTime),
+				now: () => (clockNow = at),
+				send: async (m: string) => {
+					msgs.push(m);
+					return true;
+				},
+				timeframes: [] as const,
+			});
+			return { state: r.state, closed: msgs.filter((m) => m.includes("أغلق سوق الذهب")), msgs };
+		};
+		const start = (at: number): BotState => ({
+			...EMPTY_STATE,
+			sent: ["welcome:4", "keys:7"],
+			lastDaily: damascusDate(at),
+		});
+		const mon = Date.UTC(2026, 11, 21, 22); // 17:00 in New York, winter
+		const min = 60_000;
+		// A price still arrives: not closed yet.
+		expect((await run(start(mon), mon + min, mon + min)).closed).toHaveLength(0);
+		const first = await run(start(mon), mon + 3 * min, mon);
+		expect(first.closed).toHaveLength(1);
+		expect(first.closed[0]).toContain("02:00");
+		expect(first.closed[0]).toContain("الثلاثاء");
+		const later = await run(first.state, mon + 30 * min, mon);
+		expect(later.msgs).toHaveLength(0);
+		expect(later.state.feedDownSince).toBeNull();
+		// Still silent after the reopen: now it is an outage.
+		expect((await run(later.state, mon + 80 * min, mon)).state.feedDownSince).toBe(mon);
+		const fri = Date.UTC(2026, 11, 18, 22);
+		const weekend = await run(start(fri), fri + 5 * min, null);
+		expect(weekend.closed[0]).toContain("نهاية الأسبوع");
+		expect(weekend.closed[0]).toContain("الاثنين");
+	});
+
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];

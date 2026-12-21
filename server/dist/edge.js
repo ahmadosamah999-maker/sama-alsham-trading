@@ -1199,6 +1199,20 @@ function isSessionReopen(utcMs) {
   const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
   return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
+var nyWeekday = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  weekday: "short"
+});
+var nyHour2 = (utcMs) => Number(nyClock.formatToParts(new Date(utcMs)).find((x) => x.type === "hour")?.value);
+function marketClose(utcMs) {
+  const day = nyWeekday.format(new Date(utcMs));
+  if (nyHour2(utcMs) !== 17 || day === "Sat" || day === "Sun") return null;
+  const closedAt = Math.floor(utcMs / 36e5) * 36e5;
+  let reopensAt = closedAt + 36e5;
+  while (nyHour2(reopensAt) !== 18 || ["Fri", "Sat"].includes(nyWeekday.format(new Date(reopensAt))))
+    reopensAt += 36e5;
+  return { weekend: day === "Fri", closedAt, reopensAt };
+}
 
 // src/app/risk-guard.ts
 var GUARD = {
@@ -3968,6 +3982,21 @@ function ago(ms) {
   return `${Math.floor(m / 60)} \u0633\u0627\u0639\u0629 \u0648${m % 60} \u062F\u0642\u064A\u0642\u0629`;
 }
 var STATUS_FRESH_MS = 3 * 6e4;
+function marketClosedText(close, price) {
+  const opens = new Intl.DateTimeFormat("ar-SY-u-nu-latn", {
+    timeZone: "Asia/Damascus",
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).format(new Date(close.reopensAt));
+  return [
+    close.weekend ? "\u{1F512} <b>\u0623\u063A\u0644\u0642 \u0633\u0648\u0642 \u0627\u0644\u0630\u0647\u0628 \u0644\u0639\u0637\u0644\u0629 \u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0623\u0633\u0628\u0648\u0639</b>" : "\u{1F512} <b>\u0623\u063A\u0644\u0642 \u0633\u0648\u0642 \u0627\u0644\u0630\u0647\u0628</b> (\u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u064A\u0648\u0645\u064A\u0629 \u0644\u0645\u062F\u0629 \u0633\u0627\u0639\u0629)",
+    ...price === null ? [] : [`\u0622\u062E\u0631 \u0633\u0639\u0631: ${price.toFixed(2)}`],
+    `\u064A\u0641\u062A\u062D: ${opens} \u0628\u062A\u0648\u0642\u064A\u062A \u062F\u0645\u0634\u0642.`,
+    "\u0644\u0627 \u062A\u062D\u0644\u064A\u0644 \u0648\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u064A\u0641\u062A\u062D."
+  ].join("\n");
+}
 function feedDownText(since, status, now) {
   const at2 = esc(clock(since));
   if (status && now - status.seenAt < STATUS_FRESH_MS)
@@ -5095,6 +5124,7 @@ function ruleMemberVotes(facts, votes, now, lastOpen) {
 }
 var DEEP_HOURS = 2600;
 var FEED_DOWN_MS = 10 * 6e4;
+var MARKET_QUIET_MS = 2 * 6e4;
 var FALLBACK_SPREAD = 0.35;
 var BREAKOUT_LIVE = false;
 var AI_STEPS = {
@@ -5775,10 +5805,13 @@ ${esc(guard.reason)}`
       "\u{1F7E2} <b>MT4 \u0645\u062A\u0635\u0644 \u0645\u0646 \u062C\u062F\u064A\u062F</b>\n\u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0648\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u064A\u0639\u0645\u0644\u0627\u0646\u060C \u0648\u0627\u0644\u0634\u0645\u0648\u0639 \u0627\u0644\u0641\u0627\u0626\u062A\u0629 \u062A\u064F\u0639\u0648\u064E\u0651\u0636 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B."
     );
     feedDownSince = null;
-  } else if (!fresh && feedDownSince === null && quote !== null && now - quote.at > FEED_DOWN_MS && !isWeekendWindow(now)) {
+  } else if (!fresh && feedDownSince === null && quote !== null && now - quote.at > FEED_DOWN_MS && !isWeekendWindow(now) && !isBrokerBreak(now)) {
     feedDownSince = quote.at;
     await deliver(`feed:down:${quote.at}`, feedDownText(quote.at, deps.feed ?? null, now));
   }
+  const close = marketClose(now);
+  if (close && (quote === null || now - quote.at > MARKET_QUIET_MS))
+    await deliver(`closed:${close.closedAt}`, marketClosedText(close, quote?.bid ?? null));
   const week = weeklyDue(now);
   if (week)
     await deliver(

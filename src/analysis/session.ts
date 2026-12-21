@@ -59,3 +59,27 @@ function isSessionReopen(utcMs: number): boolean {
 	const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
 	return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
+
+const nyWeekday = new Intl.DateTimeFormat("en-US", {
+	timeZone: "America/New_York",
+	weekday: "short",
+});
+const nyHour = (utcMs: number): number =>
+	Number(nyClock.formatToParts(new Date(utcMs)).find((x) => x.type === "hour")?.value);
+
+/**
+ * The market's close, during the hour that follows it (17:00 to 18:00 New York time, Monday to
+ * Friday), or null. Friday's close lasts until Sunday 18:00 New York time. DST-safe; early
+ * holiday closes are not known here.
+ */
+export function marketClose(
+	utcMs: number,
+): { readonly weekend: boolean; readonly closedAt: number; readonly reopensAt: number } | null {
+	const day = nyWeekday.format(new Date(utcMs));
+	if (nyHour(utcMs) !== 17 || day === "Sat" || day === "Sun") return null;
+	const closedAt = Math.floor(utcMs / 3600_000) * 3600_000;
+	let reopensAt = closedAt + 3600_000;
+	while (nyHour(reopensAt) !== 18 || ["Fri", "Sat"].includes(nyWeekday.format(new Date(reopensAt))))
+		reopensAt += 3600_000;
+	return { weekend: day === "Fri", closedAt, reopensAt };
+}
