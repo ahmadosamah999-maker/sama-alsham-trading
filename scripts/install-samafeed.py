@@ -25,14 +25,20 @@ def say(msg: str) -> None:
 
 
 def find_terminal() -> str:
-    hits = glob.glob(os.path.join(PREFIX, "drive_c", "**", "terminal.exe"), recursive=True)
+    usual = os.path.join(PREFIX, "drive_c", "Program Files (x86)", "MetaTrader 4", "terminal.exe")
+    hits = [usual] if os.path.exists(usual) else glob.glob(os.path.join(PREFIX, "drive_c", "Program Files*", "*", "terminal.exe"))
     if not hits:
         sys.exit("❌ لم أجد MT4 (terminal.exe) داخل " + PREFIX)
     return os.path.dirname(hits[0])
 
 
-def read_key() -> str:
-    for path in glob.glob(os.path.join(PREFIX, "**", "*.set"), recursive=True):
+def read_key(mt4: str) -> str:
+    # Only where MT4 keeps presets (its own folder and AppData): the whole Wine drive is slow.
+    roots = [mt4, os.path.join(PREFIX, "drive_c", "users"), os.path.expanduser("~")]
+    paths = []
+    for root in roots:
+        paths += glob.glob(os.path.join(root, "**", "sama*.set"), recursive=True) if root != os.path.expanduser("~") else glob.glob(os.path.join(root, "*.set"))
+    for path in paths:
         raw = open(path, "rb").read()
         text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "ignore")
         m = re.search(r"ApiKey=([^\r\n\x00]+)", text)
@@ -47,7 +53,7 @@ def main() -> None:
     experts = os.path.join(mt4, "MQL4", "Experts")
     os.makedirs(experts, exist_ok=True)
     say("📁 MT4: " + mt4)
-    key = read_key()
+    key = read_key(mt4)
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", key):
         sys.exit("❌ المفتاح فيه رموز غير متوقعة. أرسل لي هذه الرسالة.")
     src = urllib.request.urlopen(URL, timeout=30).read().decode("utf-8")
