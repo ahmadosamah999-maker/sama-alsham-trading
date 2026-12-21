@@ -243,8 +243,18 @@ export function parseVotes(text: string): Partial<Record<AskTf, VoteDir>> {
  * One scored vote: for timeframe `tf`, the candle opening at `start` (the first one after the
  * vote) closes above its open (up) or below (down). `hit` is set once that candle has closed.
  */
+/** Who voted: an assistant (every 15 minutes) or a council member (every hour). */
+export type Voter = AiName | "trend" | "now" | "macro";
+
+export const VOTER_LABEL: Record<Voter, string> = {
+	...AI_LABEL,
+	trend: "📈 محلل الاتجاه",
+	now: "⚡ محلل اللحظة",
+	macro: "🌍 محلل الاقتصاد",
+};
+
 export interface AiVote {
-	readonly ai: AiName;
+	readonly ai: Voter;
 	readonly tf: AskTf;
 	readonly dir: VoteDir;
 	readonly at: number;
@@ -260,7 +270,7 @@ export function parseAiVotes(raw: unknown): AiVote[] {
 		(v): v is AiVote =>
 			typeof v === "object" &&
 			v !== null &&
-			(v.ai === "groq" || v.ai === "gemini") &&
+			Object.hasOwn(VOTER_LABEL, v.ai) &&
 			AI_TFS.includes(v.tf) &&
 			(v.dir === "up" || v.dir === "down" || v.dir === "flat") &&
 			typeof v.at === "number" &&
@@ -312,8 +322,14 @@ export function scoreVotes(
 
 /** 📋 How often each assistant called the next candle right, per timeframe, against a coin. */
 export function voteBoardLines(votes: ReadonlyArray<AiVote>): string[] {
-	const lines = ["", "🤖✨ <b>آراء المساعدين: هل أصابا لون الشمعة القادمة؟</b> (الصدفة = 50%)"];
-	for (const ai of ["groq", "gemini"] as const) {
+	const lines = [
+		"",
+		"🤖✨👥 <b>آراء المساعدين والمجلس: هل أصابوا لون الشمعة القادمة؟</b> (الصدفة = 50%)",
+	];
+	const voters = (Object.keys(VOTER_LABEL) as Voter[]).filter(
+		(ai) => ai === "groq" || ai === "gemini" || votes.some((v) => v.ai === ai),
+	);
+	for (const ai of voters) {
 		const parts: string[] = [];
 		for (const tf of AI_TFS) {
 			const done = votes.filter((v) => v.ai === ai && v.tf === tf && typeof v.hit === "boolean");
@@ -325,10 +341,10 @@ export function voteBoardLines(votes: ReadonlyArray<AiVote>): string[] {
 			const mark = done.length < 30 ? "⏳" : p - half > 0.5 ? "✅" : p + half < 0.5 ? "❌" : "⚪";
 			parts.push(`${ASK_TF_AR[tf]} ${Math.round(p * 100)}% من ${done.length} ${mark}`);
 		}
-		lines.push(`${AI_LABEL[ai]}: ${parts.length ? parts.join(" · ") : "لا آراء مقاسة بعد"}`);
+		lines.push(`${VOTER_LABEL[ai]}: ${parts.length ? parts.join(" · ") : "لا آراء مقاسة بعد"}`);
 	}
 	lines.push(
-		"<i>⏳ أقل من 30 رأياً · ✅ أفضل من الصدفة بثقة · ❌ أسوأ من الصدفة · ⚪ لا يختلف عن الصدفة. الآراء تُجمع كل 15 دقيقة بصمت ولا تُرسل كإشارات.</i>",
+		"<i>⏳ أقل من 30 رأياً · ✅ أفضل من الصدفة بثقة · ❌ أسوأ من الصدفة · ⚪ لا يختلف عن الصدفة. آراء المساعدين تُجمع كل 15 دقيقة وآراء المجلس كل ساعة، بصمت، ولا تُرسل كإشارات.</i>",
 	);
 	return lines;
 }

@@ -249,6 +249,7 @@ describe("buttons", () => {
 			BUTTONS.check,
 			BUTTONS.groq,
 			BUTTONS.gemini,
+			BUTTONS.council,
 		]);
 		expect(handleCommand(BUTTONS.groq, ctx())).toMatchObject({ ai: "groq" });
 		expect(handleCommand("/gemini", ctx())).toMatchObject({ ai: "gemini" });

@@ -16,6 +16,8 @@ import { to30m } from "../src/analysis/day";
 import { usdStrength } from "../src/analysis/extras";
 import { CONTEXT_TFS } from "../src/analysis/market-report";
 import { upcomingEvents } from "../src/analysis/news";
+import { isBrokerBreak, isWeekendWindow } from "../src/analysis/session";
+import { guardState } from "../src/app/risk-guard";
 import { closedCandles } from "../src/core/candles";
 import type { Candle, Interval } from "../src/core/types";
 import {
@@ -27,9 +29,27 @@ import {
 } from "../src/data/source";
 import { AI_TFS, AI_VOTE_RULES, aiReply, askAi, marketBrief } from "../src/server/ai";
 import { secretMatches } from "../src/server/auth";
-import { type AskTf, candleAnalysis, simpleAnalysis } from "../src/server/candle-analysis";
+import {
+	type AskTf,
+	candleAnalysis,
+	readMarket,
+	simpleAnalysis,
+} from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
+import {
+	CHIEF_RULES,
+	chiefBrief,
+	councilLine,
+	councilText,
+	MEMBER,
+	MEMBERS,
+	memberBrief,
+	memberRules,
+	memberVoteRules,
+	riskCheck,
+} from "../src/server/council";
 import { parseIngest, parseStatus, readStatus } from "../src/server/ingest";
+import { newsWithin } from "../src/server/insights";
 import { parseSettings, parseState, runOnce, systemDecision } from "../src/server/runner";
 
 declare const Deno: {
@@ -158,6 +178,8 @@ Deno.serve(async (req) => {
 	).json()) as Row[];
 	const row = rows[0];
 	if (!row) return json({ error: "state row missing" }, 500);
+	// The assistants' keys, read once (service role only; never in the repository).
+	const aiKey = (ai: "groq" | "gemini") => (ai === "groq" ? row.groq_key : row.gemini_key);
 	const fromEa =
 		u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row.ingest_key);
 	const fromTelegram = secretMatches(
@@ -229,8 +251,10 @@ Deno.serve(async (req) => {
 				sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now),
 			};
 			const candles = closedCandles(raw, now);
-			// Beyond the timeframe: the 200-day average, the dollar, the big news ahead.
+			// Beyond the timeframe: the 200-day average, the dollar, the big news ahead, and the
+			// council's latest votes (every analysis consults the council).
 			const context = {
+				council: councilLine(parseState(row.state).aiVotes, now),
 				daily: closedCandles(await readCandles("1d", 260), now),
 				usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
 				events: upcomingEvents(now, 1),
@@ -248,13 +272,70 @@ Deno.serve(async (req) => {
 		}
 		// The buttons go with every reply, so they never disappear.
 		await send(reply, KEYBOARD);
+		// 👥 The council meets: three members in parallel, the risk rules, then the chief.
+		if (out.council) {
+			const meet = async () => {
+				const now = Date.now();
+				const sets: Partial<Record<AskTf, ReturnType<typeof closedCandles>>> = {};
+				for (const tf of AI_TFS)
+					sets[tf] = closedCandles(await readCandles(tf as Exclude<AskTf, "30m">, 300), now);
+				const live = freshQuote(quote, now);
+				const price = live ? live.bid : (sets["5m"]?.at(-1)?.close ?? 0);
+				const context = {
+					daily: closedCandles(await readCandles("1d", 260), now),
+					usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+					events: upcomingEvents(now, 1),
+					now,
+				};
+				const answers = await Promise.all(
+					MEMBERS.map(async (member) => {
+						const brief = memberBrief(member, sets, price, context);
+						const result = brief
+							? await askAi(MEMBER[member].ai, aiKey(MEMBER[member].ai), brief, {
+									rules: memberRules(member),
+									modelMs: 13_000,
+									deadlineMs: 15_000,
+								})
+							: ({ ok: false, error: "no candles" } as const);
+						return { member, result };
+					}),
+				);
+				const st = parseState(row.state);
+				const atr15 = readMarket(sets["15m"] ?? [])?.atr ?? null;
+				const risk = riskCheck({
+					feedFresh: live !== null,
+					weekend: isWeekendWindow(now) || isBrokerBreak(now),
+					spread: live ? live.ask - live.bid : 0,
+					atr15,
+					guard: (() => {
+						const g = guardState(st.journal, now);
+						return g.active ? g.reason : null;
+					})(),
+					newsSoon: newsWithin(now, 2 * 3_600_000),
+					shock: now < st.shockUntil,
+					openTrades: st.journal.filter((e) => e.status === "open").length,
+				});
+				const chief = risk.veto
+					? ({ ok: false, error: "veto" } as const)
+					: await askAi("groq", aiKey("groq"), chiefBrief(answers, risk, st.aiVotes), {
+							rules: CHIEF_RULES,
+							modelMs: 10_000,
+							deadlineMs: 11_000,
+						});
+				await send(councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
+			};
+			await meet().catch(async () => {
+				await send("⚠️ تعذّر اجتماع المجلس الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);
+			});
+		}
 		// An AI assistant reads all the timeframes; the waiting note went first.
 		if (out.ai) {
 			const ai = out.ai;
 			const job = async () => {
 				const now = Date.now();
 				const sets: Partial<Record<AskTf, ReturnType<typeof closedCandles>>> = {};
-				for (const tf of AI_TFS) sets[tf] = closedCandles(await readCandles(tf, 300), now);
+				for (const tf of AI_TFS)
+					sets[tf] = closedCandles(await readCandles(tf as Exclude<AskTf, "30m">, 300), now);
 				const live = freshQuote(quote, now);
 				const last = sets["5m"]?.at(-1);
 				const brief = marketBrief(sets, live ? live.bid : (last?.close ?? 0), {
@@ -263,7 +344,7 @@ Deno.serve(async (req) => {
 					events: upcomingEvents(now, 1),
 					now,
 				});
-				const key = ai === "groq" ? row.groq_key : row.gemini_key;
+				const key = aiKey(ai);
 				const answer = brief
 					? aiReply(ai, await askAi(ai, key ?? null, brief))
 					: "⚠️ لا توجد شموع كافية بعد للتحليل. تأكد أن MT4 يعمل.";
@@ -276,7 +357,7 @@ Deno.serve(async (req) => {
 			});
 		}
 		// The "/" menu of the bot, set once.
-		if (token && (await claimKey("menu:5")))
+		if (token && (await claimKey("menu:6")))
 			await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
@@ -383,9 +464,16 @@ Deno.serve(async (req) => {
 				claim,
 				release,
 				fx: readFx,
+				// The council members' hourly votes, all at once, within 20 s.
+				councilVote: (m, brief) =>
+					askAi(MEMBER[m].ai, aiKey(MEMBER[m].ai), brief, {
+						rules: memberVoteRules(m),
+						modelMs: 12_000,
+						deadlineMs: 20_000,
+					}),
 				// The assistants' short votes, both at once, within 20 s.
 				aiVote: (ai, brief) =>
-					askAi(ai, ai === "groq" ? row.groq_key : row.gemini_key, brief, {
+					askAi(ai, aiKey(ai), brief, {
 						rules: AI_VOTE_RULES,
 						modelMs: 12_000,
 						deadlineMs: 20_000,

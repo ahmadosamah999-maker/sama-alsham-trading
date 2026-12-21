@@ -7,6 +7,7 @@ import type { Timeframe } from "../core/types";
 import { type BrokerQuote, freshQuote, isQuoteFresh, spreadOf } from "../data/source";
 import { AI_LABEL, type AiName } from "./ai";
 import type { AskTf } from "./candle-analysis";
+import { councilLine } from "./council";
 import { dayText } from "./day-report";
 import type { FeedStatus } from "./ingest";
 import { boardText, checkText, lotOf, signalsText, whyText } from "./insights";
@@ -44,6 +45,8 @@ export interface CommandResult {
 	readonly detail?: boolean | undefined;
 	/** Set when an AI assistant should read all the timeframes (done by the caller). */
 	readonly ai?: AiName | undefined;
+	/** Set when the council should meet (done by the caller). */
+	readonly council?: boolean | undefined;
 }
 
 /** The buttons that always stay under the chat (Telegram reply keyboard). */
@@ -65,6 +68,7 @@ export const BUTTONS = {
 	market: "📈 حالة السوق",
 	groq: "🤖 Groq",
 	gemini: "✨ Gemini",
+	council: "👥 المجلس",
 } as const;
 
 export const KEYBOARD = {
@@ -82,7 +86,7 @@ export const KEYBOARD = {
 			{ text: BUTTONS.status },
 			{ text: BUTTONS.check },
 		],
-		[{ text: BUTTONS.groq }, { text: BUTTONS.gemini }],
+		[{ text: BUTTONS.groq }, { text: BUTTONS.gemini }, { text: BUTTONS.council }],
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -100,6 +104,7 @@ export const MENU = [
 	{ command: "price", description: "سعر الذهب الآن عند وسيطك" },
 	{ command: "calc", description: "حاسبة اللوت والخسارة" },
 	{ command: "signals", description: "إشارات اليوم، والموقوفة وسببها" },
+	{ command: "council", description: "👥 مجلس سما: أربعة آراء وقرار واحد" },
 	{ command: "groq", description: "🤖 مساعد Groq يحلل كل الفريمات" },
 	{ command: "gemini", description: "✨ مساعد Gemini يحلل كل الفريمات" },
 	{ command: "ideas", description: "تشغيل أو إيقاف الاقتراحات التجريبية 🧪" },
@@ -130,6 +135,7 @@ export const HELP = [
 	"/balance 10000 — احفظ رصيدك لتستخدمه الحاسبة",
 	"/signals — إشارات اليوم ونتائجها، والموقوفة وسببها",
 	"/groq و /gemini — مساعدا ذكاء اصطناعي يكتبان تحليلاً لكل الفريمات (رأي غير مختبر)",
+	"/council — مجلس سما: محلل الاتجاه واللحظة والاقتصاد ومدير المخاطر، والرئيس يكتب القرار",
 	"/ideas — تشغيل أو إيقاف رسائل الاقتراحات التجريبية 🧪",
 	"/board — لوحة أداء كل نوع: عدد الصفقات، متوسطها، وحكم الإيقاف",
 	"/detail — التفاصيل الفنية (المؤشرات وقيمها) لآخر فريم طلبته",
@@ -158,6 +164,7 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	else if (button === "detail") text = "/detail";
 	else if (button === "groq") text = "/groq";
 	else if (button === "gemini") text = "/gemini";
+	else if (button === "council") text = "/council";
 	else if (button === "price") text = "/price";
 	else if (button === "calc") text = "/calc";
 	else if (button === "why") text = "/why";
@@ -184,7 +191,10 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		case "/scan":
 			return keep(
 				ctx.state.day
-					? dayText(ctx.state.day.report, ctx.state.day.notes)
+					? dayText(ctx.state.day.report, [
+							...councilLine(ctx.state.aiVotes, ctx.now),
+							...ctx.state.day.notes,
+						])
 					: "لا يوجد تحليل لليوم بعد: يظهر بعد أول نصف ساعة من بيانات وسيطك.",
 			);
 		case "/calc":
@@ -203,6 +213,13 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		}
 		case "/signals":
 			return keep(signalsText(ctx.state, ctx.now));
+		case "/council":
+			return {
+				settings: s,
+				reply:
+					"⏳ 👥 مجلس سما يجتمع: محلل الاتجاه ومحلل اللحظة ومحلل الاقتصاد ومدير المخاطر، ثم الرئيس… يصلك قراره خلال نصف دقيقة.",
+				council: true,
+			};
 		case "/groq":
 		case "/gemini": {
 			const ai: AiName = cmd === "/groq" ? "groq" : "gemini";

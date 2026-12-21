@@ -948,6 +948,165 @@ function biasLabel(bias) {
   return "\u0645\u064A\u0644 \u0647\u0627\u0628\u0637 \u0642\u0648\u064A";
 }
 
+// src/analysis/session.ts
+function isWeekendWindow(utcMs) {
+  const d = new Date(utcMs);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  if (day === 6) return true;
+  if (day === 5) return hour >= 20;
+  if (day === 0) return hour < 23;
+  return false;
+}
+var nyClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit"
+});
+function isBrokerBreak(utcMs) {
+  const p = Object.fromEntries(
+    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
+  );
+  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+  return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
+}
+var MAX_HOLIDAY_MS = 4 * 24 * 36e5;
+function gapDuringClosedMarket(prevOpen, nextOpen2, stepMs) {
+  if (nextOpen2 - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen2)) return true;
+  for (let t = prevOpen + stepMs; t < nextOpen2; t += stepMs) {
+    if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
+  }
+  return true;
+}
+function isSessionReopen(utcMs) {
+  const p = Object.fromEntries(
+    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
+  );
+  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
+  return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
+}
+
+// src/app/risk-guard.ts
+var GUARD = {
+  riskFraction: 5e-3,
+  /** Stop for the rest of the UTC day after losing this share of the account in one day. */
+  dailyLossLimit: 0.03,
+  /** Stop until next Monday (UTC) after losing this share in one week. */
+  weeklyLossLimit: 0.06,
+  /** Stop until the user reviews and resumes, after this fall from the account's peak. */
+  maxDrawdown: 0.1,
+  /** Mandatory break after this many losses in a row. */
+  lossStreak: 3,
+  breakMs: 4 * 36e5
+};
+var DAY = 864e5;
+function startOfUtcDay(t) {
+  return t - (t % DAY + DAY) % DAY;
+}
+function startOfUtcWeek(t) {
+  const day = startOfUtcDay(t);
+  const weekday = (new Date(day).getUTCDay() + 6) % 7;
+  return day - weekday * DAY;
+}
+function closedResults(journal) {
+  return journal.filter(
+    (e) => e.r !== null && (e.status === "win" || e.status === "loss" || e.status === "expired")
+  ).map((e) => ({ at: e.fill ? e.fill.exitTime + 1 : e.signal.expiresAt, r: e.r })).sort((a, b) => a.at - b.at);
+}
+function guardStats(journal, now) {
+  const results = closedResults(journal);
+  const day = startOfUtcDay(now);
+  const week = startOfUtcWeek(now);
+  let equity = 1;
+  let peak = 1;
+  let today = 0;
+  let thisWeek = 0;
+  let streak = 0;
+  for (const x of results) {
+    const change = GUARD.riskFraction * x.r;
+    if (x.at >= day) today += change;
+    if (x.at >= week) thisWeek += change;
+    equity *= 1 + change;
+    peak = Math.max(peak, equity);
+    streak = x.r <= 0 ? streak + 1 : 0;
+  }
+  return {
+    todayPct: today,
+    weekPct: thisWeek,
+    drawdownPct: (peak - equity) / peak,
+    lossStreak: streak
+  };
+}
+function guardState(journal, now, resumedAt = 0) {
+  const s = guardStats(journal, now);
+  const sinceResume = guardStats(
+    journal.filter((e) => e.signal.issuedAt + 1 >= resumedAt),
+    now
+  );
+  if (sinceResume.drawdownPct >= GUARD.maxDrawdown) {
+    return {
+      active: true,
+      rule: "drawdown",
+      reason: `\u062A\u0631\u0627\u062C\u0639 \u0627\u0644\u062D\u0633\u0627\u0628 ${(sinceResume.drawdownPct * 100).toFixed(1)}% \u0645\u0646 \u0623\u0639\u0644\u0649 \u0642\u064A\u0645\u0629. \u062A\u0648\u0642\u0641 \u0643\u0627\u0645\u0644 \u062D\u062A\u0649 \u062A\u0631\u0627\u062C\u0639 \u0627\u0644\u0623\u062F\u0627\u0621 \u0648\u062A\u0633\u062A\u0623\u0646\u0641 \u064A\u062F\u0648\u064A\u0627\u064B.`,
+      until: null
+    };
+  }
+  if (-s.weekPct >= GUARD.weeklyLossLimit) {
+    return {
+      active: true,
+      rule: "weekly",
+      reason: `\u062E\u0633\u0627\u0631\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639 ${(-s.weekPct * 100).toFixed(1)}% (\u0627\u0644\u062D\u062F ${GUARD.weeklyLossLimit * 100}%). \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u0627\u0644\u0623\u0633\u0628\u0648\u0639 \u0627\u0644\u0642\u0627\u062F\u0645.`,
+      until: startOfUtcWeek(now) + 7 * DAY
+    };
+  }
+  if (-s.todayPct >= GUARD.dailyLossLimit) {
+    return {
+      active: true,
+      rule: "daily",
+      reason: `\u062E\u0633\u0627\u0631\u0629 \u0627\u0644\u064A\u0648\u0645 ${(-s.todayPct * 100).toFixed(1)}% (\u0627\u0644\u062D\u062F ${GUARD.dailyLossLimit * 100}%). \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u0627\u0644\u063A\u062F.`,
+      until: startOfUtcDay(now) + DAY
+    };
+  }
+  if (s.lossStreak >= GUARD.lossStreak) {
+    const results = closedResults(journal);
+    const lastLoss = results.at(-1)?.at ?? now;
+    const until = lastLoss + GUARD.breakMs;
+    if (now < until) {
+      return {
+        active: true,
+        rule: "streak",
+        reason: `${s.lossStreak} \u062E\u0633\u0627\u0626\u0631 \u0645\u062A\u062A\u0627\u0644\u064A\u0629. \u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0625\u0644\u0632\u0627\u0645\u064A\u0629 ${GUARD.breakMs / 36e5} \u0633\u0627\u0639\u0627\u062A: \u0628\u0639\u062F \u0627\u0644\u062E\u0633\u0627\u0626\u0631 \u064A\u0645\u064A\u0644 \u0627\u0644\u0645\u062A\u062F\u0627\u0648\u0644 \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 \u0644\u0627\u0633\u062A\u0631\u062F\u0627\u062F \u0645\u0627 \u062E\u0633\u0631\u0647.`,
+        until
+      };
+    }
+  }
+  return { active: false };
+}
+var EXPOSURE = {
+  maxRisk: 0.01,
+  defaultRisk: 5e-3,
+  breakoutRisk: 25e-4,
+  /** Candles in a trade when a signal does not say (the strategy parameters' limit). */
+  defaultMaxBars: 24
+};
+var riskOfSignal = (s) => s.strategy === "breakout" ? EXPOSURE.breakoutRisk : EXPOSURE.defaultRisk;
+function stillOpen(e, now) {
+  if (e.status !== "open") return false;
+  const step = e.signal.expiresAt - (e.signal.issuedAt + 1);
+  const life = ((e.signal.maxBars ?? EXPOSURE.defaultMaxBars) + 1) * step;
+  return now < e.signal.issuedAt + 1 + life;
+}
+function exposureBlock(journal, signal, now) {
+  const open = journal.filter((e) => stillOpen(e, now));
+  if (open.some((e) => e.signal.side !== signal.side))
+    return "\u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629 \u0645\u0641\u062A\u0648\u062D\u0629 \u0641\u064A \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0645\u0639\u0627\u0643\u0633: \u0644\u0627 \u062A\u064F\u0641\u062A\u062D \u0635\u0641\u0642\u062A\u0627\u0646 \u0645\u062A\u0639\u0627\u0643\u0633\u062A\u0627\u0646";
+  const used = open.reduce((s, e) => s + riskOfSignal(e.signal), 0);
+  if (used + riskOfSignal(signal) > EXPOSURE.maxRisk + 1e-9)
+    return `\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 \u0627\u0644\u0645\u0641\u062A\u0648\u062D\u0629 ${(used * 100).toFixed(2)}% + ${(riskOfSignal(signal) * 100).toFixed(2)}% \u062A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F 1%`;
+  return null;
+}
+
 // src/core/candles.ts
 function checkCandles(candles, interval) {
   const step = INTERVALS[interval];
@@ -2034,6 +2193,7 @@ function summaryBox(tf, candles, price, context = {}) {
     `\u{1F4CF} \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629 \u063A\u0627\u0644\u0628\u0627\u064B \u0628\u064A\u0646 ${p2(price - m.atr)} \u0648${p2(price + m.atr)} (\u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u0629 \xB1${p2(m.atr)}$)${m.rangeHit ? `
    \u0628\u0642\u064A\u062A \u062F\u0627\u062E\u0644 \u0647\u0630\u0627 \u0627\u0644\u0646\u0637\u0627\u0642 \u0641\u064A ${m.rangeHit.pct}% \u0645\u0646 \u0622\u062E\u0631 ${m.rangeHit.n} \u0634\u0645\u0639\u0629` : ""}`,
     ...warn,
+    ...context.council ?? [],
     "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501",
     "<i>\u0627\u0644\u0645\u064A\u0644 \u064A\u0635\u0641 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0622\u0646\u060C \u0648\u0644\u0627 \u064A\u0636\u0645\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629.</i>",
     ""
@@ -2186,11 +2346,17 @@ function parseVotes(text) {
     out[m[1].toLowerCase()] = m[2].toLowerCase();
   return out;
 }
+var VOTER_LABEL = {
+  ...AI_LABEL,
+  trend: "\u{1F4C8} \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647",
+  now: "\u26A1 \u0645\u062D\u0644\u0644 \u0627\u0644\u0644\u062D\u0638\u0629",
+  macro: "\u{1F30D} \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F"
+};
 var MAX_VOTES = 3e3;
 function parseAiVotes(raw) {
   if (!Array.isArray(raw)) return [];
   return raw.filter(
-    (v) => typeof v === "object" && v !== null && (v.ai === "groq" || v.ai === "gemini") && AI_TFS.includes(v.tf) && (v.dir === "up" || v.dir === "down" || v.dir === "flat") && typeof v.at === "number" && typeof v.start === "number"
+    (v) => typeof v === "object" && v !== null && Object.hasOwn(VOTER_LABEL, v.ai) && AI_TFS.includes(v.tf) && (v.dir === "up" || v.dir === "down" || v.dir === "flat") && typeof v.at === "number" && typeof v.start === "number"
   );
 }
 function nextOpen(at2, step, lastOpen) {
@@ -2219,8 +2385,14 @@ function scoreVotes(votes, candles, steps, now) {
   return out.slice(-MAX_VOTES);
 }
 function voteBoardLines(votes) {
-  const lines = ["", "\u{1F916}\u2728 <b>\u0622\u0631\u0627\u0621 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u064A\u0646: \u0647\u0644 \u0623\u0635\u0627\u0628\u0627 \u0644\u0648\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629\u061F</b> (\u0627\u0644\u0635\u062F\u0641\u0629 = 50%)"];
-  for (const ai of ["groq", "gemini"]) {
+  const lines = [
+    "",
+    "\u{1F916}\u2728\u{1F465} <b>\u0622\u0631\u0627\u0621 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u064A\u0646 \u0648\u0627\u0644\u0645\u062C\u0644\u0633: \u0647\u0644 \u0623\u0635\u0627\u0628\u0648\u0627 \u0644\u0648\u0646 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629\u061F</b> (\u0627\u0644\u0635\u062F\u0641\u0629 = 50%)"
+  ];
+  const voters = Object.keys(VOTER_LABEL).filter(
+    (ai) => ai === "groq" || ai === "gemini" || votes.some((v) => v.ai === ai)
+  );
+  for (const ai of voters) {
     const parts = [];
     for (const tf of AI_TFS) {
       const done = votes.filter((v) => v.ai === ai && v.tf === tf && typeof v.hit === "boolean");
@@ -2231,10 +2403,10 @@ function voteBoardLines(votes) {
       const mark = done.length < 30 ? "\u23F3" : p - half > 0.5 ? "\u2705" : p + half < 0.5 ? "\u274C" : "\u26AA";
       parts.push(`${ASK_TF_AR[tf]} ${Math.round(p * 100)}% \u0645\u0646 ${done.length} ${mark}`);
     }
-    lines.push(`${AI_LABEL[ai]}: ${parts.length ? parts.join(" \xB7 ") : "\u0644\u0627 \u0622\u0631\u0627\u0621 \u0645\u0642\u0627\u0633\u0629 \u0628\u0639\u062F"}`);
+    lines.push(`${VOTER_LABEL[ai]}: ${parts.length ? parts.join(" \xB7 ") : "\u0644\u0627 \u0622\u0631\u0627\u0621 \u0645\u0642\u0627\u0633\u0629 \u0628\u0639\u062F"}`);
   }
   lines.push(
-    "<i>\u23F3 \u0623\u0642\u0644 \u0645\u0646 30 \u0631\u0623\u064A\u0627\u064B \xB7 \u2705 \u0623\u0641\u0636\u0644 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \u0628\u062B\u0642\u0629 \xB7 \u274C \u0623\u0633\u0648\u0623 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \xB7 \u26AA \u0644\u0627 \u064A\u062E\u062A\u0644\u0641 \u0639\u0646 \u0627\u0644\u0635\u062F\u0641\u0629. \u0627\u0644\u0622\u0631\u0627\u0621 \u062A\u064F\u062C\u0645\u0639 \u0643\u0644 15 \u062F\u0642\u064A\u0642\u0629 \u0628\u0635\u0645\u062A \u0648\u0644\u0627 \u062A\u064F\u0631\u0633\u0644 \u0643\u0625\u0634\u0627\u0631\u0627\u062A.</i>"
+    "<i>\u23F3 \u0623\u0642\u0644 \u0645\u0646 30 \u0631\u0623\u064A\u0627\u064B \xB7 \u2705 \u0623\u0641\u0636\u0644 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \u0628\u062B\u0642\u0629 \xB7 \u274C \u0623\u0633\u0648\u0623 \u0645\u0646 \u0627\u0644\u0635\u062F\u0641\u0629 \xB7 \u26AA \u0644\u0627 \u064A\u062E\u062A\u0644\u0641 \u0639\u0646 \u0627\u0644\u0635\u062F\u0641\u0629. \u0622\u0631\u0627\u0621 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u064A\u0646 \u062A\u064F\u062C\u0645\u0639 \u0643\u0644 15 \u062F\u0642\u064A\u0642\u0629 \u0648\u0622\u0631\u0627\u0621 \u0627\u0644\u0645\u062C\u0644\u0633 \u0643\u0644 \u0633\u0627\u0639\u0629\u060C \u0628\u0635\u0645\u062A\u060C \u0648\u0644\u0627 \u062A\u064F\u0631\u0633\u0644 \u0643\u0625\u0634\u0627\u0631\u0627\u062A.</i>"
   );
   return lines;
 }
@@ -2280,124 +2452,157 @@ var STRATEGY_STATUS = {
   warning: "\u26A0\uFE0F \u0625\u0634\u0627\u0631\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629: \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0644\u0645 \u062A\u062C\u062A\u0632 \u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A \u0627\u0644\u062F\u0633\u062A\u0648\u0631 \u0639\u0644\u0649 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629. \u0644\u0644\u062D\u0633\u0627\u0628 \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A (Demo) \u0641\u0642\u0637\u060C \u0644\u0627 \u0628\u0645\u0627\u0644 \u062D\u0642\u064A\u0642\u064A."
 };
 
-// src/app/risk-guard.ts
-var GUARD = {
-  riskFraction: 5e-3,
-  /** Stop for the rest of the UTC day after losing this share of the account in one day. */
-  dailyLossLimit: 0.03,
-  /** Stop until next Monday (UTC) after losing this share in one week. */
-  weeklyLossLimit: 0.06,
-  /** Stop until the user reviews and resumes, after this fall from the account's peak. */
-  maxDrawdown: 0.1,
-  /** Mandatory break after this many losses in a row. */
-  lossStreak: 3,
-  breakMs: 4 * 36e5
-};
-var DAY = 864e5;
-function startOfUtcDay(t) {
-  return t - (t % DAY + DAY) % DAY;
-}
-function startOfUtcWeek(t) {
-  const day = startOfUtcDay(t);
-  const weekday = (new Date(day).getUTCDay() + 6) % 7;
-  return day - weekday * DAY;
-}
-function closedResults(journal) {
-  return journal.filter(
-    (e) => e.r !== null && (e.status === "win" || e.status === "loss" || e.status === "expired")
-  ).map((e) => ({ at: e.fill ? e.fill.exitTime + 1 : e.signal.expiresAt, r: e.r })).sort((a, b) => a.at - b.at);
-}
-function guardStats(journal, now) {
-  const results = closedResults(journal);
-  const day = startOfUtcDay(now);
-  const week = startOfUtcWeek(now);
-  let equity = 1;
-  let peak = 1;
-  let today = 0;
-  let thisWeek = 0;
-  let streak = 0;
-  for (const x of results) {
-    const change = GUARD.riskFraction * x.r;
-    if (x.at >= day) today += change;
-    if (x.at >= week) thisWeek += change;
-    equity *= 1 + change;
-    peak = Math.max(peak, equity);
-    streak = x.r <= 0 ? streak + 1 : 0;
+// src/server/council.ts
+var MEMBERS = ["trend", "now", "macro"];
+var MEMBER = {
+  trend: {
+    label: "\u{1F4C8} \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647",
+    ai: "gemini",
+    tfs: ["4h", "1d"],
+    role: "\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0643\u0628\u064A\u0631 \u0641\u064A \u0641\u0631\u064A\u0642 \u062A\u062F\u0627\u0648\u0644 \u0627\u0644\u0630\u0647\u0628. \u062A\u0631\u0649 \u0641\u0642\u0637 \u0641\u0631\u064A\u0645\u064A 4 \u0633\u0627\u0639\u0627\u062A \u0648\u0627\u0644\u064A\u0648\u0645 \u0648\u0645\u062A\u0648\u0633\u0637 200 \u064A\u0648\u0645. \u0623\u062C\u0628: \u0625\u0644\u0649 \u0623\u064A\u0646 \u064A\u0630\u0647\u0628 \u0627\u0644\u0633\u0648\u0642 \u0627\u0644\u0643\u0628\u064A\u0631\u060C \u0648\u0645\u0627 \u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0630\u064A \u064A\u063A\u064A\u0651\u0631 \u0631\u0623\u064A\u0643\u061F"
+  },
+  now: {
+    label: "\u26A1 \u0645\u062D\u0644\u0644 \u0627\u0644\u0644\u062D\u0638\u0629",
+    ai: "groq",
+    tfs: ["5m", "15m"],
+    role: "\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0627\u0644\u0644\u062D\u0638\u0629 \u0641\u064A \u0641\u0631\u064A\u0642 \u062A\u062F\u0627\u0648\u0644 \u0627\u0644\u0630\u0647\u0628. \u062A\u0631\u0649 \u0641\u0642\u0637 \u0641\u0631\u064A\u0645\u064A 5 \u062F\u0642\u0627\u0626\u0642 \u064815 \u062F\u0642\u064A\u0642\u0629. \u0623\u062C\u0628: \u0645\u0627\u0630\u0627 \u064A\u062D\u062F\u062B \u0627\u0644\u0622\u0646\u060C \u0648\u0647\u0644 \u0627\u0644\u062D\u0631\u0643\u0629 \u0645\u0645\u062A\u062F\u0629 \u0623\u0648 \u062A\u062A\u0639\u0628\u060C \u0648\u0645\u0627 \u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0623\u0642\u0631\u0628 \u0627\u0644\u0645\u0647\u0645\u061F"
+  },
+  macro: {
+    label: "\u{1F30D} \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F",
+    ai: "groq",
+    tfs: ["1h"],
+    role: "\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F \u0641\u064A \u0641\u0631\u064A\u0642 \u062A\u062F\u0627\u0648\u0644 \u0627\u0644\u0630\u0647\u0628. \u062A\u0631\u0649 \u0642\u0648\u0629 \u0627\u0644\u062F\u0648\u0644\u0627\u0631 \u0648\u0627\u0644\u0623\u062E\u0628\u0627\u0631 \u0627\u0644\u0642\u0648\u064A\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0641\u0631\u064A\u0645 \u0627\u0644\u0633\u0627\u0639\u0629. \u0623\u062C\u0628: \u0647\u0644 \u064A\u062F\u0639\u0645 \u0627\u0644\u062F\u0648\u0644\u0627\u0631 \u0648\u0627\u0644\u0623\u062E\u0628\u0627\u0631 \u0635\u0639\u0648\u062F \u0627\u0644\u0630\u0647\u0628 \u0623\u0645 \u0646\u0632\u0648\u0644\u0647 \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0647\u0644 \u064A\u0648\u062C\u062F \u062E\u0628\u0631 \u0642\u062F \u064A\u0642\u0644\u0628 \u0627\u0644\u0633\u0648\u0642\u061F"
   }
-  return {
-    todayPct: today,
-    weekPct: thisWeek,
-    drawdownPct: (peak - equity) / peak,
-    lossStreak: streak
-  };
+};
+function memberBrief(m, sets, price, context) {
+  const only = (tfs) => Object.fromEntries(tfs.map((tf) => [tf, sets[tf] ?? []]));
+  if (m === "trend") return marketBrief(only(MEMBER.trend.tfs), price, { daily: context.daily });
+  if (m === "now") return marketBrief(only(MEMBER.now.tfs), price, {});
+  return marketBrief(only(MEMBER.macro.tfs), price, {
+    usd: context.usd,
+    events: context.events,
+    now: context.now
+  });
 }
-function guardState(journal, now, resumedAt = 0) {
-  const s = guardStats(journal, now);
-  const sinceResume = guardStats(
-    journal.filter((e) => e.signal.issuedAt + 1 >= resumedAt),
-    now
+var votesLine = (tfs) => `VOTES ${tfs.map((tf) => `${tf}:up`).join(" ")}`;
+function memberRules(m) {
+  return [
+    MEMBER[m].role,
+    "\u062D\u0644\u0651\u0644 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0645\u0639\u0637\u0627\u0629 \u0641\u0642\u0637\u060C \u0648\u0644\u0627 \u062A\u062E\u062A\u0631\u0639 \u0634\u064A\u0626\u0627\u064B. \u0644\u0627 \u0646\u0633\u0628 \u0627\u062D\u062A\u0645\u0627\u0644 \u0648\u0644\u0627 \u0648\u0639\u0648\u062F. \u0639\u0631\u0628\u064A\u0629 \u0628\u0633\u064A\u0637\u0629.",
+    "\u0627\u0643\u062A\u0628 \u062B\u0644\u0627\u062B\u0629 \u0623\u0633\u0637\u0631 \u0642\u0635\u064A\u0631\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0643\u062B\u0631\u060C \u0628\u0644\u0627 Markdown\u060C \u062B\u0645 \u0633\u0637\u0631\u0627\u064B \u0623\u062E\u064A\u0631\u0627\u064B \u0628\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0634\u0643\u0644 (up \u0623\u0648 down \u0623\u0648 flat \u0644\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629):",
+    votesLine(MEMBER[m].tfs)
+  ].join("\n");
+}
+function memberVoteRules(m) {
+  return [
+    MEMBER[m].role,
+    "\u0644\u0643\u0644 \u0641\u0631\u064A\u0645: \u0647\u0644 \u0633\u062A\u063A\u0644\u0642 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0642\u0627\u062F\u0645\u0629 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0641\u062A\u062A\u0627\u062D\u0647\u0627 (up) \u0623\u0645 \u0623\u062F\u0646\u0649 (down)\u061F \u0628\u0644\u0627 \u0631\u0623\u064A: flat.",
+    "\u0623\u062C\u0628 \u0628\u0633\u0637\u0631 \u0648\u0627\u062D\u062F \u0641\u0642\u0637 \u0628\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0634\u0643\u0644 \u0628\u0627\u0644\u0636\u0628\u0637\u060C \u062F\u0648\u0646 \u0623\u064A \u0643\u0644\u0645\u0629 \u0623\u062E\u0631\u0649:",
+    votesLine(MEMBER[m].tfs)
+  ].join("\n");
+}
+function riskCheck(f2) {
+  const why = [];
+  if (!f2.feedFresh) why.push("\u0627\u0644\u0623\u0633\u0639\u0627\u0631 \u0644\u0627 \u062A\u0635\u0644 \u0645\u0646 MT4 \u0627\u0644\u0622\u0646: \u0644\u0627 \u0642\u0631\u0627\u0631 \u0639\u0644\u0649 \u0623\u0633\u0639\u0627\u0631 \u0642\u062F\u064A\u0645\u0629.");
+  if (f2.weekend) why.push("\u0627\u0644\u0633\u0648\u0642 \u064A\u063A\u0644\u0642 \u0623\u0648 \u0641\u064A \u0627\u0633\u062A\u0631\u0627\u062D\u062A\u0647.");
+  if (f2.guard) why.push(`\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062D\u0633\u0627\u0628: ${f2.guard}`);
+  if (f2.newsSoon) why.push(`\u062E\u0628\u0631 \u0642\u0648\u064A \u062E\u0644\u0627\u0644 \u0633\u0627\u0639\u062A\u064A\u0646: ${f2.newsSoon}.`);
+  if (f2.shock) why.push("\u062D\u0631\u0643\u0629 \u0645\u0641\u0627\u062C\u0626\u0629 \u0642\u0628\u0644 \u0642\u0644\u064A\u0644: \u0627\u0646\u062A\u0638\u0631 \u0647\u062F\u0648\u0621 \u0627\u0644\u0633\u0648\u0642.");
+  if (f2.atr15 !== null && f2.spread > 0.25 * f2.atr15)
+    why.push(
+      `\u0627\u0644\u0633\u0628\u0631\u064A\u062F ${f2.spread.toFixed(2)}$ \u0643\u0628\u064A\u0631 \u0645\u0642\u0627\u0631\u0646\u0629 \u0628\u062D\u0631\u0643\u0629 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u0629 (${f2.atr15.toFixed(2)}$).`
+    );
+  const ok = [`\u0627\u0644\u0633\u0628\u0631\u064A\u062F ${f2.spread.toFixed(2)}$`, `\u0635\u0641\u0642\u0627\u062A \u0645\u0641\u062A\u0648\u062D\u0629: ${f2.openTrades}`].join(" \xB7 ");
+  return why.length ? {
+    veto: true,
+    lines: ["\u26D4\uFE0F <b>\u0627\u0639\u062A\u0631\u0627\u0636</b>: \u0644\u0627 \u062A\u062F\u062E\u0644 \u0627\u0644\u0622\u0646.", ...why.map((w) => `\u2022 ${esc(w)}`), ok]
+  } : { veto: false, lines: ["\u2705 \u0644\u0627 \u0627\u0639\u062A\u0631\u0627\u0636 \u0645\u0646 \u0627\u0644\u0642\u0648\u0627\u0639\u062F.", ok] };
+}
+function memberRecord(votes, m) {
+  const done = votes.filter((v) => v.ai === m && typeof v.hit === "boolean");
+  return { n: done.length, p: done.length ? done.filter((v) => v.hit).length / done.length : 0.5 };
+}
+var recordText = (r2) => r2.n < 30 ? `\u0633\u062C\u0644 \u0642\u0644\u064A\u0644 (${r2.n} \u0631\u0623\u064A\u0627\u064B)` : `\u0623\u0635\u0627\u0628 ${Math.round(r2.p * 100)}% \u0645\u0646 ${r2.n} \u0631\u0623\u064A\u0627\u064B`;
+var CHIEF_RULES = [
+  "\u0623\u0646\u062A \u0631\u0626\u064A\u0633 \u0641\u0631\u064A\u0642 \u062A\u062F\u0627\u0648\u0644 \u0627\u0644\u0630\u0647\u0628. \u0623\u0645\u0627\u0645\u0643 \u0622\u0631\u0627\u0621 \u062B\u0644\u0627\u062B\u0629 \u0645\u062D\u0644\u0644\u064A\u0646 \u064A\u0631\u0649 \u0643\u0644 \u0645\u0646\u0647\u0645 \u062C\u0632\u0621\u0627\u064B \u0645\u062E\u062A\u0644\u0641\u0627\u064B \u0645\u0646 \u0627\u0644\u0633\u0648\u0642\u060C \u0648\u062D\u0643\u0645 \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u060C \u0648\u0633\u062C\u0644 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0645\u062D\u0644\u0644.",
+  "\u0625\u0630\u0627 \u0627\u0639\u062A\u0631\u0636 \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631 \u0641\u0627\u0644\u0642\u0631\u0627\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u0645\u0647\u0645\u0627 \u0642\u0627\u0644 \u0627\u0644\u0645\u062D\u0644\u0644\u0648\u0646.",
+  "\u0623\u0639\u0637\u0650 \u0648\u0632\u0646\u0627\u064B \u0623\u0643\u0628\u0631 \u0644\u0645\u0646 \u0633\u062C\u0644\u0647 \u0623\u0641\u0636\u0644 \u0645\u0646 50% \u0639\u0644\u0649 30 \u0631\u0623\u064A\u0627\u064B \u0623\u0648 \u0623\u0643\u062B\u0631\u060C \u0648\u062A\u062C\u0627\u0647\u0644 \u0633\u062C\u0644 \u0623\u0642\u0644 \u0645\u0646 \u0630\u0644\u0643.",
+  "\u0644\u0627 \u0646\u0633\u0628 \u0627\u062D\u062A\u0645\u0627\u0644\u060C \u0648\u0644\u0627 \u0648\u0639\u0648\u062F\u060C \u0648\u0644\u0627 \xAB\u0627\u062F\u062E\u0644 \u0627\u0644\u0622\u0646\xBB. \u0639\u0631\u0628\u064A\u0629 \u0628\u0633\u064A\u0637\u0629\u060C \u0628\u0644\u0627 Markdown\u060C \u0623\u0642\u0644 \u0645\u0646 700 \u062D\u0631\u0641\u060C \u0628\u0647\u0630\u0627 \u0627\u0644\u0634\u0643\u0644:",
+  "\u0627\u0644\u0642\u0631\u0627\u0631: \u{1F7E2} \u0645\u064A\u0644 \u0644\u0644\u0635\u0639\u0648\u062F\u060C \u0623\u0648 \u{1F534} \u0645\u064A\u0644 \u0644\u0644\u0646\u0632\u0648\u0644\u060C \u0623\u0648 \u23F3 \u0627\u0646\u062A\u0638\u0627\u0631.",
+  "\u0627\u0644\u0633\u0628\u0628: \u0633\u0637\u0631\u0627\u0646.",
+  "\u0645\u0646 \u0648\u0627\u0641\u0642 \u0648\u0645\u0646 \u062E\u0627\u0644\u0641: \u0633\u0637\u0631.",
+  "\u0645\u0627 \u0627\u0644\u0630\u064A \u064A\u063A\u064A\u0651\u0631 \u0627\u0644\u0642\u0631\u0627\u0631: \u0633\u0637\u0631 \u0628\u0645\u0633\u062A\u0648\u0649 \u0633\u0639\u0631 \u0645\u0646 \u0627\u0644\u0622\u0631\u0627\u0621."
+].join("\n");
+function chiefBrief(answers, risk, votes) {
+  return [
+    ...answers.map(
+      (a) => `${MEMBER[a.member].label} (${recordText(memberRecord(votes, a.member))}):
+${a.result.ok ? a.result.text : "\u0644\u0645 \u064A\u0631\u062F."}`
+    ),
+    `\u{1F6E1}\uFE0F \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631: ${risk.veto ? "\u0627\u0639\u062A\u0631\u0627\u0636" : "\u0644\u0627 \u0627\u0639\u062A\u0631\u0627\u0636"}. ${risk.lines.slice(1).join(" ")}`.replace(
+      /<[^>]+>/g,
+      ""
+    )
+  ].join("\n\n");
+}
+var DIR_AR2 = { up: "\u{1F7E2} \u0635\u0627\u0639\u062F", down: "\u{1F534} \u0646\u0627\u0632\u0644", flat: "\u26AA \u0644\u0627 \u0631\u0623\u064A" };
+function leanOf(text) {
+  const ups = (text.match(/:\s*up\b/gi) ?? []).length;
+  const downs = (text.match(/:\s*down\b/gi) ?? []).length;
+  return ups > downs ? "up" : downs > ups ? "down" : "flat";
+}
+var stripVotes = (text) => text.replace(/VOTES[^\n]*/gi, "").trim();
+function councilText(answers, risk, chief, votes) {
+  const leans = answers.map((a) => a.result.ok ? leanOf(a.result.text) : "flat");
+  const up = leans.filter((l) => l === "up").length;
+  const down = leans.filter((l) => l === "down").length;
+  const lines = ["\u{1F465} <b>\u0645\u062C\u0644\u0633 \u0633\u0645\u0627</b>", ""];
+  for (const a of answers) {
+    const rec = recordText(memberRecord(votes, a.member));
+    lines.push(
+      `<b>${MEMBER[a.member].label}</b> \xB7 ${a.result.ok ? DIR_AR2[leanOf(a.result.text)] : "\u26A0\uFE0F \u0644\u0645 \u064A\u0631\u062F"} \xB7 <i>${esc(rec)}</i>`,
+      a.result.ok ? esc(stripVotes(a.result.text).slice(0, 600)) : "",
+      ""
+    );
+  }
+  lines.push("<b>\u{1F6E1}\uFE0F \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631</b> (\u0642\u0648\u0627\u0639\u062F \u062B\u0627\u0628\u062A\u0629)", ...risk.lines, "");
+  lines.push(`\u{1F5F3} \u0627\u0644\u062A\u0635\u0648\u064A\u062A: ${up} \u0635\u0627\u0639\u062F \xB7 ${down} \u0646\u0627\u0632\u0644 \xB7 ${answers.length - up - down} \u0628\u0644\u0627 \u0631\u0623\u064A`);
+  lines.push(
+    "",
+    "<b>\u{1F454} \u0627\u0644\u0631\u0626\u064A\u0633</b>",
+    risk.veto ? "\u0627\u0644\u0642\u0631\u0627\u0631: \u23F3 \u0627\u0646\u062A\u0638\u0627\u0631\u060C \u0644\u0623\u0646 \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631 \u0627\u0639\u062A\u0631\u0636." : chief.ok ? esc(stripVotes(chief.text).slice(0, 900)) : "\u26A0\uFE0F \u0627\u0644\u0631\u0626\u064A\u0633 \u0644\u0645 \u064A\u0631\u062F \u0627\u0644\u0622\u0646. \u0627\u0642\u0631\u0623 \u0622\u0631\u0627\u0621 \u0627\u0644\u0623\u0639\u0636\u0627\u0621 \u0623\u0639\u0644\u0627\u0647.",
+    "",
+    "<i>\u0622\u0631\u0627\u0621 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0628\u0646\u064A\u0629 \u0639\u0644\u0649 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0646\u0638\u0627\u0645\u060C \u062A\u064F\u0642\u0627\u0633 \u0646\u062A\u0627\u0626\u062C\u0647\u0627 \u0641\u064A /board\u060C \u0648\u0644\u064A\u0633\u062A \u062A\u0648\u0635\u064A\u0629.</i>"
   );
-  if (sinceResume.drawdownPct >= GUARD.maxDrawdown) {
-    return {
-      active: true,
-      rule: "drawdown",
-      reason: `\u062A\u0631\u0627\u062C\u0639 \u0627\u0644\u062D\u0633\u0627\u0628 ${(sinceResume.drawdownPct * 100).toFixed(1)}% \u0645\u0646 \u0623\u0639\u0644\u0649 \u0642\u064A\u0645\u0629. \u062A\u0648\u0642\u0641 \u0643\u0627\u0645\u0644 \u062D\u062A\u0649 \u062A\u0631\u0627\u062C\u0639 \u0627\u0644\u0623\u062F\u0627\u0621 \u0648\u062A\u0633\u062A\u0623\u0646\u0641 \u064A\u062F\u0648\u064A\u0627\u064B.`,
-      until: null
-    };
-  }
-  if (-s.weekPct >= GUARD.weeklyLossLimit) {
-    return {
-      active: true,
-      rule: "weekly",
-      reason: `\u062E\u0633\u0627\u0631\u0629 \u0647\u0630\u0627 \u0627\u0644\u0623\u0633\u0628\u0648\u0639 ${(-s.weekPct * 100).toFixed(1)}% (\u0627\u0644\u062D\u062F ${GUARD.weeklyLossLimit * 100}%). \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u0627\u0644\u0623\u0633\u0628\u0648\u0639 \u0627\u0644\u0642\u0627\u062F\u0645.`,
-      until: startOfUtcWeek(now) + 7 * DAY
-    };
-  }
-  if (-s.todayPct >= GUARD.dailyLossLimit) {
-    return {
-      active: true,
-      rule: "daily",
-      reason: `\u062E\u0633\u0627\u0631\u0629 \u0627\u0644\u064A\u0648\u0645 ${(-s.todayPct * 100).toFixed(1)}% (\u0627\u0644\u062D\u062F ${GUARD.dailyLossLimit * 100}%). \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u0627\u0644\u063A\u062F.`,
-      until: startOfUtcDay(now) + DAY
-    };
-  }
-  if (s.lossStreak >= GUARD.lossStreak) {
-    const results = closedResults(journal);
-    const lastLoss = results.at(-1)?.at ?? now;
-    const until = lastLoss + GUARD.breakMs;
-    if (now < until) {
-      return {
-        active: true,
-        rule: "streak",
-        reason: `${s.lossStreak} \u062E\u0633\u0627\u0626\u0631 \u0645\u062A\u062A\u0627\u0644\u064A\u0629. \u0627\u0633\u062A\u0631\u0627\u062D\u0629 \u0625\u0644\u0632\u0627\u0645\u064A\u0629 ${GUARD.breakMs / 36e5} \u0633\u0627\u0639\u0627\u062A: \u0628\u0639\u062F \u0627\u0644\u062E\u0633\u0627\u0626\u0631 \u064A\u0645\u064A\u0644 \u0627\u0644\u0645\u062A\u062F\u0627\u0648\u0644 \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 \u0644\u0627\u0633\u062A\u0631\u062F\u0627\u062F \u0645\u0627 \u062E\u0633\u0631\u0647.`,
-        until
-      };
-    }
-  }
-  return { active: false };
+  return lines.filter((l, i, all) => !(l === "" && all[i - 1] === "")).join("\n");
 }
-var EXPOSURE = {
-  maxRisk: 0.01,
-  defaultRisk: 5e-3,
-  breakoutRisk: 25e-4,
-  /** Candles in a trade when a signal does not say (the strategy parameters' limit). */
-  defaultMaxBars: 24
-};
-var riskOfSignal = (s) => s.strategy === "breakout" ? EXPOSURE.breakoutRisk : EXPOSURE.defaultRisk;
-function stillOpen(e, now) {
-  if (e.status !== "open") return false;
-  const step = e.signal.expiresAt - (e.signal.issuedAt + 1);
-  const life = ((e.signal.maxBars ?? EXPOSURE.defaultMaxBars) + 1) * step;
-  return now < e.signal.issuedAt + 1 + life;
-}
-function exposureBlock(journal, signal, now) {
-  const open = journal.filter((e) => stillOpen(e, now));
-  if (open.some((e) => e.signal.side !== signal.side))
-    return "\u062A\u0648\u062C\u062F \u0625\u0634\u0627\u0631\u0629 \u0645\u0641\u062A\u0648\u062D\u0629 \u0641\u064A \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0645\u0639\u0627\u0643\u0633: \u0644\u0627 \u062A\u064F\u0641\u062A\u062D \u0635\u0641\u0642\u062A\u0627\u0646 \u0645\u062A\u0639\u0627\u0643\u0633\u062A\u0627\u0646";
-  const used = open.reduce((s, e) => s + riskOfSignal(e.signal), 0);
-  if (used + riskOfSignal(signal) > EXPOSURE.maxRisk + 1e-9)
-    return `\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 \u0627\u0644\u0645\u0641\u062A\u0648\u062D\u0629 ${(used * 100).toFixed(2)}% + ${(riskOfSignal(signal) * 100).toFixed(2)}% \u062A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F 1%`;
-  return null;
+function councilLine(votes, now) {
+  const fresh = votes.filter((v) => now - v.at < 2 * 36e5 && MEMBERS.includes(v.ai));
+  if (!fresh.length) return [];
+  const lastAt = Math.max(...fresh.map((v) => v.at));
+  const parts = [];
+  let up = 0;
+  let down = 0;
+  for (const m of MEMBERS) {
+    const mine = fresh.filter((v) => v.ai === m && v.at === lastAt);
+    if (!mine.length) continue;
+    const u = mine.filter((v) => v.dir === "up").length;
+    const d = mine.filter((v) => v.dir === "down").length;
+    const lean = u > d ? "up" : d > u ? "down" : "flat";
+    if (lean === "up") up++;
+    if (lean === "down") down++;
+    const rec = memberRecord(votes, m);
+    parts.push(
+      `${MEMBER[m].label.split(" ")[0]} ${DIR_AR2[lean]}${rec.n >= 30 ? ` (\u0623\u0635\u0627\u0628 ${Math.round(rec.p * 100)}%)` : ""}`
+    );
+  }
+  const total = parts.length;
+  const side = up > down ? "\u0635\u0639\u0648\u062F" : down > up ? "\u0646\u0632\u0648\u0644" : null;
+  const agree = side ? Math.round(100 * Math.max(up, down) / total) : 0;
+  return [
+    `\u{1F465} <b>\u0627\u0644\u0645\u062C\u0644\u0633</b> (${esc(clock(lastAt))}): ${parts.join(" \xB7 ")}`,
+    side ? `\u21B3 \u0627\u062A\u0641\u0627\u0642 ${agree}% \u0639\u0644\u0649 \u0627\u0644${side} (${Math.max(up, down)} \u0645\u0646 ${total})` : "\u21B3 \u0627\u0644\u0645\u062C\u0644\u0633 \u0645\u0646\u0642\u0633\u0645: \u0644\u0627 \u0627\u062A\u0641\u0627\u0642"
+  ];
 }
 
 // src/server/day-report.ts
@@ -3059,7 +3264,8 @@ var BUTTONS = {
   signals: "\u{1F3AF} \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A",
   market: "\u{1F4C8} \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642",
   groq: "\u{1F916} Groq",
-  gemini: "\u2728 Gemini"
+  gemini: "\u2728 Gemini",
+  council: "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633"
 };
 var KEYBOARD = {
   keyboard: [
@@ -3076,7 +3282,7 @@ var KEYBOARD = {
       { text: BUTTONS.status },
       { text: BUTTONS.check }
     ],
-    [{ text: BUTTONS.groq }, { text: BUTTONS.gemini }]
+    [{ text: BUTTONS.groq }, { text: BUTTONS.gemini }, { text: BUTTONS.council }]
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -3092,6 +3298,7 @@ var MENU = [
   { command: "price", description: "\u0633\u0639\u0631 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u0646 \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643" },
   { command: "calc", description: "\u062D\u0627\u0633\u0628\u0629 \u0627\u0644\u0644\u0648\u062A \u0648\u0627\u0644\u062E\u0633\u0627\u0631\u0629" },
   { command: "signals", description: "\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627" },
+  { command: "council", description: "\u{1F465} \u0645\u062C\u0644\u0633 \u0633\u0645\u0627: \u0623\u0631\u0628\u0639\u0629 \u0622\u0631\u0627\u0621 \u0648\u0642\u0631\u0627\u0631 \u0648\u0627\u062D\u062F" },
   { command: "groq", description: "\u{1F916} \u0645\u0633\u0627\u0639\u062F Groq \u064A\u062D\u0644\u0644 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A" },
   { command: "gemini", description: "\u2728 \u0645\u0633\u0627\u0639\u062F Gemini \u064A\u062D\u0644\u0644 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A" },
   { command: "ideas", description: "\u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}" },
@@ -3120,6 +3327,7 @@ var HELP = [
   "/balance 10000 \u2014 \u0627\u062D\u0641\u0638 \u0631\u0635\u064A\u062F\u0643 \u0644\u062A\u0633\u062A\u062E\u062F\u0645\u0647 \u0627\u0644\u062D\u0627\u0633\u0628\u0629",
   "/signals \u2014 \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627",
   "/groq \u0648 /gemini \u2014 \u0645\u0633\u0627\u0639\u062F\u0627 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u064A\u0643\u062A\u0628\u0627\u0646 \u062A\u062D\u0644\u064A\u0644\u0627\u064B \u0644\u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A (\u0631\u0623\u064A \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631)",
+  "/council \u2014 \u0645\u062C\u0644\u0633 \u0633\u0645\u0627: \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0648\u0627\u0644\u0644\u062D\u0638\u0629 \u0648\u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F \u0648\u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u060C \u0648\u0627\u0644\u0631\u0626\u064A\u0633 \u064A\u0643\u062A\u0628 \u0627\u0644\u0642\u0631\u0627\u0631",
   "/ideas \u2014 \u062A\u0634\u063A\u064A\u0644 \u0623\u0648 \u0625\u064A\u0642\u0627\u0641 \u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u{1F9EA}",
   "/board \u2014 \u0644\u0648\u062D\u0629 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0646\u0648\u0639: \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u0642\u0627\u062A\u060C \u0645\u062A\u0648\u0633\u0637\u0647\u0627\u060C \u0648\u062D\u0643\u0645 \u0627\u0644\u0625\u064A\u0642\u0627\u0641",
   "/detail \u2014 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629 (\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627) \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647",
@@ -3141,6 +3349,7 @@ function handleCommand(text, ctx) {
   else if (button === "detail") text = "/detail";
   else if (button === "groq") text = "/groq";
   else if (button === "gemini") text = "/gemini";
+  else if (button === "council") text = "/council";
   else if (button === "price") text = "/price";
   else if (button === "calc") text = "/calc";
   else if (button === "why") text = "/why";
@@ -3166,7 +3375,10 @@ function handleCommand(text, ctx) {
     }
     case "/scan":
       return keep(
-        ctx.state.day ? dayText(ctx.state.day.report, ctx.state.day.notes) : "\u0644\u0627 \u064A\u0648\u062C\u062F \u062A\u062D\u0644\u064A\u0644 \u0644\u0644\u064A\u0648\u0645 \u0628\u0639\u062F: \u064A\u0638\u0647\u0631 \u0628\u0639\u062F \u0623\u0648\u0644 \u0646\u0635\u0641 \u0633\u0627\u0639\u0629 \u0645\u0646 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0633\u064A\u0637\u0643."
+        ctx.state.day ? dayText(ctx.state.day.report, [
+          ...councilLine(ctx.state.aiVotes, ctx.now),
+          ...ctx.state.day.notes
+        ]) : "\u0644\u0627 \u064A\u0648\u062C\u062F \u062A\u062D\u0644\u064A\u0644 \u0644\u0644\u064A\u0648\u0645 \u0628\u0639\u062F: \u064A\u0638\u0647\u0631 \u0628\u0639\u062F \u0623\u0648\u0644 \u0646\u0635\u0641 \u0633\u0627\u0639\u0629 \u0645\u0646 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0633\u064A\u0637\u0643."
       );
     case "/calc":
       return keep(calcText(text.trim().split(/\s+/).slice(1), s.balance, spreadNow(ctx)));
@@ -3182,6 +3394,12 @@ function handleCommand(text, ctx) {
     }
     case "/signals":
       return keep(signalsText(ctx.state, ctx.now));
+    case "/council":
+      return {
+        settings: s,
+        reply: "\u23F3 \u{1F465} \u0645\u062C\u0644\u0633 \u0633\u0645\u0627 \u064A\u062C\u062A\u0645\u0639: \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0648\u0645\u062D\u0644\u0644 \u0627\u0644\u0644\u062D\u0638\u0629 \u0648\u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F \u0648\u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u060C \u062B\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u2026 \u064A\u0635\u0644\u0643 \u0642\u0631\u0627\u0631\u0647 \u062E\u0644\u0627\u0644 \u0646\u0635\u0641 \u062F\u0642\u064A\u0642\u0629.",
+        council: true
+      };
     case "/groq":
     case "/gemini": {
       const ai = cmd === "/groq" ? "groq" : "gemini";
@@ -3522,45 +3740,6 @@ function qualityBlock(s, spread) {
   const rr = effectiveRR(s, spread / 2);
   if (rr < MIN_EFFECTIVE_RR) return `\u0627\u0644\u0639\u0627\u0626\u062F \u0628\u0639\u062F \u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0648\u0645\u0646 \u0623\u0633\u0648\u0623 \u062F\u062E\u0648\u0644 1:${rr.toFixed(2)} \u0641\u0642\u0637`;
   return null;
-}
-
-// src/analysis/session.ts
-function isWeekendWindow(utcMs) {
-  const d = new Date(utcMs);
-  const day = d.getUTCDay();
-  const hour = d.getUTCHours();
-  if (day === 6) return true;
-  if (day === 5) return hour >= 20;
-  if (day === 0) return hour < 23;
-  return false;
-}
-var nyClock = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/New_York",
-  hourCycle: "h23",
-  hour: "2-digit",
-  minute: "2-digit"
-});
-function isBrokerBreak(utcMs) {
-  const p = Object.fromEntries(
-    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
-  );
-  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
-  return minutes >= 16 * 60 + 45 && minutes < 18 * 60 + 15;
-}
-var MAX_HOLIDAY_MS = 4 * 24 * 36e5;
-function gapDuringClosedMarket(prevOpen, nextOpen2, stepMs) {
-  if (nextOpen2 - prevOpen <= MAX_HOLIDAY_MS && isSessionReopen(nextOpen2)) return true;
-  for (let t = prevOpen + stepMs; t < nextOpen2; t += stepMs) {
-    if (!isWeekendWindow(t) && !isBrokerBreak(t)) return false;
-  }
-  return true;
-}
-function isSessionReopen(utcMs) {
-  const p = Object.fromEntries(
-    nyClock.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value])
-  );
-  const minutes = Number(p["hour"]) * 60 + Number(p["minute"]);
-  return minutes >= 18 * 60 && minutes < 18 * 60 + 15;
 }
 
 // src/analysis/pattern-prior.ts
@@ -4422,7 +4601,7 @@ var WELCOME = [
   "",
   "<i>\u0645\u0633\u0627\u0639\u062F \u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
-var KEYS_KEY = "keys:5";
+var KEYS_KEY = "keys:6";
 var KEYS_TEXT = [
   "\u2328\uFE0F <b>\u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
   "\u{1F56F} 5 \u062F \xB7 15 \u062F \xB7 \u0633\u0627\u0639\u0629 \xB7 4 \u0633\u0627\u0639\u0627\u062A: \u062A\u062D\u0644\u064A\u0644 \u0645\u0628\u0633\u0637: \u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0642\u0648\u0629\u060C \u0627\u0644\u0633\u064A\u0637\u0631\u0629\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0642\u0631\u0627\u0631 \u0648\u0633\u0628\u0628\u0647\u060C \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646.",
@@ -4431,6 +4610,7 @@ var KEYS_TEXT = [
   "\u{1F4C8} \xAB\u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642\xBB: \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u064A\u0648\u0645 \u0643\u0644\u0647.",
   "\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629 \xB7 \u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629 (\u0647\u0644 MT4 \u0645\u062A\u0635\u0644) \xB7 \u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
   "\u{1F916} Groq \xB7 \u2728 Gemini: \u0645\u0633\u0627\u0639\u062F\u0627 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u064A\u0643\u062A\u0628\u0627\u0646 \u062A\u062D\u0644\u064A\u0644\u0627\u064B \u0644\u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A (\u0631\u0623\u064A \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631).",
+  "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633: \u0623\u0631\u0628\u0639\u0629 \u0623\u0639\u0636\u0627\u0621 \u064A\u0631\u0649 \u0643\u0644 \u0645\u0646\u0647\u0645 \u062C\u0632\u0621\u0627\u064B \u0645\u062E\u062A\u0644\u0641\u0627\u064B \u0645\u0646 \u0627\u0644\u0633\u0648\u0642\u060C \u0648\u0645\u062F\u064A\u0631 \u0645\u062E\u0627\u0637\u0631 \u064A\u0639\u062A\u0631\u0636\u060C \u0648\u0627\u0644\u0631\u0626\u064A\u0633 \u064A\u0643\u062A\u0628 \u0627\u0644\u0642\u0631\u0627\u0631.",
   "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F \u0623\u0648 \u0627\u0646\u062A\u0638\u0627\u0631"
 ].join("\n");
 var EMPTY_SETTINGS = { balance: null };
@@ -4932,6 +5112,40 @@ async function runOnce(input, deps) {
         }
       }
     }
+    if (deps.councilVote && newBars.includes("1h")) {
+      const sets = set;
+      const price = (set["5m"] ?? []).at(-1)?.close;
+      if (price !== void 0) {
+        const vote = deps.councilVote;
+        const ctx = { daily: set["1d"], usd, events: upcomingEvents(now, 1), now };
+        const answers = await Promise.all(
+          MEMBERS.map(async (m) => {
+            const brief = memberBrief(m, sets, price, ctx);
+            return [m, brief ? await vote(m, brief) : null];
+          })
+        );
+        for (const [m, r2] of answers) {
+          if (!r2) continue;
+          if (!r2.ok) {
+            log.push(`council ${m}: ${r2.error.slice(0, 120)}`);
+            continue;
+          }
+          const v = parseVotes(r2.text);
+          for (const tf of MEMBER[m].tfs) {
+            const dir = v[tf];
+            const lastOpen = (sets[tf] ?? []).at(-1)?.openTime;
+            if (dir)
+              aiVotes.push({
+                ai: m,
+                tf,
+                dir,
+                at: now,
+                start: nextOpen(now, AI_STEPS[tf], lastOpen)
+              });
+          }
+        }
+      }
+    }
     const five = snaps.get("5m");
     if (day && five) {
       const last5 = five.candles.at(-1);
@@ -5183,6 +5397,7 @@ Deno.serve(async (req) => {
   )).json();
   const row2 = rows[0];
   if (!row2) return json({ error: "state row missing" }, 500);
+  const aiKey = (ai) => ai === "groq" ? row2.groq_key : row2.gemini_key;
   const fromEa = u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row2.ingest_key);
   const fromTelegram = secretMatches(
     req.headers.get("x-telegram-bot-api-secret-token"),
@@ -5247,6 +5462,7 @@ Deno.serve(async (req) => {
       };
       const candles = closedCandles(raw, now);
       const context = {
+        council: councilLine(parseState(row2.state).aiVotes, now),
         daily: closedCandles(await readCandles("1d", 260), now),
         usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
         events: upcomingEvents(now, 1),
@@ -5261,12 +5477,64 @@ Deno.serve(async (req) => {
       );
     }
     await send(reply, KEYBOARD);
+    if (out.council) {
+      const meet = async () => {
+        const now = Date.now();
+        const sets = {};
+        for (const tf of AI_TFS)
+          sets[tf] = closedCandles(await readCandles(tf, 300), now);
+        const live = freshQuote(quote, now);
+        const price = live ? live.bid : sets["5m"]?.at(-1)?.close ?? 0;
+        const context = {
+          daily: closedCandles(await readCandles("1d", 260), now),
+          usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+          events: upcomingEvents(now, 1),
+          now
+        };
+        const answers = await Promise.all(
+          MEMBERS.map(async (member) => {
+            const brief = memberBrief(member, sets, price, context);
+            const result = brief ? await askAi(MEMBER[member].ai, aiKey(MEMBER[member].ai), brief, {
+              rules: memberRules(member),
+              modelMs: 13e3,
+              deadlineMs: 15e3
+            }) : { ok: false, error: "no candles" };
+            return { member, result };
+          })
+        );
+        const st = parseState(row2.state);
+        const atr15 = readMarket(sets["15m"] ?? [])?.atr ?? null;
+        const risk = riskCheck({
+          feedFresh: live !== null,
+          weekend: isWeekendWindow(now) || isBrokerBreak(now),
+          spread: live ? live.ask - live.bid : 0,
+          atr15,
+          guard: (() => {
+            const g = guardState(st.journal, now);
+            return g.active ? g.reason : null;
+          })(),
+          newsSoon: newsWithin(now, 2 * 36e5),
+          shock: now < st.shockUntil,
+          openTrades: st.journal.filter((e) => e.status === "open").length
+        });
+        const chief = risk.veto ? { ok: false, error: "veto" } : await askAi("groq", aiKey("groq"), chiefBrief(answers, risk, st.aiVotes), {
+          rules: CHIEF_RULES,
+          modelMs: 1e4,
+          deadlineMs: 11e3
+        });
+        await send(councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
+      };
+      await meet().catch(async () => {
+        await send("\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u0627\u062C\u062A\u0645\u0627\u0639 \u0627\u0644\u0645\u062C\u0644\u0633 \u0627\u0644\u0622\u0646. \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.", KEYBOARD).catch(() => void 0);
+      });
+    }
     if (out.ai) {
       const ai = out.ai;
       const job = async () => {
         const now = Date.now();
         const sets = {};
-        for (const tf of AI_TFS) sets[tf] = closedCandles(await readCandles(tf, 300), now);
+        for (const tf of AI_TFS)
+          sets[tf] = closedCandles(await readCandles(tf, 300), now);
         const live = freshQuote(quote, now);
         const last = sets["5m"]?.at(-1);
         const brief = marketBrief(sets, live ? live.bid : last?.close ?? 0, {
@@ -5275,7 +5543,7 @@ Deno.serve(async (req) => {
           events: upcomingEvents(now, 1),
           now
         });
-        const key2 = ai === "groq" ? row2.groq_key : row2.gemini_key;
+        const key2 = aiKey(ai);
         const answer = brief ? aiReply(ai, await askAi(ai, key2 ?? null, brief)) : "\u26A0\uFE0F \u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644. \u062A\u0623\u0643\u062F \u0623\u0646 MT4 \u064A\u0639\u0645\u0644.";
         await send(answer, KEYBOARD);
       };
@@ -5283,7 +5551,7 @@ Deno.serve(async (req) => {
         await send("\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0645\u0633\u0627\u0639\u062F \u0627\u0644\u0622\u0646. \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.", KEYBOARD).catch(() => void 0);
       });
     }
-    if (token && await claimKey("menu:5"))
+    if (token && await claimKey("menu:6"))
       await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -5373,8 +5641,14 @@ Deno.serve(async (req) => {
         claim,
         release,
         fx: readFx,
+        // The council members' hourly votes, all at once, within 20 s.
+        councilVote: (m, brief) => askAi(MEMBER[m].ai, aiKey(MEMBER[m].ai), brief, {
+          rules: memberVoteRules(m),
+          modelMs: 12e3,
+          deadlineMs: 2e4
+        }),
         // The assistants' short votes, both at once, within 20 s.
-        aiVote: (ai, brief) => askAi(ai, ai === "groq" ? row2.groq_key : row2.gemini_key, brief, {
+        aiVote: (ai, brief) => askAi(ai, aiKey(ai), brief, {
           rules: AI_VOTE_RULES,
           modelMs: 12e3,
           deadlineMs: 2e4

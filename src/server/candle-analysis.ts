@@ -493,6 +493,8 @@ export interface MarketContext {
 	/** High-impact events still to come (title, time). */
 	readonly events?: ReadonlyArray<{ readonly title: string; readonly at: number }> | undefined;
 	readonly now?: number | undefined;
+	/** The council's latest votes (councilLine), shown in the summary box. */
+	readonly council?: ReadonlyArray<string> | undefined;
 }
 
 /** 🧭 The big picture (Paul Tudor Jones): price against its 200-day average. */
@@ -600,6 +602,7 @@ export function summaryBox(
 		m.dir === "down" ? up : down,
 		`📏 الشمعة القادمة غالباً بين ${p2(price - m.atr)} و${p2(price + m.atr)} (الحركة المعتادة ±${p2(m.atr)}$)${m.rangeHit ? `\n   بقيت داخل هذا النطاق في ${m.rangeHit.pct}% من آخر ${m.rangeHit.n} شمعة` : ""}`,
 		...warn,
+		...(context.council ?? []),
 		"━━━━━━━━━━━━",
 		"<i>الميل يصف السوق الآن، ولا يضمن الشمعة القادمة.</i>",
 		"",

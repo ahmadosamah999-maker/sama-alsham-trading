@@ -82,6 +82,7 @@ import {
 	type SystemDecision,
 } from "./candle-analysis";
 import { feedDownText, KEYBOARD, type UserSettings } from "./commands";
+import { MEMBER, MEMBERS, type Member, memberBrief } from "./council";
 import { dayText } from "./day-report";
 import type { FeedStatus } from "./ingest";
 import {
@@ -178,7 +179,7 @@ export const WELCOME = [
 ].join("\n");
 
 /** Bumped when the keyboard changes, so the new buttons reach the chat once. */
-export const KEYS_KEY = "keys:5";
+export const KEYS_KEY = "keys:6";
 
 export const KEYS_TEXT = [
 	"⌨️ <b>الأزرار الجديدة أسفل المحادثة</b>",
@@ -188,6 +189,7 @@ export const KEYS_TEXT = [
 	"📈 «حالة السوق»: تحليل اليوم كله.",
 	"💰 السعر · 🧮 الحاسبة · 🩺 الحالة (هل MT4 متصل) · 🧭 افحص صفقتي",
 	"🤖 Groq · ✨ Gemini: مساعدا ذكاء اصطناعي يكتبان تحليلاً لكل الفريمات (رأي غير مختبر).",
+	"👥 المجلس: أربعة أعضاء يرى كل منهم جزءاً مختلفاً من السوق، ومدير مخاطر يعترض، والرئيس يكتب القرار.",
 	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد أو انتظار",
 ].join("\n");
 
@@ -328,6 +330,8 @@ export interface RunDeps {
 	 */
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
+	/** Asks a council member for its hourly vote (memberVoteRules); none = no member votes. */
+	readonly councilVote?: (m: Member, brief: string) => Promise<AiResult>;
 	/** Asks an assistant for its short vote (AI_VOTE_RULES); none = no votes collected. */
 	readonly aiVote?: (ai: AiName, brief: string) => Promise<AiResult>;
 	/** SamaFeed's last status report (4.6+), to say why the feed stopped. */
@@ -913,6 +917,41 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 						const lastOpen = ((set as Partial<Record<AskTf, Candle[]>>)[tf] ?? []).at(-1)?.openTime;
 						if (dir)
 							aiVotes.push({ ai, tf, dir, at: now, start: nextOpen(now, AI_STEPS[tf], lastOpen) });
+					}
+				}
+			}
+		}
+		// 👥 The council members vote every hour, each on its own timeframes, from its own view.
+		if (deps.councilVote && newBars.includes("1h")) {
+			const sets = set as Partial<Record<AskTf, Candle[]>>;
+			const price = (set["5m"] ?? []).at(-1)?.close;
+			if (price !== undefined) {
+				const vote = deps.councilVote;
+				const ctx = { daily: set["1d"], usd, events: upcomingEvents(now, 1), now };
+				const answers = await Promise.all(
+					MEMBERS.map(async (m) => {
+						const brief = memberBrief(m, sets, price, ctx);
+						return [m, brief ? await vote(m, brief) : null] as const;
+					}),
+				);
+				for (const [m, r] of answers) {
+					if (!r) continue;
+					if (!r.ok) {
+						log.push(`council ${m}: ${r.error.slice(0, 120)}`);
+						continue;
+					}
+					const v = parseVotes(r.text);
+					for (const tf of MEMBER[m].tfs) {
+						const dir = v[tf];
+						const lastOpen = (sets[tf] ?? []).at(-1)?.openTime;
+						if (dir)
+							aiVotes.push({
+								ai: m,
+								tf,
+								dir,
+								at: now,
+								start: nextOpen(now, AI_STEPS[tf], lastOpen),
+							});
 					}
 				}
 			}

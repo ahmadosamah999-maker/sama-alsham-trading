@@ -178,7 +178,7 @@ describe("runOnce", () => {
 	it("writes a market report on new 15m/1h candles", async () => {
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5"] },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6"] },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -324,7 +324,7 @@ describe("runOnce", () => {
 			},
 			timeframes: [] as const,
 		};
-		const start = { ...EMPTY_STATE, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(tue) };
+		const start = { ...EMPTY_STATE, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(tue) };
 		const down = await runOnce(start, {
 			...base,
 			quote: quoteAt(tue - FEED_DOWN_MS - 1),
@@ -370,7 +370,7 @@ describe("runOnce", () => {
 	it("sends the daily report once a day after 09:00 Damascus", async () => {
 		const morning = Date.UTC(2026, 11, 15, 7);
 		const messages: string[] = [];
-		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4", "keys:5"] };
+		const state: BotState = { ...EMPTY_STATE, sent: ["welcome:4", "keys:6"] };
 		const deps = {
 			source: fakeSource(() => []),
 			quote: null,
@@ -405,7 +405,7 @@ describe("runOnce", () => {
 		};
 		const state: BotState = {
 			...EMPTY_STATE,
-			sent: ["welcome:4", "keys:5"],
+			sent: ["welcome:4", "keys:6"],
 			lastDaily: "2026-12-19",
 		};
 		const r = await runOnce(state, deps);
@@ -425,7 +425,7 @@ describe("runOnce", () => {
 	it("caps the sent list", async () => {
 		const sent = Array.from({ length: 1200 }, (_, i) => `k${i}`);
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5", ...sent], lastDaily: damascusDate(now) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6", ...sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => []),
 				quote: null,
@@ -531,7 +531,7 @@ describe("messages from journal entries", () => {
 		const state: BotState = {
 			...EMPTY_STATE,
 			journal: losses,
-			sent: ["welcome:4", "keys:5"],
+			sent: ["welcome:4", "keys:6"],
 			lastDaily: damascusDate(t),
 		};
 		expect(dailyReport(state, t, null)).toContain("نتائج مغلقة: 8");
@@ -561,7 +561,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 	const run = (state: BotState, patch: Partial<Parameters<typeof runOnce>[1]> = {}) => {
 		const messages: string[] = [];
 		return runOnce(
-			{ ...state, sent: ["welcome:4", "keys:5", ...state.sent], lastDaily: damascusDate(now) },
+			{ ...state, sent: ["welcome:4", "keys:6", ...state.sent], lastDaily: damascusDate(now) },
 			{
 				source: fakeSource(() => history),
 				quote: quoteAt(now),
@@ -715,7 +715,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 			{
 				...EMPTY_STATE,
 				journal: [openEntry],
-				sent: ["welcome:4", "keys:5", "sig:x"],
+				sent: ["welcome:4", "keys:6", "sig:x"],
 				lastDaily: damascusDate(t),
 			},
 			{
@@ -804,7 +804,7 @@ describe("grading, patterns, shocks and failures (4.0)", () => {
 		const c = all.slice(0, found as number);
 		const t = (c.at(-1) as Candle).closeTime + 1 + 60_000;
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(t) },
 			{
 				source: fakeSource(() => c),
 				quote: quoteAt(t),
@@ -870,7 +870,7 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 			runOnce(
 				{
 					...EMPTY_STATE,
-					sent: ["welcome:4", "keys:5"],
+					sent: ["welcome:4", "keys:6"],
 					lastDaily: damascusDate(t),
 					settings: { balance: "10000" },
 				},
@@ -995,9 +995,9 @@ describe("breakout signals with a managed stop (experimental 🟡)", () => {
 			timeframes: [] as const,
 		};
 		const base = { ...EMPTY_STATE, journal: [open], lastDaily: damascusDate(t) };
-		await runOnce({ ...base, sent: ["welcome:4", "keys:5"] }, deps);
+		await runOnce({ ...base, sent: ["welcome:4", "keys:6"] }, deps);
 		expect(messages).toEqual([]);
-		const r = await runOnce({ ...base, sent: ["welcome:4", "keys:5", "sig:m1"] }, deps);
+		const r = await runOnce({ ...base, sent: ["welcome:4", "keys:6", "sig:m1"] }, deps);
 		expect(messages[0]).toContain("حرّك وقف الخسارة إلى <code>4001.50</code>");
 		expect(r.state.sent).toContain("mgmt:m1:4001.50");
 	});
@@ -1028,7 +1028,7 @@ describe("gold today: the 15-minute day report and 🔥 golden setups", () => {
 		const t = (c5.at(-1) as Candle).closeTime + 1 + 30_000;
 		const messages: string[] = [];
 		const r = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(t) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(t) },
 			{
 				source,
 				quote: quoteAt(t),
@@ -1083,7 +1083,7 @@ describe("journal integrity on the server", () => {
 		const state = parseState(JSON.parse(JSON.stringify(raw)));
 		expect(state.journal).toHaveLength(MAX_JOURNAL + 3);
 		const r = await runOnce(
-			{ ...state, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(t) },
+			{ ...state, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(t) },
 			{
 				source: fakeSource(() => []),
 				quote: null,
@@ -1225,7 +1225,7 @@ describe("🧪 practice ideas on clear moves", () => {
 		expect(t1 % (15 * 60_000)).toBe(0);
 		expect(t1 > DAY_OPEN).toBe(true);
 		const r1 = await runOnce(
-			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:5"], lastDaily: damascusDate(t1) },
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(t1) },
 			{
 				...deps(c1),
 				// The assistants vote silently: Groq on every timeframe, Gemini fails.
@@ -1238,6 +1238,29 @@ describe("🧪 practice ideas on clear moves", () => {
 		expect(r1.state.aiVotes.filter((v) => v.ai === "groq")).toHaveLength(5);
 		expect(r1.state.aiVotes.every((v) => v.start > t1 - 1)).toBe(true);
 		expect(r1.log).toContain("vote gemini: busy");
+		// 👥 At an hour's close the council members vote too, each on its own timeframes.
+		const hourEnd = c1.findLastIndex((c) => (c.closeTime + 1) % HOUR === 0);
+		const ch = c1.slice(0, hourEnd + 1);
+		const tH = (ch.at(-1) as Candle).closeTime + 1;
+		const councilRun = (ok: boolean) =>
+			runOnce(
+				{ ...EMPTY_STATE, sent: ["welcome:4", "keys:6"], lastDaily: damascusDate(tH) },
+				{
+					...deps(ch),
+					timeframes: ["1h"] as const,
+					councilVote: async () =>
+						ok
+							? { ok: true as const, text: "VOTES 5m:up 15m:down 1h:up", model: "m" }
+							: { ok: false as const, error: "slow" },
+				},
+			);
+		// Members whose timeframes lack history (here 4h, 1d, the hour's USD view) stay silent.
+		const rc = await councilRun(true);
+		expect(rc.state.aiVotes.map((v) => [v.ai, v.tf, v.dir])).toEqual([
+			["now", "5m", "up"],
+			["now", "15m", "down"],
+		]);
+		expect((await councilRun(false)).log).toContain("council now: slow");
 		expect(messages.some((m) => m.includes("VOTES"))).toBe(false);
 		expect(r1.log).toContain("15m: 🧪 move short");
 		expect(r1.state.ideas).toHaveLength(1);
@@ -1251,7 +1274,7 @@ describe("🧪 practice ideas on clear moves", () => {
 		const off = await runOnce(
 			{
 				...EMPTY_STATE,
-				sent: ["welcome:4", "keys:5"],
+				sent: ["welcome:4", "keys:6"],
 				lastDaily: damascusDate(t1),
 				settings: { balance: null, ideas: false },
 			},
@@ -1264,7 +1287,7 @@ describe("🧪 practice ideas on clear moves", () => {
 		const shocked = await runOnce(
 			{
 				...EMPTY_STATE,
-				sent: ["welcome:4", "keys:5"],
+				sent: ["welcome:4", "keys:6"],
 				lastDaily: damascusDate(t1),
 				shockUntil: t1 + HOUR,
 			},
