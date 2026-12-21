@@ -206,6 +206,25 @@ describe("/calc and /scan", () => {
 		).reply;
 		expect(r).toContain("📊 <b>الذهب اليوم");
 		expect(r).toContain("💵 الدولار يقوى");
+		// The deep day and the council come as they are (HTML), not escaped.
+		const vote = {
+			ai: "trend" as const,
+			tf: "4h" as const,
+			dir: "up" as const,
+			at: T - 60_000,
+			start: T,
+		};
+		const deep = handleCommand(
+			"/scan",
+			ctx({
+				...EMPTY_STATE,
+				aiVotes: [vote],
+				day: { report, notes: [], deep: ["", "🗺 <b>خريطة اليوم</b>"] },
+			}),
+		).reply;
+		expect(deep).toContain("\n🗺 <b>خريطة اليوم</b>");
+		expect(deep).toContain("👥 <b>المجلس</b>");
+		expect(deep).not.toContain("&lt;b&gt;");
 		expect(HELP).toContain("/calc");
 		expect(HELP).toContain("/scan");
 	});

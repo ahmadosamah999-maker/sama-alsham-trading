@@ -15,6 +15,7 @@ import {
 	BREAKOUT_LIVE,
 	brokerCosts,
 	contextLines,
+	DEEP_HOURS,
 	dailyReport,
 	damascusDate,
 	EMPTY_STATE,
@@ -1261,6 +1262,23 @@ describe("🧪 practice ideas on clear moves", () => {
 			["now", "15m", "down"],
 		]);
 		expect((await councilRun(false)).log).toContain("council now: slow");
+		// The deep day's long hourly history cannot be read: logged, the run goes on.
+		const src = deps(c1).source;
+		const rd = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:7"], lastDaily: damascusDate(t1) },
+			{
+				...deps(c1),
+				send: async () => true,
+				source: {
+					...src,
+					history: async (tf: Interval, n: number) => {
+						if (n === DEEP_HOURS) throw new Error("timeout");
+						return src.history(tf, n);
+					},
+				},
+			},
+		);
+		expect(rd.log).toContain("deep: Error: timeout");
 		expect(messages.some((m) => m.includes("VOTES"))).toBe(false);
 		expect(r1.log).toContain("15m: 🧪 move short");
 		expect(r1.state.ideas).toHaveLength(1);

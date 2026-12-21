@@ -85,7 +85,12 @@ function indicatorLines(d: DayReport): string[] {
 /**
  * @param notes extra readings of the 15m report (VWAP, pivots, divergences, dollar), if any.
  */
-export function dayText(d: DayReport, notes: ReadonlyArray<string> = []): string {
+export function dayText(
+	d: DayReport,
+	notes: ReadonlyArray<string> = [],
+	/** Lines already in Telegram HTML (the council, the deep day), shown as they are. */
+	html: ReadonlyArray<string> = [],
+): string {
 	const red = d.price < d.open;
 	const { advice, warn } = adviceOf(d);
 	const where =
@@ -114,5 +119,6 @@ export function dayText(d: DayReport, notes: ReadonlyArray<string> = []): string
 		"",
 		`💡 <b>الخلاصة:</b> ${fmt.esc(advice)}`,
 		...(warn ? [`⚠️ <b>احذر:</b> ${fmt.esc(warn)}`] : []),
+		...html,
 	].join("\n");
 }

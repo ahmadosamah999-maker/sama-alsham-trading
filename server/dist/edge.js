@@ -2758,7 +2758,7 @@ function indicatorLines(d) {
   if (q?.atr != null) lines.push(`ATR 15\u062F ${q.atr.toFixed(2)}$ (\u0645\u062A\u0648\u0633\u0637 \u062D\u0631\u0643\u0629 \u0627\u0644\u0634\u0645\u0639\u0629)`);
   return lines;
 }
-function dayText(d, notes = []) {
+function dayText(d, notes = [], html = []) {
   const red = d.price < d.open;
   const { advice, warn } = adviceOf(d);
   const where = d.position <= 0.25 ? "\u0642\u0631\u0628 \u0642\u0627\u0639 \u0627\u0644\u064A\u0648\u0645" : d.position >= 0.75 ? "\u0642\u0631\u0628 \u0642\u0645\u0629 \u0627\u0644\u064A\u0648\u0645" : "\u0641\u064A \u0645\u0646\u062A\u0635\u0641 \u0646\u0637\u0627\u0642 \u0627\u0644\u064A\u0648\u0645";
@@ -2781,7 +2781,8 @@ function dayText(d, notes = []) {
     `\u{1F7E9} \u062F\u0639\u0648\u0645 \u0627\u0644\u064A\u0648\u0645: ${d.supports.length ? d.supports.map(p22).join(" \xB7 ") : "\u0644\u0627 \u062F\u0639\u0645 \u062A\u062D\u062A \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u064A\u0648\u0645 (\u0642\u0627\u0639 \u062C\u062F\u064A\u062F)"}`,
     "",
     `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(advice)}`,
-    ...warn ? [`\u26A0\uFE0F <b>\u0627\u062D\u0630\u0631:</b> ${esc(warn)}`] : []
+    ...warn ? [`\u26A0\uFE0F <b>\u0627\u062D\u0630\u0631:</b> ${esc(warn)}`] : [],
+    ...html
   ].join("\n");
 }
 
@@ -3547,9 +3548,12 @@ function handleCommand(text, ctx) {
     }
     case "/scan":
       return keep(
-        ctx.state.day ? dayText(ctx.state.day.report, [
-          ...councilLine(ctx.state.aiVotes, ctx.now),
-          ...ctx.state.day.notes
+        ctx.state.day ? dayText(ctx.state.day.report, ctx.state.day.notes, [
+          ...ctx.state.day.deep ?? [],
+          ...(() => {
+            const c = councilLine(ctx.state.aiVotes, ctx.now);
+            return c.length ? ["", ...c] : [];
+          })()
         ]) : "\u0644\u0627 \u064A\u0648\u062C\u062F \u062A\u062D\u0644\u064A\u0644 \u0644\u0644\u064A\u0648\u0645 \u0628\u0639\u062F: \u064A\u0638\u0647\u0631 \u0628\u0639\u062F \u0623\u0648\u0644 \u0646\u0635\u0641 \u0633\u0627\u0639\u0629 \u0645\u0646 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0633\u064A\u0637\u0643."
       );
     case "/calc":
@@ -3895,6 +3899,200 @@ function breakoutAt(h1, atr2, i, dailyUp, prevDay) {
       return { side: "short", rule: "prev_day" };
   }
   return null;
+}
+
+// src/analysis/deep-day.ts
+var H = 36e5;
+var LONDON_NY = 3;
+var NEWYORK_NY = 8;
+var LATE_NY = 16;
+var nyDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit"
+});
+var nyHourFmt = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hourCycle: "h23",
+  hour: "2-digit"
+});
+var dayKey = (t) => nyDate.format(new Date(t + 7 * H));
+var nyHour = (t) => Number(nyHourFmt.format(new Date(t)));
+var inAsia = (t) => {
+  const h = nyHour(t);
+  return h >= 17 || h < LONDON_NY;
+};
+function factsOf(key, bars) {
+  const asia = bars.filter((c) => inAsia(c.openTime));
+  const after = bars.filter((c) => !inAsia(c.openTime));
+  const asiaHigh = Math.max(...asia.map((c) => c.high));
+  const asiaLow = Math.min(...asia.map((c) => c.low));
+  return {
+    key,
+    open: bars[0].open,
+    high: Math.max(...bars.map((c) => c.high)),
+    low: Math.min(...bars.map((c) => c.low)),
+    close: bars.at(-1).close,
+    asiaHigh,
+    asiaLow,
+    brokeAsiaUp: after.some((c) => c.high > asiaHigh),
+    brokeAsiaDown: after.some((c) => c.low < asiaLow)
+  };
+}
+function pastDays(c1h, today) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const c of c1h) {
+    const k = dayKey(c.openTime);
+    if (k >= today) continue;
+    const g = groups.get(k);
+    if (g) g.push(c);
+    else groups.set(k, [c]);
+  }
+  const out = [];
+  for (const [k, bars] of groups) {
+    if (bars.length >= 18) out.push(factsOf(k, bars));
+  }
+  return out.sort((a, b) => a.key < b.key ? -1 : 1);
+}
+var rate = (xs) => ({
+  hits: xs.filter(Boolean).length,
+  n: xs.length
+});
+function rateText(r3, yes, no) {
+  if (r3.n === 0) return "\u0644\u0627 \u0623\u064A\u0627\u0645 \u0645\u0634\u0627\u0628\u0647\u0629 \u0628\u0639\u062F";
+  const pct = Math.round(100 * r3.hits / r3.n);
+  const base = `${pct}% \u0645\u0646 ${r3.n} \u064A\u0648\u0645\u0627\u064B`;
+  if (r3.n < 30) return `${base} (\u0639\u064A\u0646\u0629 \u0635\u063A\u064A\u0631\u0629: \u0644\u0627 \u062D\u0643\u0645)`;
+  if (yes === void 0 || no === void 0) return base;
+  const [lo, hi] = wilson(r3.hits, r3.n);
+  return lo > 0.5 ? `${base}: ${yes}` : hi < 0.5 ? `${base}: ${no}` : `${base}: \u0644\u0627 \u0623\u0641\u0636\u0644\u064A\u0629 \u0648\u0627\u0636\u062D\u0629`;
+}
+function deepDay(today5, c1h, now) {
+  const last = today5.at(-1);
+  const first = today5[0];
+  if (!first || !last) return null;
+  const key = dayKey(first.openTime);
+  const past = pastDays(c1h, key);
+  const prev = past.at(-1) ?? null;
+  const high = Math.max(...today5.map((c) => c.high));
+  const low = Math.min(...today5.map((c) => c.low));
+  const price = last.close;
+  const range2 = high - low;
+  const recent = past.slice(-20);
+  const adr = recent.length >= 5 ? recent.reduce((s, d) => s + d.high - d.low, 0) / recent.length : null;
+  const asia = today5.filter((c) => inAsia(c.openTime));
+  const after = today5.filter((c) => !inAsia(c.openTime));
+  const asiaHigh = asia.length ? Math.max(...asia.map((c) => c.high)) : null;
+  const asiaLow = asia.length ? Math.min(...asia.map((c) => c.low)) : null;
+  const h = nyHour(now);
+  const session = inAsia(now) ? "asia" : h < NEWYORK_NY ? "london" : h < LATE_NY ? "newyork" : "late";
+  const asiaBreak = asiaHigh !== null && asiaLow !== null && session !== "asia" ? { up: after.some((c) => c.high > asiaHigh), down: after.some((c) => c.low < asiaLow) } : null;
+  const brokeUp = past.filter((d) => d.brokeAsiaUp);
+  const brokeDown = past.filter((d) => d.brokeAsiaDown);
+  const pairs = past.slice(1).map((d, k) => ({ d, y: past[k] }));
+  const upPrev = pairs.filter(({ d, y }) => d.high > y.high);
+  const downPrev = pairs.filter(({ d, y }) => d.low < y.low);
+  const sweep = prev && high > prev.high && price < prev.high ? "up" : prev && low < prev.low && price > prev.low ? "down" : null;
+  return {
+    price,
+    open: first.open,
+    high,
+    low,
+    prevHigh: prev?.high ?? null,
+    prevLow: prev?.low ?? null,
+    asiaHigh,
+    asiaLow,
+    used: adr ? range2 / adr : null,
+    adr,
+    bigger: rate(past.map((d) => d.high - d.low > range2)),
+    session,
+    asiaBreak,
+    asiaUpHeld: rate(brokeUp.map((d) => d.close > d.asiaHigh)),
+    asiaDownHeld: rate(brokeDown.map((d) => d.close < d.asiaLow)),
+    asiaUpLater: rate(past.map((d) => d.brokeAsiaUp)),
+    asiaDownLater: rate(past.map((d) => d.brokeAsiaDown)),
+    prevUpHeld: rate(upPrev.map(({ d, y }) => d.close > y.high)),
+    prevDownHeld: rate(downPrev.map(({ d, y }) => d.close < y.low)),
+    sweep,
+    days: past.length
+  };
+}
+var p23 = (x) => x.toFixed(2);
+var vs = (price, level, word, f2) => {
+  const d = price - level;
+  const where = d >= 0 ? f2 ? "\u0641\u0648\u0642\u0647\u0627" : "\u0641\u0648\u0642\u0647" : f2 ? "\u062A\u062D\u062A\u0647\u0627" : "\u062A\u062D\u062A\u0647";
+  return `${word} ${p23(level)} (\u0627\u0644\u0633\u0639\u0631 ${where} \u0628\u0640 ${p23(Math.abs(d))}$)`;
+};
+var HOLD = "\u0627\u0644\u0643\u0633\u0631 \u064A\u0635\u0645\u062F \u063A\u0627\u0644\u0628\u0627\u064B";
+var FAIL = "\u0627\u0644\u0643\u0633\u0631 \u064A\u0641\u0634\u0644 \u063A\u0627\u0644\u0628\u0627\u064B \u0648\u064A\u0639\u0648\u062F \u0627\u0644\u0633\u0639\u0631";
+var SESSION_AR2 = {
+  asia: "\u0622\u0633\u064A\u0627 (\u0647\u0627\u062F\u0626\u0629 \u0639\u0627\u062F\u0629\u064B)",
+  london: "\u0644\u0646\u062F\u0646",
+  newyork: "\u0646\u064A\u0648\u064A\u0648\u0631\u0643 (\u0627\u0644\u0623\u0642\u0648\u0649 \u062D\u0631\u0643\u0629 \u0639\u0627\u062F\u0629\u064B)",
+  late: "\u0622\u062E\u0631 \u0627\u0644\u064A\u0648\u0645 (\u062A\u0647\u062F\u0623 \u0627\u0644\u062D\u0631\u0643\u0629 \u0639\u0627\u062F\u0629\u064B)"
+};
+function deepDayLines(d) {
+  const lines = ["", "\u{1F5FA} <b>\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u064A\u0648\u0645</b>"];
+  if (d.prevHigh !== null && d.prevLow !== null)
+    lines.push(
+      `\u2022 ${vs(d.price, d.prevHigh, "\u0642\u0645\u0629 \u0623\u0645\u0633", true)}`,
+      `\u2022 ${vs(d.price, d.prevLow, "\u0642\u0627\u0639 \u0623\u0645\u0633", false)}`
+    );
+  lines.push(`\u2022 ${vs(d.price, d.open, "\u0627\u0641\u062A\u062A\u0627\u062D \u0627\u0644\u064A\u0648\u0645", false)}`);
+  if (d.asiaHigh !== null && d.asiaLow !== null)
+    lines.push(`\u2022 \u0646\u0637\u0627\u0642 \u0622\u0633\u064A\u0627 ${p23(d.asiaLow)}\u2013${p23(d.asiaHigh)} (${p23(d.asiaHigh - d.asiaLow)}$)`);
+  lines.push("", "\u{1F4CF} <b>\u0643\u0645 \u062A\u062D\u0631\u0651\u0643 \u0627\u0644\u064A\u0648\u0645</b>");
+  if (d.used !== null && d.adr !== null) {
+    const pct = Math.round(d.used * 100);
+    lines.push(
+      `\u2022 ${p23(d.high - d.low)}$ \u0645\u0646 \u0645\u062A\u0648\u0633\u0637 ${p23(d.adr)}$ \u064A\u0648\u0645\u064A\u0627\u064B: <b>${pct}%</b>${pct >= 80 ? " \u26A0\uFE0F \u0645\u0639\u0638\u0645 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u0629 \u062A\u0645\u0651\u062A\u060C \u0641\u0627\u0644\u0645\u0637\u0627\u0631\u062F\u0629 \u0627\u0644\u0622\u0646 \u0623\u062E\u0637\u0631" : ""}`
+    );
+  }
+  lines.push(`\u2022 \u0623\u064A\u0627\u0645 \u062A\u062D\u0631\u0651\u0643 \u0641\u064A\u0647\u0627 \u0627\u0644\u0630\u0647\u0628 \u0623\u0643\u062B\u0631 \u0645\u0645\u0627 \u062A\u062D\u0631\u0651\u0643 \u0627\u0644\u064A\u0648\u0645 \u062D\u062A\u0649 \u0627\u0644\u0622\u0646: ${rateText(d.bigger)}`);
+  lines.push("", `\u{1F550} <b>\u0627\u0644\u062C\u0644\u0633\u0629 \u0627\u0644\u0622\u0646: ${SESSION_AR2[d.session]}</b>`);
+  if (d.session === "asia")
+    lines.push(
+      `\u2022 \u0628\u0639\u062F \u0622\u0633\u064A\u0627 \u0643\u064F\u0633\u0631\u062A \u0642\u0645\u062A\u0647\u0627 \u0641\u064A ${rateText(d.asiaUpLater)}`,
+      `\u2022 \u0648\u0643\u064F\u0633\u0631 \u0642\u0627\u0639\u0647\u0627 \u0641\u064A ${rateText(d.asiaDownLater)}`
+    );
+  else if (d.asiaBreak) {
+    const b = d.asiaBreak;
+    if (!b.up && !b.down) lines.push("\u2022 \u0627\u0644\u0633\u0639\u0631 \u0645\u0627 \u0632\u0627\u0644 \u062F\u0627\u062E\u0644 \u0646\u0637\u0627\u0642 \u0622\u0633\u064A\u0627: \u0644\u0627 \u0643\u0633\u0631 \u0628\u0639\u062F.");
+    if (b.up)
+      lines.push(
+        "\u2022 \u{1F7E2} \u0643\u064F\u0633\u0631\u062A \u0642\u0645\u0629 \u0622\u0633\u064A\u0627 \u0627\u0644\u064A\u0648\u0645.",
+        `  \u21B3 \u0623\u063A\u0644\u0642 \u0627\u0644\u064A\u0648\u0645 \u0641\u0648\u0642\u0647\u0627 \u0641\u064A ${rateText(d.asiaUpHeld, HOLD, FAIL)}`
+      );
+    if (b.down)
+      lines.push(
+        "\u2022 \u{1F534} \u0643\u064F\u0633\u0631 \u0642\u0627\u0639 \u0622\u0633\u064A\u0627 \u0627\u0644\u064A\u0648\u0645.",
+        `  \u21B3 \u0623\u063A\u0644\u0642 \u0627\u0644\u064A\u0648\u0645 \u062A\u062D\u062A\u0647 \u0641\u064A ${rateText(d.asiaDownHeld, HOLD, FAIL)}`
+      );
+  }
+  if (d.prevHigh !== null && d.prevLow !== null) {
+    const prevHigh = d.prevHigh;
+    const prevLow = d.prevLow;
+    lines.push("", "\u{1FAA4} <b>\u0642\u0645\u0629 \u0623\u0645\u0633 \u0648\u0642\u0627\u0639\u0647</b>");
+    if (d.high > prevHigh)
+      lines.push(`\u2022 \u0643\u064F\u0633\u0631\u062A \u0642\u0645\u0629 \u0623\u0645\u0633. \u0623\u063A\u0644\u0642 \u0627\u0644\u064A\u0648\u0645 \u0641\u0648\u0642\u0647\u0627 \u0641\u064A ${rateText(d.prevUpHeld, HOLD, FAIL)}`);
+    if (d.low < prevLow)
+      lines.push(`\u2022 \u0643\u064F\u0633\u0631 \u0642\u0627\u0639 \u0623\u0645\u0633. \u0623\u063A\u0644\u0642 \u0627\u0644\u064A\u0648\u0645 \u062A\u062D\u062A\u0647 \u0641\u064A ${rateText(d.prevDownHeld, HOLD, FAIL)}`);
+    if (d.high <= prevHigh && d.low >= prevLow) lines.push("\u2022 \u0627\u0644\u064A\u0648\u0645 \u062F\u0627\u062E\u0644 \u0646\u0637\u0627\u0642 \u0623\u0645\u0633 \u062D\u062A\u0649 \u0627\u0644\u0622\u0646.");
+    if (d.sweep === "up")
+      lines.push(
+        "\u26A0\uFE0F <b>\u0645\u0635\u064A\u062F\u0629 \u0633\u064A\u0648\u0644\u0629 \u0645\u062D\u062A\u0645\u0644\u0629</b>: \u0643\u064F\u0633\u0631\u062A \u0642\u0645\u0629 \u0623\u0645\u0633 \u062B\u0645 \u0639\u0627\u062F \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A\u0647\u0627. \u0644\u0627 \u062A\u0634\u062A\u0631\u0650 \u0645\u062A\u0623\u062E\u0631\u0627\u064B \u0642\u0628\u0644 \u0623\u0646 \u064A\u062A\u0623\u0643\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647."
+      );
+    if (d.sweep === "down")
+      lines.push(
+        "\u26A0\uFE0F <b>\u0645\u0635\u064A\u062F\u0629 \u0633\u064A\u0648\u0644\u0629 \u0645\u062D\u062A\u0645\u0644\u0629</b>: \u0643\u064F\u0633\u0631 \u0642\u0627\u0639 \u0623\u0645\u0633 \u062B\u0645 \u0639\u0627\u062F \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642\u0647. \u0644\u0627 \u062A\u0628\u0639 \u0645\u062A\u0623\u062E\u0631\u0627\u064B \u0642\u0628\u0644 \u0623\u0646 \u064A\u062A\u0623\u0643\u062F \u0627\u0644\u0627\u062A\u062C\u0627\u0647."
+      );
+  }
+  lines.push(
+    "",
+    `<i>\u0627\u0644\u0646\u0633\u0628 \u0645\u0646 ${d.days} \u064A\u0648\u0645\u0627\u064B \u0645\u0646 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643\u060C \u0648\u062A\u0635\u0641 \u0645\u0627 \u062D\u062F\u062B \u0641\u064A \u0627\u0644\u0645\u0627\u0636\u064A \u0648\u0644\u0627 \u062A\u0636\u0645\u0646 \u0627\u0644\u064A\u0648\u0645. \u0623\u0648\u0642\u0627\u062A \u0627\u0644\u062C\u0644\u0633\u0627\u062A \u062A\u0642\u0631\u064A\u0628\u064A\u0629.</i>`
+  );
+  return lines;
 }
 
 // src/analysis/quality.ts
@@ -4753,6 +4951,7 @@ var CONTEXT_HISTORY = {
   "1d": 120
 };
 var CLOSE_GRACE_MS = 5e3;
+var DEEP_HOURS = 2600;
 var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
 var BREAKOUT_LIVE = false;
@@ -5049,6 +5248,7 @@ async function runOnce(input, deps) {
   const newBars = [];
   const snaps = /* @__PURE__ */ new Map();
   let day = null;
+  let deep = null;
   let dayNotes = [];
   let shockUntil = state.shockUntil;
   const shocks = [];
@@ -5257,6 +5457,17 @@ async function runOnce(input, deps) {
       c15: set["15m"] ?? [],
       c1h: set["1h"] ?? []
     });
+    if (day && newBars.includes("15m")) {
+      try {
+        const h1 = closedCandles(await deps.source.history("1h", DEEP_HOURS), now);
+        const start = day.dayStart;
+        const today5 = (set["5m"] ?? []).filter((c) => c.openTime >= start);
+        const dd = deepDay(today5, h1, now);
+        deep = dd ? deepDayLines(dd) : null;
+      } catch (err) {
+        log.push(`deep: ${String(err)}`);
+      }
+    }
     if (day) {
       const c15 = set["15m"] ?? [];
       const atr15 = readMarket(c15)?.atr;
@@ -5445,7 +5656,7 @@ ${esc(guard.reason)}`
       reports,
       feedDownSince,
       shockUntil,
-      day: day ? { report: day, notes: dayNotes } : state.day,
+      day: day ? { report: day, notes: dayNotes, ...deep ? { deep } : {} } : state.day,
       held: keepHeld(state.held, held, now),
       shadow: capJournal(shadow, MAX_SHADOW).kept,
       ideas: capJournal(ideas, MAX_SHADOW).kept,

@@ -233,9 +233,12 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		case "/scan":
 			return keep(
 				ctx.state.day
-					? dayText(ctx.state.day.report, [
-							...councilLine(ctx.state.aiVotes, ctx.now),
-							...ctx.state.day.notes,
+					? dayText(ctx.state.day.report, ctx.state.day.notes, [
+							...(ctx.state.day.deep ?? []),
+							...(() => {
+								const c = councilLine(ctx.state.aiVotes, ctx.now);
+								return c.length ? ["", ...c] : [];
+							})(),
 						])
 					: "لا يوجد تحليل لليوم بعد: يظهر بعد أول نصف ساعة من بيانات وسيطك.",
 			);

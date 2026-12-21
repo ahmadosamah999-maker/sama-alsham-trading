@@ -1,6 +1,7 @@
 import { BREAKOUT, breakoutAt } from "../analysis/breakout";
 import { type DayReport, dayReport, dayStartOf, goldenAt } from "../analysis/day";
 import type { Signal } from "../analysis/decide";
+import { deepDay, deepDayLines } from "../analysis/deep-day";
 import {
 	divergences,
 	type Extras,
@@ -126,6 +127,8 @@ const CONTEXT_HISTORY: Record<(typeof CONTEXT_TFS)[number], number> = {
 };
 /** Wait this long after a candle closes, so the EA has sent it. */
 export const CLOSE_GRACE_MS = 5_000;
+/** Hourly candles behind the deep day's counts (about four months). */
+export const DEEP_HOURS = 2600;
 /** Broker data older than this during market hours means the feed has stopped. */
 export const FEED_DOWN_MS = 10 * 60_000;
 /** Used only when no fresh broker quote is known. */
@@ -227,7 +230,12 @@ export interface BotState {
 	/** Damaged journal entries set aside when the state was read (reported in the log). */
 	readonly journalDropped?: number | undefined;
 	/** The latest "gold today" report and its extra readings, for /scan. */
-	readonly day: { readonly report: DayReport; readonly notes: ReadonlyArray<string> } | null;
+	readonly day: {
+		readonly report: DayReport;
+		readonly notes: ReadonlyArray<string>;
+		/** 🗺 The deep day (analysis/deep-day.ts), as Telegram lines, for «📊 الذهب اليوم». */
+		readonly deep?: ReadonlyArray<string> | undefined;
+	} | null;
 	/** Signals the send gate held back in the last week (for /why and the weekly report). */
 	readonly held: ReadonlyArray<HeldSignal>;
 	/**
@@ -630,6 +638,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const newBars: Timeframe[] = [];
 	const snaps = new Map<Timeframe, Snapshot>();
 	let day: DayReport | null = null;
+	let deep: string[] | null = null;
 	/** Lines under "gold today": the big picture, the news ahead, a don't-chase warning. */
 	let dayNotes: ReadonlyArray<string> = [];
 	let shockUntil = state.shockUntil;
@@ -890,6 +899,18 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			c15: set["15m"] ?? [],
 			c1h: set["1h"] ?? [],
 		});
+		// 🗺 The deep day: four months of the broker's hourly candles, read on each 15-minute close.
+		if (day && newBars.includes("15m")) {
+			try {
+				const h1 = closedCandles(await deps.source.history("1h", DEEP_HOURS), now);
+				const start = day.dayStart;
+				const today5 = (set["5m"] ?? []).filter((c) => c.openTime >= start);
+				const dd = deepDay(today5, h1, now);
+				deep = dd ? deepDayLines(dd) : null;
+			} catch (err) {
+				log.push(`deep: ${String(err)}`);
+			}
+		}
 		if (day) {
 			const c15 = set["15m"] ?? [];
 			const atr15 = readMarket(c15)?.atr;
@@ -1103,7 +1124,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			reports,
 			feedDownSince,
 			shockUntil,
-			day: day ? { report: day, notes: dayNotes } : state.day,
+			day: day ? { report: day, notes: dayNotes, ...(deep ? { deep } : {}) } : state.day,
 			held: keepHeld(state.held, held, now),
 			shadow: capJournal(shadow, MAX_SHADOW).kept,
 			ideas: capJournal(ideas, MAX_SHADOW).kept,
