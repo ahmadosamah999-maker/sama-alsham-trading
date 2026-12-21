@@ -127,6 +127,20 @@ const CONTEXT_HISTORY: Record<(typeof CONTEXT_TFS)[number], number> = {
 };
 /** Wait this long after a candle closes, so the EA has sent it. */
 export const CLOSE_GRACE_MS = 5_000;
+/**
+ * The deep day is read on 15-minute closes only: between them (5-minute runs) the last one
+ * is kept, as long as it is of the same broker day.
+ */
+export function deepKept(
+	fresh: ReadonlyArray<string> | null,
+	day: DayReport,
+	prev: BotState["day"],
+): { readonly deep?: ReadonlyArray<string> } {
+	if (fresh) return { deep: fresh };
+	const old = prev?.report.dayStart === day.dayStart ? prev.deep : undefined;
+	return old ? { deep: old } : {};
+}
+
 /** Hourly candles behind the deep day's counts (about four months). */
 export const DEEP_HOURS = 2600;
 /** Broker data older than this during market hours means the feed has stopped. */
@@ -1124,7 +1138,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			reports,
 			feedDownSince,
 			shockUntil,
-			day: day ? { report: day, notes: dayNotes, ...(deep ? { deep } : {}) } : state.day,
+			day: day ? { report: day, notes: dayNotes, ...deepKept(deep, day, state.day) } : state.day,
 			held: keepHeld(state.held, held, now),
 			shadow: capJournal(shadow, MAX_SHADOW).kept,
 			ideas: capJournal(ideas, MAX_SHADOW).kept,

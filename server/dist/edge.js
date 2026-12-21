@@ -4951,6 +4951,11 @@ var CONTEXT_HISTORY = {
   "1d": 120
 };
 var CLOSE_GRACE_MS = 5e3;
+function deepKept(fresh, day, prev) {
+  if (fresh) return { deep: fresh };
+  const old = prev?.report.dayStart === day.dayStart ? prev.deep : void 0;
+  return old ? { deep: old } : {};
+}
 var DEEP_HOURS = 2600;
 var FEED_DOWN_MS = 10 * 6e4;
 var FALLBACK_SPREAD = 0.35;
@@ -5656,7 +5661,7 @@ ${esc(guard.reason)}`
       reports,
       feedDownSince,
       shockUntil,
-      day: day ? { report: day, notes: dayNotes, ...deep ? { deep } : {} } : state.day,
+      day: day ? { report: day, notes: dayNotes, ...deepKept(deep, day, state.day) } : state.day,
       held: keepHeld(state.held, held, now),
       shadow: capJournal(shadow, MAX_SHADOW).kept,
       ideas: capJournal(ideas, MAX_SHADOW).kept,

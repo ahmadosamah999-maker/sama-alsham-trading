@@ -175,3 +175,15 @@ describe("🗺 the deep day: counts from the broker's own days", () => {
 		expect(deepDayLines(noAsia).join("\n")).not.toContain("نطاق آسيا");
 	});
 });
+
+describe("🗺 the deep day survives the 5-minute runs", () => {
+	it("keeps the last reading of the same day, and drops yesterday's", async () => {
+		const { deepKept } = await import("../../src/server/runner");
+		const report = { dayStart: 1 } as never;
+		const prev = { report: { dayStart: 1 }, notes: [], deep: ["old"] } as never;
+		expect(deepKept(["new"], report, prev)).toEqual({ deep: ["new"] });
+		expect(deepKept(null, report, prev)).toEqual({ deep: ["old"] });
+		expect(deepKept(null, { dayStart: 2 } as never, prev)).toEqual({});
+		expect(deepKept(null, report, null)).toEqual({});
+	});
+});
