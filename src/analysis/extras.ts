@@ -138,6 +138,16 @@ export function usdStrength(
 	return { changePct: parts.reduce((s, x) => s + x, 0) / parts.length, hours };
 }
 
+/** How much a market moved over the last `hours` hourly candles, in %; null without them. */
+export function hourlyMove(
+	c: ReadonlyArray<Candle>,
+	hours = 24,
+): { readonly changePct: number; readonly hours: number } | null {
+	const now = c.at(-1);
+	const then = c.at(-1 - hours);
+	return now && then ? { changePct: (now.close / then.close - 1) * 100, hours } : null;
+}
+
 export interface Extras {
 	readonly divergences: ReadonlyArray<Divergence>;
 	readonly fib: Fibonacci | null;

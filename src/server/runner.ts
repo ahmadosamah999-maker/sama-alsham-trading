@@ -1,12 +1,13 @@
 import { BREAKOUT, breakoutAt } from "../analysis/breakout";
 import { type DayReport, dayReport, dayStartOf, goldenAt } from "../analysis/day";
 import type { Signal } from "../analysis/decide";
-import { deepDay, deepDayLines } from "../analysis/deep-day";
+import { type DeepDay, deepDay, deepDayLines } from "../analysis/deep-day";
 import {
 	divergences,
 	type Extras,
 	extrasLines,
 	fibonacci,
+	hourlyMove,
 	pivotPoints,
 	sessionVwap,
 	type UsdStrength,
@@ -83,7 +84,17 @@ import {
 	type SystemDecision,
 } from "./candle-analysis";
 import { feedDownText, KEYBOARD, type UserSettings } from "./commands";
-import { MEMBER, MEMBERS, type Member, memberBrief } from "./council";
+import {
+	AI_MEMBERS,
+	type AiMember,
+	expelledText,
+	isExpelled,
+	MEMBER,
+	MEMBERS,
+	memberBrief,
+	RULE_MEMBERS,
+	ruleVotes,
+} from "./council";
 import { dayText } from "./day-report";
 import { signalFlags } from "./filters";
 import type { FeedStatus } from "./ingest";
@@ -139,6 +150,30 @@ export function deepKept(
 	if (fresh) return { deep: fresh };
 	const old = prev?.report.dayStart === day.dayStart ? prev.deep : undefined;
 	return old ? { deep: old } : {};
+}
+
+/** The rule members' hourly votes on the next 1-hour candle (sitting members only). */
+export function ruleMemberVotes(
+	facts: DeepDay,
+	votes: ReadonlyArray<AiVote>,
+	now: number,
+	lastOpen: number | undefined,
+): AiVote[] {
+	const rv = ruleVotes(facts);
+	return RULE_MEMBERS.flatMap((m) => {
+		const v = rv[m];
+		return v && !isExpelled(votes, m)
+			? [
+					{
+						ai: m,
+						tf: "1h" as const,
+						dir: v.dir,
+						at: now,
+						start: nextOpen(now, AI_STEPS["1h"], lastOpen),
+					},
+				]
+			: [];
+	});
 }
 
 /** Hourly candles behind the deep day's counts (about four months). */
@@ -210,7 +245,7 @@ export const KEYS_TEXT = [
 	"⌨️ <b>أزرار أبسط</b>",
 	"🕯 5 د · 15 د · ساعة: الخلاصة والقرار في شاشة واحدة.",
 	"🔍 التفاصيل: المؤشرات والمستويات والسيناريوهات لآخر فريم.",
-	"👥 المجلس: رأي ثلاثة محللين ومدير المخاطر والقرار.",
+	"👥 المجلس: خمسة أعضاء ومحامي الشيطان ومدير المخاطر، ثم القرار.",
 	"☰ المزيد: 4 ساعات، يوم، السعر، الإشارات، الحالة، الحاسبة، والمساعدان.",
 	"الإشارات تصلك وحدها كما هي، ولم يتغير فيها شيء.",
 ].join("\n");
@@ -361,7 +396,7 @@ export interface RunDeps {
 	readonly send: (text: string, keyboard?: unknown) => Promise<boolean>;
 	readonly timeframes?: ReadonlyArray<Timeframe>;
 	/** Asks a council member for its hourly vote (memberVoteRules); none = no member votes. */
-	readonly councilVote?: (m: Member, brief: string) => Promise<AiResult>;
+	readonly councilVote?: (m: AiMember, brief: string) => Promise<AiResult>;
 	/** Asks an assistant for its short vote (AI_VOTE_RULES); none = no votes collected. */
 	readonly aiVote?: (ai: AiName, brief: string) => Promise<AiResult>;
 	/** SamaFeed's last status report (4.6+), to say why the feed stopped. */
@@ -385,7 +420,7 @@ export interface RunDeps {
 	readonly fx?: (symbol: FxSymbol) => Promise<Candle[]>;
 }
 
-export type FxSymbol = "EURUSD" | "USDJPY";
+export type FxSymbol = "EURUSD" | "USDJPY" | "XAGUSD";
 
 const journalOf = (raw: unknown) => parseJournalReport(JSON.stringify(raw ?? []));
 
@@ -653,6 +688,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	const snaps = new Map<Timeframe, Snapshot>();
 	let day: DayReport | null = null;
 	let deep: string[] | null = null;
+	let deepFacts: DeepDay | null = null;
 	/** Lines under "gold today": the big picture, the news ahead, a don't-chase warning. */
 	let dayNotes: ReadonlyArray<string> = [];
 	let shockUntil = state.shockUntil;
@@ -732,9 +768,11 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 		const learned = learnedWeights(journal).weights;
 		const soon = eventSoon(now);
 		let usd: UsdStrength | null = null;
+		let silver: { readonly changePct: number; readonly hours: number } | null = null;
 		if (deps.fx) {
 			try {
 				usd = usdStrength(await deps.fx("EURUSD"), await deps.fx("USDJPY"));
+				silver = hourlyMove(await deps.fx("XAGUSD"));
 			} catch (err) {
 				log.push(`fx: ${String(err)}`);
 			}
@@ -920,6 +958,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				const start = day.dayStart;
 				const today5 = (set["5m"] ?? []).filter((c) => c.openTime >= start);
 				const dd = deepDay(today5, h1, now);
+				deepFacts = dd;
 				deep = dd ? deepDayLines(dd) : null;
 			} catch (err) {
 				log.push(`deep: ${String(err)}`);
@@ -951,7 +990,10 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			if (brief) {
 				const ask = deps.aiVote;
 				const answers = await Promise.all(
-					(["groq", "gemini"] as const).map(async (ai) => [ai, await ask(ai, brief)] as const),
+					// Gemini's free quota is small: it votes on the hour only.
+					(newBars.includes("1h") ? (["groq", "gemini"] as const) : (["groq"] as const)).map(
+						async (ai) => [ai, await ask(ai, brief)] as const,
+					),
 				);
 				for (const [ai, r] of answers) {
 					if (!r.ok) {
@@ -974,9 +1016,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 			const price = (set["5m"] ?? []).at(-1)?.close;
 			if (price !== undefined) {
 				const vote = deps.councilVote;
-				const ctx = { daily: set["1d"], usd, events: upcomingEvents(now, 1), now };
+				const ctx = { daily: set["1d"], usd, silver, events: upcomingEvents(now, 1), now };
 				const answers = await Promise.all(
-					MEMBERS.map(async (m) => {
+					AI_MEMBERS.filter((m) => !isExpelled(aiVotes, m)).map(async (m) => {
 						const brief = memberBrief(m, sets, price, ctx);
 						return [m, brief ? await vote(m, brief) : null] as const;
 					}),
@@ -1003,6 +1045,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				}
 			}
 		}
+		// 📊🪤 The rule members vote on the hour too, from the deep day (no AI, no cost).
+		if (newBars.includes("1h") && deepFacts)
+			aiVotes.push(...ruleMemberVotes(deepFacts, aiVotes, now, (set["1h"] ?? []).at(-1)?.openTime));
 		const five = snaps.get("5m");
 		if (day && five) {
 			const last5 = five.candles.at(-1) as Candle;
@@ -1080,6 +1125,9 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 	}
 	// The day report at every 15-minute close (the 15m candle and the 5m one close together).
 	if (day && newBars.includes("15m")) await deliver(`day:${day.at}`, dayText(day, dayNotes));
+	// 🚪 A member clearly below half after 100 votes leaves the council (said once).
+	for (const m of MEMBERS)
+		if (isExpelled(aiVotes, m)) await deliver(`expel:${m}`, expelledText(m, aiVotes));
 	const guard = guardState(journal, now);
 	if (guard.active)
 		await deliver(

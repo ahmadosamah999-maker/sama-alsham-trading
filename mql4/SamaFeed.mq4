@@ -8,14 +8,14 @@
 //| OrderClose, OrderModify or OrderDelete. It cannot trade.         |
 //+------------------------------------------------------------------+
 #property copyright "Sama Al-Sham Trading"
-#property version   "4.60"
+#property version   "4.61"
 #property strict
 
 input string ServerUrl    = "https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1";
 input string ApiKey       = "";    // the key from the setup guide
 input int    HistoryBars  = 3000;  // candles per timeframe sent on the first start
 input int    HeartbeatSec = 15;    // how often the current price is sent
-input string UsdPairs     = "EURUSD,USDJPY"; // dollar pairs (empty = none)
+input string UsdPairs     = "EURUSD,USDJPY,XAGUSD"; // dollar pairs and silver (empty = none)
 
 string   g_pairs[];
 datetime g_pairSent[];

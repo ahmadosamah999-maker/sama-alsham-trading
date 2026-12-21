@@ -12,8 +12,8 @@ export const MAX_BARS_PER_BATCH = 1000;
 
 /** Gold under the names brokers use: XAUUSD, XAUUSD.m, XAUUSDm, GOLD, GOLD#. */
 const GOLD_SYMBOL = /^(XAU|GOLD)/i;
-/** Dollar pairs, hourly only, for the dollar's strength (EURUSD, EURUSD.m, USDJPYm...). */
-const FX_SYMBOL = /^(EURUSD|USDJPY)/i;
+/** Dollar pairs and silver, hourly only (EURUSD, EURUSD.m, USDJPYm, XAGUSD...). */
+const FX_SYMBOL = /^(EURUSD|USDJPY|XAGUSD)/i;
 
 /** A historical close may be at most 5x away from today's price (gold was ~$1,050 in 2015). */
 const MIN_HISTORY_RATIO = 0.2;
@@ -65,7 +65,7 @@ export interface IngestBatch {
 	readonly tf: ContextTf;
 	readonly rows: ReadonlyArray<CandleRow>;
 	/** Set for a dollar pair: its candles are stored apart and never analysed as gold. */
-	readonly fx: "EURUSD" | "USDJPY" | null;
+	readonly fx: "EURUSD" | "USDJPY" | "XAGUSD" | null;
 	readonly forming: Forming | null;
 }
 
@@ -86,7 +86,9 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 		return { ok: false, error: `bad payload: ${p.error.issues[0]?.message ?? "invalid"}` };
 	const d = p.data;
 	const fxMatch = FX_SYMBOL.exec(d.symbol);
-	const fx = fxMatch ? ((fxMatch[1] as string).toUpperCase() as "EURUSD" | "USDJPY") : null;
+	const fx = fxMatch
+		? ((fxMatch[1] as string).toUpperCase() as "EURUSD" | "USDJPY" | "XAGUSD")
+		: null;
 	if (!GOLD_SYMBOL.test(d.symbol) && fx === null)
 		return {
 			ok: false,

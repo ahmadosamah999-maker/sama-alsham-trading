@@ -1238,7 +1238,8 @@ describe("🧪 practice ideas on clear moves", () => {
 		);
 		expect(r1.state.aiVotes.filter((v) => v.ai === "groq")).toHaveLength(5);
 		expect(r1.state.aiVotes.every((v) => v.start > t1 - 1)).toBe(true);
-		expect(r1.log).toContain("vote gemini: busy");
+		// Gemini votes on the hour only (its free quota is small): not on this 15-minute close.
+		expect(r1.log.join(" ")).not.toContain("vote gemini");
 		// 👥 At an hour's close the council members vote too, each on its own timeframes.
 		const hourEnd = c1.findLastIndex((c) => (c.closeTime + 1) % HOUR === 0);
 		const ch = c1.slice(0, hourEnd + 1);
@@ -1262,6 +1263,17 @@ describe("🧪 practice ideas on clear moves", () => {
 			["now", "15m", "down"],
 		]);
 		expect((await councilRun(false)).log).toContain("council now: slow");
+		// On the hour Gemini is asked too.
+		const onHour = await runOnce(
+			{ ...EMPTY_STATE, sent: ["welcome:4", "keys:7"], lastDaily: damascusDate(tH) },
+			{
+				...deps(ch),
+				send: async () => true,
+				timeframes: ["15m", "1h"] as const,
+				aiVote: async () => ({ ok: false as const, error: "quota" }),
+			},
+		);
+		expect(onHour.log).toContain("vote gemini: quota");
 		// The deep day's long hourly history cannot be read: logged, the run goes on.
 		const src = deps(c1).source;
 		const rd = await runOnce(
@@ -1279,6 +1291,22 @@ describe("🧪 practice ideas on clear moves", () => {
 			},
 		);
 		expect(rd.log).toContain("deep: Error: timeout");
+		// 🚪 A member clearly below half after 100 scored votes is expelled, and it is said once.
+		const said: string[] = [];
+		const bad = Array.from({ length: 120 }, (_, k) => ({
+			ai: "liquidity" as const,
+			tf: "1h" as const,
+			dir: "up" as const,
+			at: t1 - 200 * HOUR + k,
+			start: t1 - 199 * HOUR,
+			hit: k < 40,
+		}));
+		const re = await runOnce(
+			{ ...EMPTY_STATE, aiVotes: bad, sent: ["welcome:4", "keys:7"], lastDaily: damascusDate(t1) },
+			{ ...deps(c1), send: async (t: string) => (said.push(t), true) },
+		);
+		expect(said.filter((t) => t.includes("🚪"))).toHaveLength(1);
+		expect(re.state.sent).toContain("expel:liquidity");
 		expect(messages.some((m) => m.includes("VOTES"))).toBe(false);
 		expect(r1.log).toContain("15m: 🧪 move short");
 		expect(r1.state.ideas).toHaveLength(1);

@@ -1,19 +1,30 @@
 import { describe, expect, it } from "vitest";
+import type { DeepDay } from "../../src/analysis/deep-day";
 import type { AiVote } from "../../src/server/ai";
 import { handleCommand } from "../../src/server/commands";
 import {
+	activeMembers,
 	CHIEF_RULES,
 	chiefBrief,
 	councilLine,
 	councilText,
+	DEVIL_RULES,
+	devilBrief,
+	expelledText,
+	isExpelled,
 	leanOf,
+	liquidityVote,
 	MEMBER,
 	memberBrief,
 	memberRecord,
 	memberRules,
 	memberVoteRules,
+	memberWeight,
 	recordText,
 	riskCheck,
+	ruleVotes,
+	statVote,
+	weightedMajority,
 } from "../../src/server/council";
 import { EMPTY_STATE } from "../../src/server/runner";
 import { legs, pathCandles } from "../fixtures/synthetic";
@@ -157,7 +168,7 @@ describe("👥 the council: each member sees a different part of the market", ()
 		expect(t).toContain("<b>📈 محلل الاتجاه</b> · 🟢 صاعد");
 		expect(t).toContain("السوق الكبير صاعد.");
 		expect(t).not.toContain("VOTES");
-		expect(t).toContain("<b>🌍 محلل الاقتصاد</b> · ⚠️ لم يرد");
+		expect(t).toContain("<b>💵 محلل الدولار والفضة</b> · ⚠️ لم يرد");
 		expect(t).toContain("🗳 التصويت: 1 صاعد · 1 نازل · 1 بلا رأي");
 		expect(t).toContain("القرار: ⏳ انتظار.");
 		expect(t).not.toContain("\n\n\n");
@@ -194,7 +205,7 @@ describe("👥 every analysis consults the council", () => {
 		];
 		const [head, agree] = councilLine(votes, T);
 		expect(head).toContain("👥 <b>المجلس</b>");
-		expect(head).toContain("📈 🟢 صاعد · ⚡ 🟢 صاعد · 🌍 🔴 نازل");
+		expect(head).toContain("📈 🟢 صاعد · ⚡ 🟢 صاعد · 💵 🔴 نازل");
 		expect(agree).toBe("↳ اتفاق 67% على الصعود (2 من 3)");
 		const split = councilLine([vote("trend", "up", at), vote("now", "down", at)], T);
 		expect(split[1]).toBe("↳ المجلس منقسم: لا اتفاق");
@@ -249,5 +260,189 @@ describe("⌨️ simple keyboards and 🔒 AI limits", () => {
 			ok: true,
 			aiAt: [T],
 		});
+	});
+});
+
+describe("👥 the stronger council: rule members, the devil, weights and expulsion", () => {
+	const none = { hits: 0, n: 0 };
+	const base: DeepDay = {
+		price: 3650,
+		open: 3640,
+		high: 3660,
+		low: 3630,
+		prevHigh: 3670,
+		prevLow: 3620,
+		asiaHigh: 3655,
+		asiaLow: 3635,
+		used: 0.5,
+		adr: 60,
+		bigger: none,
+		session: "london",
+		asiaBreak: { up: false, down: false },
+		asiaUpHeld: none,
+		asiaDownHeld: none,
+		asiaUpLater: none,
+		asiaDownLater: none,
+		prevUpHeld: none,
+		prevDownHeld: none,
+		sweep: null,
+		days: 100,
+	};
+	const held = { hits: 80, n: 100 };
+	const failed = { hits: 20, n: 100 };
+
+	it("📊 votes only with a clear edge from the broker's own days, and only when its edges agree", () => {
+		expect(statVote(null)).toBeNull();
+		expect(statVote(base)).toBeNull();
+		const up = statVote({ ...base, asiaBreak: { up: true, down: false }, asiaUpHeld: held });
+		expect(up).toEqual({
+			dir: "up",
+			why: "كُسرت قمة آسيا: صمد الكسر حتى الإغلاق في 80% من 100 يوماً",
+		});
+		expect(
+			statVote({ ...base, asiaBreak: { up: true, down: false }, asiaUpHeld: failed })?.dir,
+		).toBe("down");
+		expect(
+			statVote({ ...base, asiaBreak: { up: true, down: false }, asiaUpHeld: { hits: 50, n: 100 } }),
+		).toBeNull();
+		expect(
+			statVote({ ...base, asiaBreak: { up: true, down: false }, asiaUpHeld: { hits: 20, n: 20 } }),
+		).toBeNull();
+		const down = statVote({ ...base, asiaBreak: { up: false, down: true }, asiaDownHeld: failed });
+		expect(down).toEqual({ dir: "up", why: "كُسر قاع آسيا: فشل الكسر في 80% من 100 يوماً" });
+		const pdh = { ...base, high: 3680, prevUpHeld: held };
+		expect(statVote(pdh)?.why).toContain("كُسرت قمة أمس");
+		const pdl = { ...base, low: 3610, prevDownHeld: held };
+		expect(statVote(pdl)?.dir).toBe("down");
+		// Two edges that disagree: no vote. Two that agree: one vote with both reasons.
+		expect(
+			statVote({ ...pdh, asiaBreak: { up: true, down: false }, asiaUpHeld: failed }),
+		).toBeNull();
+		expect(
+			statVote({ ...pdh, asiaBreak: { up: true, down: false }, asiaUpHeld: held })?.why,
+		).toContain("؛");
+		expect(statVote({ ...base, prevHigh: null, prevLow: null })).toBeNull();
+	});
+
+	it("🪤 votes against a break that came back inside", () => {
+		expect(liquidityVote(null)).toBeNull();
+		expect(liquidityVote(base)).toBeNull();
+		expect(liquidityVote({ ...base, sweep: "up" })?.dir).toBe("down");
+		expect(liquidityVote({ ...base, sweep: "down" })?.dir).toBe("up");
+		expect(liquidityVote({ ...base, asiaBreak: { up: true, down: false } })).toEqual({
+			dir: "down",
+			why: "كُسرت قمة آسيا ثم عاد السعر داخل نطاقها",
+		});
+		expect(liquidityVote({ ...base, asiaBreak: { up: false, down: true } })?.dir).toBe("up");
+		expect(
+			liquidityVote({ ...base, price: 3658, asiaBreak: { up: true, down: false } }),
+		).toBeNull();
+		expect(
+			liquidityVote({ ...base, price: 3632, asiaBreak: { up: false, down: true } }),
+		).toBeNull();
+		expect(
+			liquidityVote({
+				...base,
+				asiaHigh: null,
+				asiaLow: null,
+				asiaBreak: { up: true, down: false },
+			}),
+		).toBeNull();
+		expect(
+			liquidityVote({
+				...base,
+				asiaHigh: null,
+				asiaLow: null,
+				asiaBreak: { up: false, down: true },
+			}),
+		).toBeNull();
+		expect(ruleVotes({ ...base, sweep: "up" })).toEqual({
+			stat: null,
+			liquidity: { dir: "down", why: "كُسرت قمة أمس ثم عاد السعر تحتها" },
+		});
+	});
+
+	it("weighs each vote by its record, and expels a member clearly below half after 100", () => {
+		const scored = (m: AiVote["ai"], n: number, hits: number) =>
+			Array.from({ length: n }, (_, k) => ({ ...vote(m, "up", k), hit: k < hits }));
+		expect(memberWeight([], "stat")).toBe(0.5);
+		expect(memberWeight(scored("stat", 40, 30), "stat")).toBe(0.75);
+		expect(isExpelled(scored("liquidity", 99, 10), "liquidity")).toBe(false);
+		const bad = scored("liquidity", 120, 40);
+		expect(isExpelled(bad, "liquidity")).toBe(true);
+		expect(isExpelled(scored("liquidity", 120, 58), "liquidity")).toBe(false);
+		expect(activeMembers(bad)).not.toContain("liquidity");
+		expect(expelledText("liquidity", bad)).toContain(
+			"🚪 <b>استُبعد 🪤 محلل السيولة من المجلس</b>: أصاب 33% من 120 رأياً",
+		);
+		// An expelled member's vote is no longer counted; a strong record outweighs a weak one.
+		const at = T - 10 * M;
+		const latest = [vote("liquidity", "down", at), vote("trend", "up", at)];
+		expect(weightedMajority([...bad, ...latest], T)).toBe("up");
+		const strong = [...scored("now", 40, 36), vote("now", "down", at), vote("trend", "up", at)];
+		expect(weightedMajority(strong, T)).toBe("down");
+		expect(councilLine(strong, T)[1]).toBe("↳ اتفاق 64% على النزول (1 من 2)");
+		expect(weightedMajority([], T)).toBeNull();
+		expect(weightedMajority([vote("trend", "up", at), vote("now", "down", at)], T)).toBeNull();
+	});
+
+	it("shows the rule members and the devil in the meeting, and tells the chief", () => {
+		const calm = riskCheck({
+			feedFresh: true,
+			weekend: false,
+			spread: 0.3,
+			atr15: 6,
+			guard: null,
+			newsSoon: null,
+			shock: false,
+			openTrades: 0,
+		});
+		const answers = [{ member: "trend" as const, result: okR("صاعد.\nVOTES 4h:up 1d:up") }];
+		const extras = {
+			rules: { stat: { dir: "up" as const, why: "كُسرت قمة آسيا: صمد" }, liquidity: null },
+			devil: okR("الدولار يقوى.\nيتغير رأيي إذا: 3700"),
+		};
+		const t = councilText(answers, calm, okR("القرار: ⏳ انتظار."), [], extras);
+		expect(t).toContain("<b>📊 الإحصائي</b> (قواعد ثابتة) · 🟢 صاعد");
+		expect(t).toContain("<b>🪤 محلل السيولة</b> (قواعد ثابتة) · ⚪ لا رأي");
+		expect(t).toContain("لا أفضلية واضحة في تاريخ وسيطك الآن");
+		expect(t).toContain("<b>😈 محامي الشيطان</b> (لا يصوّت)\nالدولار يقوى.");
+		expect(t).toContain("🗳 التصويت: 2 صاعد · 0 نازل · 1 بلا رأي");
+		expect(t).toContain("↳ اتفاق موزون بالأداء: 67% على الصعود");
+		expect(
+			councilText(answers, calm, okR("x"), [], { devil: { ok: false, error: "x" } }),
+		).toContain("⚠️ لم يرد.");
+		const down = councilText(
+			[{ member: "now", result: okR("VOTES 5m:down 15m:down") }],
+			calm,
+			okR("x"),
+			[],
+		);
+		expect(down).toContain("↳ اتفاق موزون بالأداء: 100% على النزول");
+		const brief = chiefBrief(answers, calm, [], extras);
+		expect(brief).toContain("📊 الإحصائي (سجل قليل (0 رأياً)): صاعد: كُسرت قمة آسيا: صمد");
+		expect(brief).toContain("🪤 محلل السيولة (سجل قليل (0 رأياً)): لا رأي");
+		expect(brief).toContain("😈 محامي الشيطان:\nالدولار يقوى.");
+		expect(chiefBrief(answers, calm, [], { rules: { stat: { dir: "down", why: "w" } } })).toContain(
+			"نازل: w",
+		);
+		expect(devilBrief("اتفاق على الصعود", "السوق")).toBe(
+			"رأي الأغلبية الآن: اتفاق على الصعود\n\nالسوق",
+		);
+		expect(DEVIL_RULES).toContain("محامي الشيطان");
+		expect(CHIEF_RULES).toContain("الرد على محامي الشيطان");
+	});
+
+	it("gives the dollar-and-silver member silver's move", () => {
+		const m = memberBrief("macro", sets, 3660, {
+			...ctx,
+			silver: { changePct: 1.25, hours: 24 },
+		}) as string;
+		expect(m).toContain("الفضة: +1.25% في آخر 24 ساعة.");
+		expect(
+			memberBrief("macro", sets, 3660, { ...ctx, silver: { changePct: -0.5, hours: 24 } }),
+		).toContain("-0.50%");
+		expect(memberBrief("macro", {}, 1, { ...ctx, silver: { changePct: 1, hours: 24 } })).toBeNull();
+		expect(MEMBER.trend.ai).toBe("groq");
 	});
 });

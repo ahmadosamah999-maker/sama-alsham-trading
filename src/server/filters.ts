@@ -2,6 +2,7 @@ import type { Signal } from "../analysis/decide";
 import { isBrokerBreak, isWeekendWindow } from "../analysis/session";
 import type { JournalEntry } from "../app/journal";
 import type { AiVote } from "./ai";
+import { weightedMajority } from "./council";
 
 /**
  * Filters under measurement (docs/DECISIONS.md 4.19). Each one only marks a signal; none
@@ -18,27 +19,9 @@ export const FLAG_AR: Record<FilterFlag, string> = {
 };
 const FLAGS = Object.keys(FLAG_AR) as FilterFlag[];
 
-const COUNCIL = new Set(["trend", "now", "macro"]);
-
-/** The council's latest batch (within 2 hours): its majority lean, or null without one. */
-export function councilMajority(votes: ReadonlyArray<AiVote>, now: number): "up" | "down" | null {
-	const recent = votes.filter((v) => COUNCIL.has(v.ai) && v.at <= now && now - v.at <= 7_200_000);
-	const at = Math.max(...recent.map((v) => v.at));
-	const lean = new Map<string, number>();
-	for (const v of recent)
-		if (v.at === at)
-			lean.set(v.ai, (lean.get(v.ai) ?? 0) + (v.dir === "up" ? 1 : v.dir === "down" ? -1 : 0));
-	let up = 0;
-	let down = 0;
-	for (const x of lean.values()) {
-		if (x > 0) up++;
-		else if (x < 0) down++;
-	}
-	const total = lean.size;
-	if (up * 2 > total) return "up";
-	if (down * 2 > total) return "down";
-	return null;
-}
+/** The council's latest batch (within 2 hours): its weighted majority, or null (council.ts). */
+export const councilMajority = (votes: ReadonlyArray<AiVote>, now: number): "up" | "down" | null =>
+	weightedMajority(votes, now);
 
 export function signalFlags(
 	sig: Signal,

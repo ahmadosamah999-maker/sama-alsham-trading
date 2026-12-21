@@ -470,6 +470,8 @@ export interface MarketContext {
 	/** High-impact events still to come (title, time). */
 	readonly events?: ReadonlyArray<{ readonly title: string; readonly at: number }> | undefined;
 	readonly now?: number | undefined;
+	/** Silver's move (the council's dollar-and-silver member). */
+	readonly silver?: { readonly changePct: number; readonly hours: number } | null | undefined;
 	/** The council's latest votes (councilLine), shown in the summary box. */
 	readonly council?: ReadonlyArray<string> | undefined;
 }

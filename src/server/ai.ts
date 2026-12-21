@@ -244,13 +244,15 @@ export function parseVotes(text: string): Partial<Record<AskTf, VoteDir>> {
  * vote) closes above its open (up) or below (down). `hit` is set once that candle has closed.
  */
 /** Who voted: an assistant (every 15 minutes) or a council member (every hour). */
-export type Voter = AiName | "trend" | "now" | "macro";
+export type Voter = AiName | "trend" | "now" | "macro" | "stat" | "liquidity";
 
 export const VOTER_LABEL: Record<Voter, string> = {
 	...AI_LABEL,
 	trend: "📈 محلل الاتجاه",
 	now: "⚡ محلل اللحظة",
-	macro: "🌍 محلل الاقتصاد",
+	macro: "💵 محلل الدولار والفضة",
+	stat: "📊 الإحصائي",
+	liquidity: "🪤 محلل السيولة",
 };
 
 export interface AiVote {

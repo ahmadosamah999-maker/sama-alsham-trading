@@ -13,7 +13,8 @@
  */
 
 import { to30m } from "../src/analysis/day";
-import { usdStrength } from "../src/analysis/extras";
+import { deepDay } from "../src/analysis/deep-day";
+import { hourlyMove, usdStrength } from "../src/analysis/extras";
 import { CONTEXT_TFS } from "../src/analysis/market-report";
 import { upcomingEvents } from "../src/analysis/news";
 import { isBrokerBreak, isWeekendWindow } from "../src/analysis/session";
@@ -45,21 +46,28 @@ import {
 } from "../src/server/candle-analysis";
 import { handleCommand, KEYBOARD, MENU, MORE_KEYBOARD, publicView } from "../src/server/commands";
 import {
+	AI_MEMBERS,
+	activeMembers,
 	CHIEF_RULES,
 	chiefBrief,
 	councilLine,
 	councilText,
+	DEVIL_RULES,
+	devilBrief,
 	MEMBER,
 	MEMBERS,
 	memberBrief,
 	memberRules,
 	memberVoteRules,
+	RULE_MEMBERS,
 	riskCheck,
+	ruleVotes,
 } from "../src/server/council";
 import { parseIngest, parseStatus, readStatus } from "../src/server/ingest";
 import { newsWithin } from "../src/server/insights";
 import {
 	BAD_KEY_TEXT,
+	DEEP_HOURS,
 	FEED_DOWN_MS,
 	parseSettings,
 	parseState,
@@ -349,11 +357,35 @@ Deno.serve(async (req) => {
 				const context = {
 					daily: closedCandles(await readCandles("1d", 260), now),
 					usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
+					silver: hourlyMove(await readFx("XAGUSD")),
 					events: upcomingEvents(now, 1),
 					now,
 				};
+				const st = parseState(row.state);
+				// 📊🪤 The rule members read the deep day of the broker's own days.
+				const dayStart = st.day?.report.dayStart ?? now - 86_400_000;
+				const facts = deepDay(
+					(sets["5m"] ?? []).filter((c) => c.openTime >= dayStart),
+					closedCandles(await readCandles("1h", DEEP_HOURS), now),
+					now,
+				);
+				const sitting = activeMembers(st.aiVotes);
+				const rv = ruleVotes(facts);
+				const rules = Object.fromEntries(
+					RULE_MEMBERS.filter((m) => sitting.includes(m)).map((m) => [m, rv[m]]),
+				);
+				// 😈 The devil argues against the latest hourly majority, beside the members.
+				const majority = councilLine(st.aiVotes, now)
+					.join(" ")
+					.replace(/<[^>]+>/g, "");
+				const devilJob = askAi(
+					"groq",
+					aiKey("groq"),
+					devilBrief(majority || "لا أغلبية مسجلة بعد", marketBrief(sets, price, context) ?? ""),
+					{ rules: DEVIL_RULES, modelMs: 13_000, deadlineMs: 15_000 },
+				);
 				const answers = await Promise.all(
-					MEMBERS.map(async (member) => {
+					AI_MEMBERS.filter((m) => sitting.includes(m)).map(async (member) => {
 						const brief = memberBrief(member, sets, price, context);
 						const result = brief
 							? await askAi(MEMBER[member].ai, aiKey(MEMBER[member].ai), brief, {
@@ -365,7 +397,7 @@ Deno.serve(async (req) => {
 						return { member, result };
 					}),
 				);
-				const st = parseState(row.state);
+				const devil = await devilJob;
 				const atr15 = readMarket(sets["15m"] ?? [])?.atr ?? null;
 				const risk = riskCheck({
 					feedFresh: live !== null,
@@ -382,12 +414,20 @@ Deno.serve(async (req) => {
 				});
 				const chief = risk.veto
 					? ({ ok: false, error: "veto" } as const)
-					: await askAi("groq", aiKey("groq"), chiefBrief(answers, risk, st.aiVotes), {
-							rules: CHIEF_RULES,
-							modelMs: 10_000,
-							deadlineMs: 11_000,
-						});
-				await send(backupHead + councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
+					: await askAi(
+							"groq",
+							aiKey("groq"),
+							chiefBrief(answers, risk, st.aiVotes, { rules, devil }),
+							{
+								rules: CHIEF_RULES,
+								modelMs: 10_000,
+								deadlineMs: 11_000,
+							},
+						);
+				await send(
+					backupHead + councilText(answers, risk, chief, st.aiVotes, { rules, devil }),
+					KEYBOARD,
+				);
 			};
 			await meet().catch(async () => {
 				await send("⚠️ تعذّر اجتماع المجلس الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);
