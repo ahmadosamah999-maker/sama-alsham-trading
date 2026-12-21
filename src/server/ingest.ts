@@ -113,6 +113,14 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 			};
 		if (high < Math.max(open, close) || low > Math.min(open, close) || high < low)
 			return { ok: false, error: `invalid OHLC at ${t}` };
+		// Gold never trades on Saturday (UTC): a bar there means MT4's clock offset was read
+		// wrong (a stale broker clock while the market was closed shifted old bars by 34 hours,
+		// docs/DECISIONS.md 4.22). The whole batch is refused, so nothing shifted is stored.
+		if (new Date(ms).getUTCDay() === 6)
+			return {
+				ok: false,
+				error: `bar at ${t} falls on Saturday: MT4's clock offset is wrong (market closed?)`,
+			};
 		// A closed bar cannot end in the future.
 		if (ms + step > now + 60_000) return { ok: false, error: `bar at ${t} has not closed yet` };
 		// History can span years (3000 daily bars), so this is only a sanity range around the

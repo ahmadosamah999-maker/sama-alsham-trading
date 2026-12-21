@@ -4118,6 +4118,11 @@ function parseIngest(raw, now) {
       };
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low)
       return { ok: false, error: `invalid OHLC at ${t}` };
+    if (new Date(ms).getUTCDay() === 6)
+      return {
+        ok: false,
+        error: `bar at ${t} falls on Saturday: MT4's clock offset is wrong (market closed?)`
+      };
     if (ms + step > now + 6e4) return { ok: false, error: `bar at ${t} has not closed yet` };
     const ratio = close / d.bid;
     if (ratio < MIN_HISTORY_RATIO || ratio > 1 / MIN_HISTORY_RATIO)

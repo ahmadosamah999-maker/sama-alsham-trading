@@ -8,7 +8,7 @@
 //| OrderClose, OrderModify or OrderDelete. It cannot trade.         |
 //+------------------------------------------------------------------+
 #property copyright "Sama Al-Sham Trading"
-#property version   "4.61"
+#property version   "4.62"
 #property strict
 
 input string ServerUrl    = "https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1";
@@ -86,6 +86,10 @@ void OnDeinit(const int reason)
 void OnTick()
   {
    int diff = (int)(TimeCurrent() - TimeGMT());
+   // A stale broker clock (market closed, e.g. on Sunday) gives a "difference" of days: no
+   // broker is more than 14 hours from UTC, so such a tick is ignored and nothing is sent.
+   if(MathAbs(diff) > 14 * 3600)
+      return;
    // Brokers run on whole hours from UTC; rounding removes clock jitter.
    g_offset = (int)MathRound(diff / 3600.0) * 3600;
    g_lastTick = TimeLocal();

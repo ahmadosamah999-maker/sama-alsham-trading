@@ -78,6 +78,16 @@ describe("parseIngest", () => {
 		expect(bad({ ask: 3000 })).toBe("ask below bid");
 		expect(bad({ time: base.time - 3600 })).toContain("clock");
 		expect(bad({ bars: [[T + 60, 3666, 3668, 3665, 3667, 1]] })).toContain("UTC boundary");
+		// A bar on Saturday (gold is closed): MT4's clock offset was read wrong, all refused.
+		const sat = Date.UTC(2026, 11, 12, 8, 0) / 1000;
+		expect(
+			bad({
+				bars: [
+					[T - 86_400, 3666, 3668, 3665, 3667, 1],
+					[sat, 3666, 3668, 3665, 3667, 1],
+				],
+			}),
+		).toContain("Saturday");
 		expect(bad({ bars: [[T, 3666, 3665, 3664, 3667, 1]] })).toContain("invalid OHLC");
 		expect(bad({ bars: [[T, 3666, 3668, 3669, 3667, 1]] })).toContain("invalid OHLC");
 		expect(bad({ bars: [[T + 600, 3666, 3668, 3665, 3667, 1]] })).toContain("not closed");
@@ -89,6 +99,24 @@ describe("parseIngest", () => {
 			bad({ bars: Array.from({ length: MAX_BARS_PER_BATCH + 1 }, () => base.bars[0]) }),
 		).toContain("bad payload");
 		expect(parseIngest(null, NOW).ok).toBe(false);
+	});
+});
+
+describe("silver (XAGUSD) for the council", () => {
+	it("is stored apart like the dollar pairs, hourly only", () => {
+		const H = Date.UTC(2026, 11, 15, 9, 0) / 1000;
+		const r = parseIngest(
+			{
+				...base,
+				symbol: "XAGUSD.m",
+				bid: 42.1,
+				ask: 42.2,
+				tf: "1h",
+				bars: [[H, 42, 42.3, 41.9, 42.1, 5]],
+			},
+			NOW,
+		);
+		expect(r.ok && r.batch.fx).toBe("XAGUSD");
 	});
 });
 
