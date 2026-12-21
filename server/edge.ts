@@ -21,6 +21,14 @@ import { guardState } from "../src/app/risk-guard";
 import { closedCandles } from "../src/core/candles";
 import type { Candle, Interval } from "../src/core/types";
 import {
+	backupNote,
+	fetchBackup,
+	fillFrom,
+	isBackupTf,
+	measureGap,
+	shift,
+} from "../src/data/backup";
+import {
 	type BrokerQuote,
 	freshQuote,
 	type MarketSource,
@@ -35,7 +43,7 @@ import {
 	readMarket,
 	simpleAnalysis,
 } from "../src/server/candle-analysis";
-import { handleCommand, KEYBOARD, MENU, publicView } from "../src/server/commands";
+import { handleCommand, KEYBOARD, MENU, MORE_KEYBOARD, publicView } from "../src/server/commands";
 import {
 	CHIEF_RULES,
 	chiefBrief,
@@ -50,7 +58,14 @@ import {
 } from "../src/server/council";
 import { parseIngest, parseStatus, readStatus } from "../src/server/ingest";
 import { newsWithin } from "../src/server/insights";
-import { parseSettings, parseState, runOnce, systemDecision } from "../src/server/runner";
+import {
+	BAD_KEY_TEXT,
+	FEED_DOWN_MS,
+	parseSettings,
+	parseState,
+	runOnce,
+	systemDecision,
+} from "../src/server/runner";
 
 declare const Deno: {
 	env: { get(name: string): string | undefined };
@@ -180,6 +195,21 @@ Deno.serve(async (req) => {
 	if (!row) return json({ error: "state row missing" }, 500);
 	// The assistants' keys, read once (service role only; never in the repository).
 	const aiKey = (ai: "groq" | "gemini") => (ai === "groq" ? row.groq_key : row.gemini_key);
+	async function warnBadKey(): Promise<void> {
+		const tok = Deno.env.get("TELEGRAM_BOT_TOKEN") || row?.bot_token;
+		if (!tok || !row) return;
+		const res = await rest("sama_sent", {
+			method: "POST",
+			headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+			body: JSON.stringify({ key: `badkey:${Math.floor(Date.now() / 3_600_000)}` }),
+		});
+		if (!res.ok || ((await res.json()) as unknown[]).length === 0) return;
+		await fetch(`https://api.telegram.org/bot${tok}/sendMessage`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ chat_id: row.chat_id, text: BAD_KEY_TEXT, parse_mode: "HTML" }),
+		}).catch(() => undefined);
+	}
 	const fromEa =
 		u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row.ingest_key);
 	const fromTelegram = secretMatches(
@@ -187,7 +217,12 @@ Deno.serve(async (req) => {
 		row.cron_secret,
 	);
 	const fromCron = secretMatches(req.headers.get("x-cron-secret"), row.cron_secret);
-	if (!fromEa && !fromTelegram && !fromCron) return json({ error: "unauthorized" }, 401);
+	if (!fromEa && !fromTelegram && !fromCron) {
+		// Prices sent with a wrong or empty key: refused, and said once an hour, since it is
+		// either a mistyped ApiKey in SamaFeed or someone else trying.
+		if (u.searchParams.has("ingest")) await warnBadKey();
+		return json({ error: "unauthorized" }, 401);
+	}
 
 	const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row.bot_token;
 	const send = async (text: string, keyboard?: unknown): Promise<boolean> => {
@@ -235,10 +270,38 @@ Deno.serve(async (req) => {
 			quote,
 			feed,
 		});
+		// MT4 stopped (no fresh price, no new 5-minute candle, market open): the analysis goes on
+		// from the read-only backup feed, said at the top of the reply. Signals stay on MT4.
+		const now0 = Date.now();
+		const last5 = (await readCandles("5m", 1)).at(-1);
+		const mt4Down =
+			freshQuote(quote, now0) === null &&
+			!isWeekendWindow(now0) &&
+			(last5 === undefined || now0 - (last5.closeTime + 1) > FEED_DOWN_MS);
+		let backupGap: number | null = null;
+		let backupOn = false;
+		if (mt4Down && (out.analyze || out.council)) {
+			const f5 = await fetchBackup(fetch, "5m", 0);
+			if (f5) {
+				backupGap = measureGap(await readCandles("5m", 300), f5);
+				backupOn = true;
+			}
+		}
+		/** The broker's candles, filled from the backup when MT4 is down. */
+		const readAny = async (tf: Interval, n: number): Promise<Candle[]> => {
+			const own = await readCandles(tf, n);
+			if (!backupOn || !isBackupTf(tf)) return own;
+			const phase = (await readCandles("4h", 1)).at(-1)?.openTime ?? 2 * 3_600_000;
+			const extra = await fetchBackup(fetch, tf, phase % (4 * 3_600_000));
+			return extra ? fillFrom(own, shift(extra, backupGap ?? 0)).slice(-n) : own;
+		};
+		const backupHead = backupOn
+			? backupNote(quote?.at ?? (last5 ? last5.closeTime + 1 : now0), backupGap, now0)
+			: "";
 		let reply = out.reply;
 		if (out.analyze) {
 			const tf = out.analyze;
-			const raw = tf === "30m" ? to30m(await readCandles("15m", 1000)) : await readCandles(tf, 500);
+			const raw = tf === "30m" ? to30m(await readAny("15m", 1000)) : await readAny(tf, 500);
 			const forming = (row.broker as { forming?: Record<string, [number, number]> } | null)
 				?.forming?.[tf];
 			const live = freshQuote(quote, Date.now());
@@ -248,37 +311,39 @@ Deno.serve(async (req) => {
 				price: live ? live.bid : undefined,
 				now,
 				// The open candle so far is built from the 5-minute candles since it opened.
-				sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now),
+				sub: tf === "5m" ? [] : closedCandles(await readAny("5m", 300), now),
 			};
 			const candles = closedCandles(raw, now);
 			// Beyond the timeframe: the 200-day average, the dollar, the big news ahead, and the
 			// council's latest votes (every analysis consults the council).
 			const context = {
 				council: councilLine(parseState(row.state).aiVotes, now),
-				daily: closedCandles(await readCandles("1d", 260), now),
+				daily: closedCandles(await readAny("1d", 260), now),
 				usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
 				events: upcomingEvents(now, 1),
 				now,
 			};
-			reply = out.detail
-				? candleAnalysis(tf, candles, liveCandle, context)
-				: simpleAnalysis(
-						tf,
-						candles,
-						liveCandle,
-						systemDecision(parseState(row.state), tf),
-						context,
-					);
+			reply =
+				backupHead +
+				(out.detail
+					? candleAnalysis(tf, candles, liveCandle, context)
+					: simpleAnalysis(
+							tf,
+							candles,
+							liveCandle,
+							systemDecision(parseState(row.state), tf),
+							context,
+						));
 		}
 		// The buttons go with every reply, so they never disappear.
-		await send(reply, KEYBOARD);
+		await send(reply, out.keyboard === "more" ? MORE_KEYBOARD : KEYBOARD);
 		// 👥 The council meets: three members in parallel, the risk rules, then the chief.
 		if (out.council) {
 			const meet = async () => {
 				const now = Date.now();
 				const sets: Partial<Record<AskTf, ReturnType<typeof closedCandles>>> = {};
 				for (const tf of AI_TFS)
-					sets[tf] = closedCandles(await readCandles(tf as Exclude<AskTf, "30m">, 300), now);
+					sets[tf] = closedCandles(await readAny(tf as Exclude<AskTf, "30m">, 300), now);
 				const live = freshQuote(quote, now);
 				const price = live ? live.bid : (sets["5m"]?.at(-1)?.close ?? 0);
 				const context = {
@@ -322,7 +387,7 @@ Deno.serve(async (req) => {
 							modelMs: 10_000,
 							deadlineMs: 11_000,
 						});
-				await send(councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
+				await send(backupHead + councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
 			};
 			await meet().catch(async () => {
 				await send("⚠️ تعذّر اجتماع المجلس الآن. جرّب بعد قليل.", KEYBOARD).catch(() => undefined);

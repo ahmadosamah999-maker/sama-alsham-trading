@@ -211,3 +211,43 @@ describe("👥 every analysis consults the council", () => {
 		expect(handleCommand("/council", c).reply).toContain("مجلس سما يجتمع");
 	});
 });
+
+describe("⌨️ simple keyboards and 🔒 AI limits", () => {
+	it("keeps six buttons on the main keyboard, and the rest behind «☰ المزيد»", async () => {
+		const { KEYBOARD, MORE_KEYBOARD, BUTTONS } = await import("../../src/server/commands");
+		expect(KEYBOARD.keyboard.flat()).toHaveLength(6);
+		const c = { state: EMPTY_STATE, now: T, quote: null };
+		expect(handleCommand(BUTTONS.more, c)).toMatchObject({ keyboard: "more" });
+		expect(handleCommand(BUTTONS.back, c)).toMatchObject({ keyboard: "main" });
+		expect(MORE_KEYBOARD.keyboard.flat().map((b) => b.text)).toContain(BUTTONS.back);
+		// The label of the older keyboard still works.
+		expect(handleCommand("🔍 التفاصيل الفنية", c)).toMatchObject({ detail: true });
+	});
+
+	it("limits the AI buttons to protect the keys", async () => {
+		const { aiAllowance, AI_PER_HOUR } = await import("../../src/server/commands");
+		const base = { balance: null };
+		const first = handleCommand("/groq", { state: EMPTY_STATE, now: T, quote: null });
+		expect(first.settings.aiAt).toEqual([T]);
+		const st = { ...EMPTY_STATE, settings: first.settings };
+		expect(handleCommand("/council", { state: st, now: T + 5000, quote: null }).reply).toContain(
+			"بعد 15 ثانية",
+		);
+		expect(handleCommand("/gemini", { state: st, now: T + 5000, quote: null }).ai).toBeUndefined();
+		expect(handleCommand("/council", { state: st, now: T + 30_000, quote: null }).council).toBe(
+			true,
+		);
+		const full = {
+			...base,
+			aiAt: Array.from({ length: AI_PER_HOUR }, (_, k) => T - 3_000_000 + k * 60_000),
+		};
+		const no = aiAllowance(full, T);
+		expect(no.ok).toBe(false);
+		expect(no.ok ? "" : no.reply).toContain("يعود بعد 10 دقيقة");
+		// Older than an hour, or in the future: forgotten.
+		expect(aiAllowance({ ...base, aiAt: [T - 3_700_000, T + 1] }, T)).toEqual({
+			ok: true,
+			aiAt: [T],
+		});
+	});
+});

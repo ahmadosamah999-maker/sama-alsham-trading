@@ -1,0 +1,5 @@
+ServerUrl=https://webcgpwpesoqsngnnwwa.supabase.co/functions/v1/sama-trading-signals?ingest=1
+ApiKey=PUT-YOUR-KEY-HERE
+HistoryBars=3000
+HeartbeatSec=15
+UsdPairs=EURUSD,USDJPY

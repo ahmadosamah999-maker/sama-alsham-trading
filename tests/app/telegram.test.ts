@@ -14,7 +14,7 @@ import {
 	signalMessage,
 } from "../../src/app/telegram";
 
-const TOKEN = "123456789:AAH-abcdefghijklmnopqrstuvwxyz0123456";
+const TOKEN = "123456789:TEST-fake-token-for-tests-only-0000";
 const SIG: Signal = {
 	strategy: "trend_pullback",
 	strategyVersion: "1.0.0",

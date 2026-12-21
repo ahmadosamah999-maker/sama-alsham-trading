@@ -26,6 +26,32 @@ export interface UserSettings {
 	readonly lastTf?: AskTf | undefined;
 	/** false: 🧪 practice ideas are still recorded but not sent (/ideas toggles). */
 	readonly ideas?: boolean | undefined;
+	/** When the AI buttons were last used (UTC ms, last hour), to keep the keys from abuse. */
+	readonly aiAt?: ReadonlyArray<number> | undefined;
+}
+
+/** At most this many AI requests (🤖 ✨ 👥) an hour, at least AI_GAP_MS apart. */
+export const AI_PER_HOUR = 20;
+export const AI_GAP_MS = 20_000;
+
+/** The AI requests of the last hour plus this one, or why it must wait. */
+export function aiAllowance(
+	s: UserSettings,
+	now: number,
+): { readonly ok: true; readonly aiAt: number[] } | { readonly ok: false; readonly reply: string } {
+	const recent = (s.aiAt ?? []).filter((t) => t <= now && now - t < 3_600_000);
+	const last = recent.at(-1);
+	if (last !== undefined && now - last < AI_GAP_MS)
+		return {
+			ok: false,
+			reply: `⏳ طلب سابق ما زال قيد التنفيذ. أعد المحاولة بعد ${Math.ceil((AI_GAP_MS - (now - last)) / 1000)} ثانية.`,
+		};
+	if (recent.length >= AI_PER_HOUR)
+		return {
+			ok: false,
+			reply: `⛔️ بلغت ${AI_PER_HOUR} طلباً للذكاء الاصطناعي في ساعة: حماية لمفتاحيك من الاستهلاك. يعود بعد ${Math.ceil((3_600_000 - (now - (recent[0] as number))) / 60_000)} دقيقة. التحليل العادي يعمل دائماً.`,
+		};
+	return { ok: true, aiAt: [...recent, now] };
 }
 
 export interface CommandContext {
@@ -47,6 +73,8 @@ export interface CommandResult {
 	readonly ai?: AiName | undefined;
 	/** Set when the council should meet (done by the caller). */
 	readonly council?: boolean | undefined;
+	/** Which keyboard goes with the reply: the main one unless «☰ المزيد» was tapped. */
+	readonly keyboard?: "main" | "more" | undefined;
 }
 
 /** The buttons that always stay under the chat (Telegram reply keyboard). */
@@ -63,30 +91,35 @@ export const BUTTONS = {
 	why: "🔍 لماذا لا إشارة؟",
 	check: "🧭 افحص صفقتي",
 	status: "🩺 الحالة",
-	detail: "🔍 التفاصيل الفنية",
+	detail: "🔍 التفاصيل",
 	signals: "🎯 الإشارات",
 	market: "📈 حالة السوق",
 	groq: "🤖 Groq",
 	gemini: "✨ Gemini",
 	council: "👥 المجلس",
+	more: "☰ المزيد",
+	back: "↩️ رجوع",
 } as const;
 
+/** Labels of older keyboards, still understood when tapped from an old message. */
+const OLD_LABELS: Readonly<Record<string, string>> = { "🔍 التفاصيل الفنية": "/detail" };
+
+const row = (...keys: Array<keyof typeof BUTTONS>) => keys.map((k) => ({ text: BUTTONS[k] }));
+
+/** The main keyboard: six buttons, everything one needs every day. */
 export const KEYBOARD = {
+	keyboard: [row("5m", "15m", "1h"), row("detail", "council", "more")],
+	resize_keyboard: true,
+	is_persistent: true,
+} as const;
+
+/** «☰ المزيد»: the rest, and a way back. */
+export const MORE_KEYBOARD = {
 	keyboard: [
-		[
-			{ text: BUTTONS["5m"] },
-			{ text: BUTTONS["15m"] },
-			{ text: BUTTONS["1h"] },
-			{ text: BUTTONS["4h"] },
-		],
-		[{ text: BUTTONS.detail }, { text: BUTTONS.signals }, { text: BUTTONS.market }],
-		[
-			{ text: BUTTONS.price },
-			{ text: BUTTONS.calc },
-			{ text: BUTTONS.status },
-			{ text: BUTTONS.check },
-		],
-		[{ text: BUTTONS.groq }, { text: BUTTONS.gemini }, { text: BUTTONS.council }],
+		row("4h", "1d", "day"),
+		row("price", "signals", "status"),
+		row("calc", "check", "groq", "gemini"),
+		row("back"),
 	],
 	resize_keyboard: true,
 	is_persistent: true,
@@ -155,6 +188,7 @@ const spreadNow = (ctx: CommandContext) =>
 export function handleCommand(text: string, ctx: CommandContext): CommandResult {
 	const s = ctx.state.settings;
 	// The buttons send their label as text.
+	text = OLD_LABELS[text.trim()] ?? text;
 	const button = (Object.keys(BUTTONS) as Array<keyof typeof BUTTONS>).find(
 		(k) => BUTTONS[k] === text.trim(),
 	);
@@ -170,6 +204,14 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 	else if (button === "why") text = "/why";
 	else if (button === "check") text = "/check";
 	else if (button === "status") text = "/status";
+	else if (button === "more")
+		return {
+			settings: s,
+			reply: "☰ <b>المزيد</b>: فريمات أكبر، السعر، الإشارات، الحالة، الحاسبة، والمساعدان.",
+			keyboard: "more",
+		};
+	else if (button === "back")
+		return { settings: s, reply: "↩️ القائمة الرئيسية.", keyboard: "main" };
 	else if (button) return { settings: { ...s, lastTf: button }, reply: "", analyze: button };
 	const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
 	const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
@@ -213,18 +255,23 @@ export function handleCommand(text: string, ctx: CommandContext): CommandResult 
 		}
 		case "/signals":
 			return keep(signalsText(ctx.state, ctx.now));
-		case "/council":
+		case "/council": {
+			const allow = aiAllowance(s, ctx.now);
+			if (!allow.ok) return keep(allow.reply);
 			return {
-				settings: s,
+				settings: { ...s, aiAt: allow.aiAt },
 				reply:
 					"⏳ 👥 مجلس سما يجتمع: محلل الاتجاه ومحلل اللحظة ومحلل الاقتصاد ومدير المخاطر، ثم الرئيس… يصلك قراره خلال نصف دقيقة.",
 				council: true,
 			};
+		}
 		case "/groq":
 		case "/gemini": {
 			const ai: AiName = cmd === "/groq" ? "groq" : "gemini";
+			const allow = aiAllowance(s, ctx.now);
+			if (!allow.ok) return keep(allow.reply);
 			return {
-				settings: s,
+				settings: { ...s, aiAt: allow.aiAt },
 				reply: `⏳ ${AI_LABEL[ai]} يقرأ كل الفريمات من 5 دقائق إلى اليوم… يصلك تحليله خلال دقيقة.`,
 				ai,
 			};
@@ -330,7 +377,7 @@ export function feedDownText(since: number, status: FeedStatus | null, now: numb
 		return status.connected
 			? `⚪ <b>MT4 متصل لكن لا تصل أسعار جديدة</b> منذ ${at}\nSamaFeed يعمل. قد يكون الذهب متوقفاً عند وسيطك الآن، أو الرسم ليس رسم الذهب.`
 			: `🔴 <b>MT4 مفتوح لكنه غير متصل بسيرفر الوسيط</b> منذ ${at}\nSamaFeed يعمل وينتظر. اضغط مؤشر الاتصال أسفل يمين MT4 واختر سيرفر الوسيط، أو أعد تسجيل الدخول من File ثم Login.`;
-	return `🔴 <b>MT4 لا يرسل شيئاً</b> منذ ${at}\nالسبب أحد ثلاثة: MT4 مغلق، أو SamaFeed ليس على رسم الذهب، أو زر AutoTrading مطفأ (يجب أن يكون أخضر). لا تحليل ولا إشارات حتى يعود.`;
+	return `🔴 <b>MT4 لا يرسل شيئاً</b> منذ ${at}\nالسبب أحد ثلاثة: MT4 مغلق، أو SamaFeed ليس على رسم الذهب، أو زر AutoTrading مطفأ (يجب أن يكون أخضر).\n📡 أزرار التحليل تعمل من مصدر احتياطي، والإشارات الحية متوقفة حتى يعود MT4.`;
 }
 
 export function feedLine(

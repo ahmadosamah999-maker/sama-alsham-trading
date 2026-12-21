@@ -84,6 +84,7 @@ import {
 import { feedDownText, KEYBOARD, type UserSettings } from "./commands";
 import { MEMBER, MEMBERS, type Member, memberBrief } from "./council";
 import { dayText } from "./day-report";
+import { signalFlags } from "./filters";
 import type { FeedStatus } from "./ingest";
 import {
 	type HeldSignal,
@@ -168,7 +169,7 @@ const MAX_SENT = 1000;
 const DAILY_HOUR_UTC = 6;
 
 export const WELCOME = [
-	"<b>✅ سما الشام 4.0 · محلل الذهب الدائم</b>",
+	"<b>✅ سما الشام 1.0 · محلل الذهب الدائم</b>",
 	"يحلل شموع وسيطك في MT4 لحظة إغلاقها، على 5 دقائق و15 دقيقة وساعة، مع سياق 4 ساعات واليوم.",
 	"الجديد: أنماط الشموع والرسم (تتكوّن / مكتملة) مع سجلها التاريخي، إشارات تجريبية بدرجة A/B/C وأسباب معها وضدها، تحليل سبب كل خسارة، وتنبيه فوري ⚡️ عند الحركات المفاجئة.",
 	"يرسل هنا: كل إشارة ونتيجتها بالتفصيل، وتقرير تحليل عند كل شمعة 15 دقيقة وساعة، وتقريراً صباحياً.",
@@ -179,18 +180,22 @@ export const WELCOME = [
 ].join("\n");
 
 /** Bumped when the keyboard changes, so the new buttons reach the chat once. */
-export const KEYS_KEY = "keys:6";
+/** Prices arrived with a wrong or empty key (said at most once an hour). */
+export const BAD_KEY_TEXT = [
+	"⚠️ <b>وصلت أسعار بمفتاح خاطئ أو فارغ</b>، ورُفضت.",
+	"إن كان هذا جهازك: افتح خصائص SamaFeed ثم Inputs، واضغط Load واختر <code>sama.set</code>.",
+	"إن لم يكن جهازك: اطلب تغيير المفتاح، فقد يكون أحد آخر يحاول الإرسال.",
+].join("\n");
+
+export const KEYS_KEY = "keys:7";
 
 export const KEYS_TEXT = [
-	"⌨️ <b>الأزرار الجديدة أسفل المحادثة</b>",
-	"🕯 5 د · 15 د · ساعة · 4 ساعات: تحليل مبسط: الاتجاه، القوة، السيطرة، المستويات، القرار وسببه، والسيناريوهان.",
-	"🔍 «التفاصيل الفنية»: المؤشرات وقيمها لآخر فريم طلبته.",
-	"🎯 «الإشارات»: إشارات اليوم ونتائجها، والموقوفة وسببها.",
-	"📈 «حالة السوق»: تحليل اليوم كله.",
-	"💰 السعر · 🧮 الحاسبة · 🩺 الحالة (هل MT4 متصل) · 🧭 افحص صفقتي",
-	"🤖 Groq · ✨ Gemini: مساعدا ذكاء اصطناعي يكتبان تحليلاً لكل الفريمات (رأي غير مختبر).",
-	"👥 المجلس: أربعة أعضاء يرى كل منهم جزءاً مختلفاً من السوق، ومدير مخاطر يعترض، والرئيس يكتب القرار.",
-	"🟢 = صعود أو شراء · 🔴 = هبوط أو بيع · ⚪ = محايد أو انتظار",
+	"⌨️ <b>أزرار أبسط</b>",
+	"🕯 5 د · 15 د · ساعة: الخلاصة والقرار في شاشة واحدة.",
+	"🔍 التفاصيل: المؤشرات والمستويات والسيناريوهات لآخر فريم.",
+	"👥 المجلس: رأي ثلاثة محللين ومدير المخاطر والقرار.",
+	"☰ المزيد: 4 ساعات، يوم، السعر، الإشارات، الحالة، الحاسبة، والمساعدان.",
+	"الإشارات تصلك وحدها كما هي، ولم يتغير فيها شيء.",
 ].join("\n");
 
 export interface DecisionView {
@@ -266,6 +271,9 @@ export function parseSettings(raw: unknown): UserSettings {
 		balance: typeof s["balance"] === "string" ? s["balance"] : null,
 		...(lastTf ? { lastTf } : {}),
 		...(s["ideas"] === false ? { ideas: false } : {}),
+		...(Array.isArray(s["aiAt"])
+			? { aiAt: s["aiAt"].filter((t): t is number => typeof t === "number").slice(-50) }
+			: {}),
 	};
 }
 
@@ -724,9 +732,13 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				spread: 2 * costs.slippage,
 				...(deps.liveTiers ? { live: deps.liveTiers } : {}),
 			});
+			// Marks only (measured on the board); they change nothing about sending.
+			const flags = signalFlags(sig, { votes: aiVotes, spread: 2 * costs.slippage, now });
+			const mark = (e: JournalEntry) =>
+				e.id === entryId(sig) && e.flags === undefined ? { ...e, flags } : e;
 			if (why) {
 				shadow = addSignal(shadow, { ...sig }, now, costs).map((e) =>
-					e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e,
+					mark(e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e),
 				);
 				held.push({
 					at: sig.issuedAt + 1,
@@ -738,7 +750,7 @@ export async function runOnce(input: BotState, deps: RunDeps): Promise<RunResult
 				});
 				return void log.push(`${tag} held back: ${why}`);
 			}
-			journal = addSignal(journal, sig, now, costs);
+			journal = addSignal(journal, sig, now, costs).map(mark);
 			log.push(`${tag} signal`);
 			if (sig.tier !== "green")
 				decisions[tf] = {

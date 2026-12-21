@@ -179,17 +179,17 @@ function bollinger(closes, period = 20, multiplier = 2) {
   for (let i = period - 1; i < n; i++) {
     let sum = 0;
     for (let j = i - period + 1; j <= i; j++) sum += at(closes, j);
-    const mean = sum / period;
+    const mean2 = sum / period;
     let sq = 0;
     for (let j = i - period + 1; j <= i; j++) {
-      const d = at(closes, j) - mean;
+      const d = at(closes, j) - mean2;
       sq += d * d;
     }
     const dev = Math.sqrt(sq / period) * multiplier;
-    middle[i] = mean;
-    upper[i] = mean + dev;
-    lower[i] = mean - dev;
-    width[i] = mean === 0 ? null : 2 * dev / mean;
+    middle[i] = mean2;
+    upper[i] = mean2 + dev;
+    lower[i] = mean2 - dev;
+    width[i] = mean2 === 0 ? null : 2 * dev / mean2;
   }
   return { middle, upper, lower, width };
 }
@@ -232,13 +232,13 @@ function dirOf(today, range2) {
   const n = xs.length;
   const mx = (n - 1) / 2;
   const my = xs.reduce((s, c) => s + c.close, 0) / n;
-  let num = 0;
+  let num2 = 0;
   let den = 0;
   xs.forEach((c, k) => {
-    num += (k - mx) * (c.close - my);
+    num2 += (k - mx) * (c.close - my);
     den += (k - mx) ** 2;
   });
-  const move = num / den * (n - 1);
+  const move = num2 / den * (n - 1);
   return move > 0.2 * range2 ? "up" : move < -0.2 * range2 ? "down" : "flat";
 }
 function reading(tf, all, dayStart, range2) {
@@ -324,9 +324,9 @@ function dayReport(x) {
   const resistances = levels.filter((p) => p > price + near).slice(0, 3);
   const supports = levels.filter((p) => p < price - near).reverse().slice(0, 3);
   const changePct = (price / first.open - 1) * 100;
-  const big = readings.filter((r2) => r2.tf === "30m" || r2.tf === "1h");
-  const downs = big.filter((r2) => r2.dir === "down").length;
-  const ups = big.filter((r2) => r2.dir === "up").length;
+  const big = readings.filter((r3) => r3.tf === "30m" || r3.tf === "1h");
+  const downs = big.filter((r3) => r3.dir === "down").length;
+  const ups = big.filter((r3) => r3.dir === "up").length;
   const bias = price < first.open && downs >= 1 && ups === 0 ? "down" : price > first.open && ups >= 1 && downs === 0 ? "up" : "flat";
   return {
     at: last.closeTime,
@@ -348,14 +348,14 @@ function dayReport(x) {
 function goldenAt(day, today5) {
   const c = today5.at(-1);
   const p = today5.at(-2);
-  const a = day.readings.find((r2) => r2.tf === "5m")?.atr;
+  const a = day.readings.find((r3) => r3.tf === "5m")?.atr;
   if (!c || !p || a == null || !(a > 0)) return null;
   const range2 = c.high - c.low;
   const body2 = Math.abs(c.close - c.open);
   const before = today5.slice(0, -1);
   const prevHigh = Math.max(...before.map((x) => x.high));
   const prevLow = Math.min(...before.map((x) => x.low));
-  const bigBias = (d) => day.readings.filter((r2) => (r2.tf === "30m" || r2.tf === "1h") && r2.dir === d).length >= 1;
+  const bigBias = (d) => day.readings.filter((r3) => (r3.tf === "30m" || r3.tf === "1h") && r3.dir === d).length >= 1;
   if (range2 >= 0.8 * a && Math.abs(c.high - prevHigh) <= 0.3 * a && c.close < prevHigh && c.high - Math.max(c.open, c.close) >= 0.5 * range2 && c.close < c.open)
     return {
       side: "short",
@@ -637,8 +637,8 @@ function swingLevels(pivots, atrValue, now, opts = {}) {
   })).filter((l) => l.strength >= minStrength).sort((a, b) => a.price - b.price);
 }
 function previousDayLevels(daily, now) {
-  const closed = daily.filter((c) => c.closeTime < now);
-  const d = closed.at(-1);
+  const closed2 = daily.filter((c) => c.closeTime < now);
+  const d = closed2.at(-1);
   if (!d) return [];
   return [
     { price: d.high, strength: 0.8, touches: 1, source: "prev_day_high" },
@@ -1145,6 +1145,114 @@ function closedCandles(candles, serverNowMs) {
   return candles.filter((c) => c.closeTime < serverNowMs);
 }
 
+// src/data/backup.ts
+var BACKUP_SYMBOL = "GC=F";
+var YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/";
+var PLAN = {
+  "5m": { interval: "5m", range: "5d" },
+  "15m": { interval: "15m", range: "1mo" },
+  "1h": { interval: "60m", range: "3mo" },
+  "4h": { interval: "60m", range: "6mo" },
+  "1d": { interval: "1d", range: "2y" }
+};
+var isBackupTf = (tf) => Object.hasOwn(PLAN, tf);
+var backupUrl = (tf) => {
+  const p = PLAN[tf];
+  return `${YAHOO}${encodeURIComponent(BACKUP_SYMBOL)}?interval=${p.interval}&range=${p.range}`;
+};
+var num = (x) => typeof x === "number" && Number.isFinite(x) ? x : null;
+function parseYahooChart(body2, step) {
+  const r3 = body2?.chart?.result?.[0];
+  const ts = r3?.timestamp ?? [];
+  const q = r3?.indicators?.quote?.[0] ?? {};
+  const out = [];
+  for (let k = 0; k < ts.length; k++) {
+    const t = num(ts[k]);
+    const open = num(q["open"]?.[k]);
+    const high = num(q["high"]?.[k]);
+    const low = num(q["low"]?.[k]);
+    const close = num(q["close"]?.[k]);
+    if (t === null || open === null || high === null || low === null || close === null) continue;
+    const openTime = t * 1e3;
+    if (out.length && out.at(-1).openTime >= openTime) continue;
+    out.push({
+      openTime,
+      closeTime: openTime + step - 1,
+      open,
+      high,
+      low,
+      close,
+      volume: num(q["volume"]?.[k]) ?? 0
+    });
+  }
+  return out;
+}
+function to4h(c1h, phase) {
+  const step = INTERVALS["4h"];
+  const out = [];
+  for (const c of c1h) {
+    const start = c.openTime - ((c.openTime - phase) % step + step) % step;
+    const cur = out.at(-1);
+    if (cur && cur.openTime === start)
+      out[out.length - 1] = {
+        ...cur,
+        high: Math.max(cur.high, c.high),
+        low: Math.min(cur.low, c.low),
+        close: c.close,
+        volume: cur.volume + c.volume
+      };
+    else out.push({ ...c, openTime: start, closeTime: start + step - 1 });
+  }
+  return out;
+}
+function measureGap(broker, futures) {
+  const byTime = new Map(futures.map((c) => [c.openTime, c.close]));
+  const gaps = [];
+  for (let k = broker.length - 1; k >= 0 && gaps.length < 24; k--) {
+    const b = broker[k];
+    const f2 = byTime.get(b.openTime);
+    if (f2 !== void 0) gaps.push(b.close - f2);
+  }
+  if (!gaps.length) return null;
+  gaps.sort((x, y) => x - y);
+  const mid = gaps.length >> 1;
+  return gaps.length % 2 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+}
+var shift = (cs, gap) => cs.map((c) => ({
+  ...c,
+  open: c.open + gap,
+  high: c.high + gap,
+  low: c.low + gap,
+  close: c.close + gap
+}));
+function fillFrom(broker, backup) {
+  const last = broker.at(-1)?.openTime ?? Number.NEGATIVE_INFINITY;
+  return [...broker, ...backup.filter((c) => c.openTime > last)];
+}
+async function fetchBackup(fetchFn, tf, phase4h) {
+  try {
+    const res = await fetchFn(backupUrl(tf), { signal: AbortSignal.timeout(8e3) });
+    if (!res.ok) return null;
+    const step = tf === "4h" ? INTERVALS["1h"] : INTERVALS[tf];
+    const cs = parseYahooChart(await res.json(), step);
+    const out = tf === "4h" ? to4h(cs, phase4h) : cs;
+    return out.length ? out : null;
+  } catch {
+    return null;
+  }
+}
+function backupNote(since, gap, now) {
+  const mins = Math.max(0, Math.round((now - since) / 6e4));
+  const ago2 = mins < 60 ? `${mins} \u062F\u0642\u064A\u0642\u0629` : `${Math.floor(mins / 60)} \u0633\u0627\u0639\u0629 \u0648${mins % 60} \u062F\u0642\u064A\u0642\u0629`;
+  const adj = gap === null ? "\u063A\u064A\u0631 \u0645\u0639\u062F\u0651\u0644\u0629 (\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 \u0645\u0634\u062A\u0631\u0643\u0629 \u0644\u0642\u064A\u0627\u0633 \u0627\u0644\u0641\u0631\u0642)" : `\u0645\u0639\u062F\u0651\u0644\u0629 \u0628\u0641\u0631\u0642 ${gap >= 0 ? "+" : ""}${gap.toFixed(2)}$ \u0644\u062A\u0642\u0627\u0631\u0628 \u0633\u0639\u0631 \u0648\u0633\u064A\u0637\u0643`;
+  return [
+    `\u26A0\uFE0F <b>\u0645\u0635\u062F\u0631 \u0627\u062D\u062A\u064A\u0627\u0637\u064A</b>: MT4 \u0645\u062A\u0648\u0642\u0641 \u0645\u0646\u0630 ${ago2}.`,
+    `\u0627\u0644\u0634\u0645\u0648\u0639 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0645\u0646 \u0639\u0642\u0648\u062F \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u0622\u062C\u0644\u0629 (COMEX)\u060C ${adj}.`,
+    "<i>\u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637: \u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u064A\u0629 \u062D\u062A\u0649 \u064A\u0639\u0648\u062F MT4.</i>",
+    ""
+  ].join("\n");
+}
+
 // src/data/source.ts
 import { z as z2 } from "npm:zod@4.6.7";
 
@@ -1186,8 +1294,8 @@ var BrokerDataError = class extends Error {
 function rowsToCandles(rows, interval) {
   const step = INTERVALS[interval];
   const byTime = /* @__PURE__ */ new Map();
-  for (const r2 of rows) {
-    const p = row.safeParse(r2);
+  for (const r3 of rows) {
+    const p = row.safeParse(r3);
     if (!p.success) throw new BrokerDataError("Unexpected broker candle");
     const [t, open, high, low, close, volume] = p.data;
     byTime.set(t, { openTime: t, closeTime: t + step - 1, open, high, low, close, volume });
@@ -1288,10 +1396,10 @@ function candlePatternsAt(candles, atr2, i) {
       add("engulfing", "short", "completed", Math.max(c.high, p.high), "\u0627\u0628\u062A\u0644\u0627\u0639 \u0628\u064A\u0639\u064A");
   }
   if (big) {
-    const r2 = range(c);
-    if (lowerWick(c) >= 2 / 3 * r2 && lowerWick(c) >= 2 * body(c))
+    const r3 = range(c);
+    if (lowerWick(c) >= 2 / 3 * r3 && lowerWick(c) >= 2 * body(c))
       add("pin_bar", "long", "completed", c.low, "\u0645\u0637\u0631\u0642\u0629 (\u0631\u0641\u0636 \u0644\u0644\u0623\u0633\u0641\u0644)");
-    else if (upperWick(c) >= 2 / 3 * r2 && upperWick(c) >= 2 * body(c))
+    else if (upperWick(c) >= 2 / 3 * r3 && upperWick(c) >= 2 * body(c))
       add("pin_bar", "short", "completed", c.high, "\u0634\u0647\u0627\u0628 (\u0631\u0641\u0636 \u0644\u0644\u0623\u0639\u0644\u0649)");
   }
   const q = candles[i - 2];
@@ -1393,7 +1501,7 @@ function resolveSignal(candles, signal, costs, maxBars) {
       exitPrice = long ? bar2.close - costs.slippage : bar2.close + costs.slippage;
     }
     if (outcome !== null) {
-      const r2 = Number(
+      const r3 = Number(
         resultInR({
           side: signal.side,
           entry: String(entryPrice),
@@ -1413,7 +1521,7 @@ function resolveSignal(candles, signal, costs, maxBars) {
           exitTime: bar2.closeTime,
           exitPrice,
           outcome,
-          r: r2
+          r: r3
         }
       };
     }
@@ -1822,7 +1930,7 @@ function patternStats(candles, stepMs, costs, maxBars) {
   }
   const out = /* @__PURE__ */ new Map();
   for (const [key, { label, rs }] of results) {
-    const wins = rs.filter((r2) => r2 > 0).length;
+    const wins = rs.filter((r3) => r3 > 0).length;
     out.set(key, {
       key,
       label,
@@ -1830,7 +1938,7 @@ function patternStats(candles, stepMs, costs, maxBars) {
       wins,
       winRate: wins / rs.length,
       winRateCI: wilson(wins, rs.length),
-      expectancyR: rs.reduce((s, r2) => s + r2, 0) / rs.length
+      expectancyR: rs.reduce((s, r3) => s + r3, 0) / rs.length
     });
   }
   return out;
@@ -1899,11 +2007,12 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
   const c = candles[n - 1];
   if (!c || n < 60) return `\u0644\u0627 \u062A\u0648\u062C\u062F \u0634\u0645\u0648\u0639 ${ASK_TF_AR[tf]} \u0643\u0627\u0641\u064A\u0629 \u0628\u0639\u062F \u0644\u0644\u062A\u062D\u0644\u064A\u0644.`;
   const closes = candles.map((x) => x.close);
+  const market = readMarket(candles);
   const series = seriesOf(candles);
   const a = series.atr[n - 1];
   const e21 = series.e21[n - 1];
   const e50 = series.e50[n - 1];
-  const r2 = rsi(closes, 14)[n - 1] ?? null;
+  const r3 = rsi(closes, 14)[n - 1] ?? null;
   const hist = macd(closes).histogram[n - 1] ?? null;
   const adx = dmi(candles, 14, 14).adx[n - 1] ?? null;
   const bb = bollinger(closes, 20, 2);
@@ -1953,7 +2062,7 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
     "",
     "\u{1F4C8} <b>\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A</b>",
     `\u0627\u0644\u0627\u062A\u062C\u0627\u0647 ${esc(trend)}`,
-    ...r2 === null ? [] : [`RSI ${r2.toFixed(0)}${r2 >= 70 ? " (\u062A\u0634\u0628\u0639 \u0634\u0631\u0627\u0621)" : r2 <= 30 ? " (\u062A\u0634\u0628\u0639 \u0628\u064A\u0639)" : ""}`],
+    ...r3 === null ? [] : [`RSI ${r3.toFixed(0)}${r3 >= 70 ? " (\u062A\u0634\u0628\u0639 \u0634\u0631\u0627\u0621)" : r3 <= 30 ? " (\u062A\u0634\u0628\u0639 \u0628\u064A\u0639)" : ""}`],
     ...hist === null ? [] : [`MACD ${hist > 0 ? "\u{1F7E2} \u0632\u062E\u0645 \u0635\u0627\u0639\u062F" : "\u{1F534} \u0632\u062E\u0645 \u0647\u0627\u0628\u0637"}`],
     ...adx === null ? [] : [`ADX ${adx.toFixed(0)}: ${adx >= 25 ? "\u0627\u062A\u062C\u0627\u0647 \u0642\u0648\u064A" : "\u0627\u062A\u062C\u0627\u0647 \u0636\u0639\u064A\u0641"}`],
     ...bbText ? [`Bollinger: ${bbText}`] : [],
@@ -1967,8 +2076,24 @@ function candleAnalysis(tf, candles, live = {}, context = {}) {
     `\u{1F7E9} \u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${lowBelow ? p2(lowBelow.price) : "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649 (\u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629)"}`,
     `\u0642\u0645\u0629 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u0633\u0627\u0628\u0642\u0629 ${p2(candles[n - 2].high)} \xB7 \u0642\u0627\u0639\u0647\u0627 ${p2(candles[n - 2].low)}`,
     "",
-    `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict2)}`
+    `\u{1F4A1} <b>\u0627\u0644\u062E\u0644\u0627\u0635\u0629:</b> ${esc(verdict2)}`,
+    ...market ? ["", "\u{1F500} <b>\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646</b>", ...scenarioLines(market)] : []
   ].join("\n");
+}
+function scenarioLines(m) {
+  const R = m.resistance;
+  const S = m.support;
+  const lv = (x, word) => x === null ? `${word} \u062C\u062F\u064A\u062F\u0629 (\u0644\u0627 \u0645\u0633\u062A\u0648\u0649 \u0623\u0642\u0631\u0628)` : p2(x);
+  return m.dir === "down" ? [
+    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0627\u0644\u0647\u0628\u0648\u0637 \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`,
+    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`
+  ] : m.dir === "up" ? [
+    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0627\u0644\u0635\u0639\u0648\u062F \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
+    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
+  ] : [
+    `1\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0639\u0644\u0649</b>: \u0625\u063A\u0644\u0627\u0642 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0635\u0639\u0648\u062F. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
+    `2\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0633\u0641\u0644</b>: \u0625\u063A\u0644\u0627\u0642 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0647\u0628\u0648\u0637. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
+  ];
 }
 function readMarket(candles) {
   const n = candles.length;
@@ -1979,7 +2104,7 @@ function readMarket(candles) {
   const a = series.atr[n - 1];
   const e21 = series.e21[n - 1];
   const e50 = series.e50[n - 1];
-  const r2 = rsi(closes, 14)[n - 1] ?? null;
+  const r3 = rsi(closes, 14)[n - 1] ?? null;
   const hist = macd(closes).histogram[n - 1] ?? null;
   const d = dmi(candles, 14, 14);
   const adx = d.adx[n - 1] ?? null;
@@ -2002,8 +2127,8 @@ function readMarket(candles) {
     "\u0627\u0644\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0642\u0635\u064A\u0631 \u0641\u0648\u0642 \u0627\u0644\u0637\u0648\u064A\u0644 (21 \u0641\u0648\u0642 50)",
     "\u0627\u0644\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0642\u0635\u064A\u0631 \u062A\u062D\u062A \u0627\u0644\u0637\u0648\u064A\u0644 (21 \u062A\u062D\u062A 50)"
   );
-  if (r2 !== null)
-    vote(r2 > 55 ? "up" : r2 < 45 ? "down" : "flat", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0635\u0639\u0648\u062F", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0647\u0628\u0648\u0637");
+  if (r3 !== null)
+    vote(r3 > 55 ? "up" : r3 < 45 ? "down" : "flat", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0635\u0639\u0648\u062F", "RSI \u064A\u0645\u064A\u0644 \u0644\u0644\u0647\u0628\u0648\u0637");
   if (hist !== null)
     vote(hist > 0 ? "up" : hist < 0 ? "down" : "flat", "MACD \u0632\u062E\u0645\u0647 \u0635\u0627\u0639\u062F", "MACD \u0632\u062E\u0645\u0647 \u0647\u0627\u0628\u0637");
   if (pdi !== null && mdi !== null)
@@ -2073,7 +2198,6 @@ function simpleAnalysis(tf, candles, live = {}, system = {}, context = {}) {
   const step = c.closeTime + 1 - c.openTime;
   const nextClose = c.closeTime + 1 + step;
   const weak = m.strength === "\u0636\u0639\u064A\u0641";
-  const trend = m.dir === "flat" ? "\u26AA \u0639\u0631\u0636\u064A: \u0627\u0644\u0633\u0639\u0631 \u0628\u064A\u0646 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0627\u062A\u060C \u0628\u0644\u0627 \u0627\u062A\u062C\u0627\u0647 \u0648\u0627\u0636\u062D." : `${DIR_AR[m.dir]}${weak ? " \u0645\u0628\u062F\u0626\u064A\u0627\u064B" : ""}.`;
   const sig = system.signal;
   const decision = sig ? `${sig.side === "long" ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} (\u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0645)` : "\u23F3 \u0627\u0646\u062A\u0638\u0627\u0631";
   const chase = chaseWarning(candles, m.atr);
@@ -2090,48 +2214,16 @@ function simpleAnalysis(tf, candles, live = {}, system = {}, context = {}) {
     if (system.reason) why.push(`\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0646\u0638\u0627\u0645: ${system.reason}`);
     if (!why.length) why.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0641\u0631\u0635\u0629 \u062A\u0633\u062A\u0648\u0641\u064A \u0634\u0631\u0648\u0637 \u0627\u0644\u0646\u0638\u0627\u0645 \u0627\u0644\u0622\u0646.");
   }
-  const R = m.resistance;
-  const S = m.support;
-  const lv = (x, word) => x === null ? `${word} \u062C\u062F\u064A\u062F\u0629 (\u0644\u0627 \u0645\u0633\u062A\u0648\u0649 \u0623\u0642\u0631\u0628)` : p2(x);
-  const scenarios = m.dir === "down" ? [
-    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0627\u0644\u0647\u0628\u0648\u0637 \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`,
-    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`
-  ] : m.dir === "up" ? [
-    `1\uFE0F\u20E3 <b>\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0627\u0644\u0635\u0639\u0648\u062F</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}\u060C \u0641\u0627\u0644\u0635\u0639\u0648\u062F \u0645\u0631\u062C\u0651\u062D \u0623\u0646 \u064A\u0633\u062A\u0645\u0631. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0623\u063A\u0644\u0642 \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
-    `2\uFE0F\u20E3 <b>\u0627\u0646\u0639\u0643\u0627\u0633 \u0644\u0644\u0647\u0628\u0648\u0637</b>: \u0625\u0630\u0627 \u0623\u063A\u0644\u0642\u062A \u0634\u0645\u0639\u0629 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}\u060C \u0641\u0642\u062F \u064A\u0646\u0639\u0643\u0633 \u0627\u0644\u0627\u062A\u062C\u0627\u0647. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
-  ] : [
-    `1\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0639\u0644\u0649</b>: \u0625\u063A\u0644\u0627\u0642 \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0635\u0639\u0648\u062F. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")}.`,
-    `2\uFE0F\u20E3 <b>\u0643\u0633\u0631 \u0644\u0644\u0623\u0633\u0641\u0644</b>: \u0625\u063A\u0644\u0627\u0642 \u062A\u062D\u062A ${lv(S, "\u0642\u064A\u0639\u0627\u0646")} \u064A\u0641\u062A\u062D \u0627\u0644\u0637\u0631\u064A\u0642 \u0644\u0644\u0647\u0628\u0648\u0637. \u064A\u064F\u0644\u063A\u0649 \u0625\u0630\u0627 \u0639\u0627\u062F \u0641\u0648\u0642 ${lv(R, "\u0642\u0645\u0645")}.`
-  ];
-  const dist = (x) => x === null ? "" : ` (\u0639\u0644\u0649 \u0628\u064F\u0639\u062F ${p2(Math.abs(x - price))}$\u060C ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
-  const v = m.votes;
   return [
     ...summaryBox(tf, candles, price, context),
-    `\u{1F947} <b>\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0647\u0628 GOLD</b> \xB7 \u23F1 ${ASK_TF_AR[tf]}`,
+    `\u{1F4B0} <code>${p2(price)}</code> \xB7 ${esc(clock(at2))} \xB7 ${DIR_AR[m.dir]}${weak ? " \u0636\u0639\u064A\u0641" : ""}`,
+    `\u{1F916} <b>\u0627\u0644\u0642\u0631\u0627\u0631: ${decision}</b>`,
+    ...sig ? [`\u{1F4CC} \u0627\u0644\u0648\u0642\u0641 ${p2(sig.stop)}: \u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0635\u0641\u0642\u0629 \u0641\u064A \u0631\u0633\u0627\u0644\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629.`] : [`\u{1F4CC} ${esc(why[0])}`],
+    ...chase ? [chase] : [],
+    ...big ? [big] : [],
+    ...drivers,
     "",
-    `\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 ${oc ? "\u0627\u0644\u0622\u0646" : "\u0639\u0646\u062F \u0627\u0644\u0625\u063A\u0644\u0627\u0642"}: <code>${p2(price)}</code> \xB7 ${esc(clock(at2))}`,
-    `\u{1F4CA} \u0627\u0644\u0627\u062A\u062C\u0627\u0647: ${trend}`,
-    `\u{1F4C9} \u0627\u0644\u0642\u0648\u0629: ${m.strength ?? "\u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0628\u0629 \u0628\u0639\u062F"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
-    `\u2696\uFE0F \u0627\u0644\u0633\u064A\u0637\u0631\u0629: ${m.control.side === "up" ? "\u{1F7E2}" : m.control.side === "down" ? "\u{1F534}" : "\u26AA"} ${m.control.text}`,
-    ...big || drivers.length ? ["", ...big ? [big] : [], ...drivers] : [],
-    ...chase ? ["", chase] : [],
-    "",
-    "\u{1F3AF} <b>\u0623\u0647\u0645 \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A</b>",
-    `\u2022 \u0627\u0644\u0645\u0642\u0627\u0648\u0645\u0629: ${R === null ? "\u0644\u0627 \u0642\u0645\u0629 \u0623\u0639\u0644\u0649\u060C \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u0645\u0645 \u062C\u062F\u064A\u062F\u0629" : p2(R)}${dist(R)}`,
-    `\u2022 \u0627\u0644\u062F\u0639\u0645: ${S === null ? "\u0644\u0627 \u0642\u0627\u0639 \u0623\u062F\u0646\u0649\u060C \u0627\u0644\u0633\u0639\u0631 \u0639\u0646\u062F \u0642\u064A\u0639\u0627\u0646 \u062C\u062F\u064A\u062F\u0629" : p2(S)}${dist(S)}`,
-    "",
-    `\u{1F50D} <b>\u0644\u0645\u0627\u0630\u0627\u061F</b> ${m.agreement}: ${v.up} \u0635\u0627\u0639\u062F\u0629 \xB7 ${v.down} \u0647\u0627\u0628\u0637\u0629 \xB7 ${v.flat} \u0645\u062D\u0627\u064A\u062F\u0629 \u0645\u0646 ${v.total} \u0645\u0624\u0634\u0631\u0627\u062A`,
-    ...m.reasons.map((x) => `\u2022 ${esc(x)}`),
-    "<i>\u0639\u062F\u062F \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0627\u0644\u0645\u062A\u0641\u0642\u0629 \u0648\u062D\u062F\u0647 \u0644\u0627 \u064A\u0643\u0641\u064A \u062F\u0644\u064A\u0644\u0627\u064B \u0639\u0644\u0649 \u0635\u0641\u0642\u0629.</i>",
-    "",
-    `\u{1F916} <b>\u0642\u0631\u0627\u0631 \u0627\u0644\u0646\u0638\u0627\u0645: ${decision}</b>`,
-    ...sig ? [`\u{1F4CC} \u0627\u0644\u0648\u0642\u0641 ${p2(sig.stop)}: \u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0635\u0641\u0642\u0629 \u0641\u064A \u0631\u0633\u0627\u0644\u0629 \u0627\u0644\u0625\u0634\u0627\u0631\u0629.`] : why.map((x, k) => `${k === 0 ? "\u{1F4CC} \u0627\u0644\u0633\u0628\u0628: " : "\u2022 "}${esc(x)}`),
-    "",
-    "\u{1F500} <b>\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646</b>",
-    ...scenarios,
-    "",
-    oc ? `\u23F3 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0645\u0641\u062A\u0648\u062D\u0629: \u062D\u0631\u0643\u062A\u0647\u0627 \u063A\u064A\u0631 \u0645\u0624\u0643\u062F\u0629. \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642\u0647\u0627 ${esc(clock(nextClose))}.` : `\u23F3 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 ${esc(clock(nextClose))}.`,
-    "<i>\u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A: \u0632\u0631 \xAB\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629\xBB. \u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629.</i>"
+    `\u23F3 \u0635\u0627\u0644\u062D \u062D\u062A\u0649 ${esc(clock(nextClose))} \xB7 <i>\u062A\u062D\u0644\u064A\u0644 \u0641\u0642\u0637\u060C \u0644\u064A\u0633 \u062A\u0648\u0635\u064A\u0629. \u0644\u0644\u0645\u0632\u064A\u062F: \xAB\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644\xBB.</i>`
   ].join("\n");
 }
 function bigPictureLine(daily, price) {
@@ -2522,7 +2614,7 @@ function memberRecord(votes, m) {
   const done = votes.filter((v) => v.ai === m && typeof v.hit === "boolean");
   return { n: done.length, p: done.length ? done.filter((v) => v.hit).length / done.length : 0.5 };
 }
-var recordText = (r2) => r2.n < 30 ? `\u0633\u062C\u0644 \u0642\u0644\u064A\u0644 (${r2.n} \u0631\u0623\u064A\u0627\u064B)` : `\u0623\u0635\u0627\u0628 ${Math.round(r2.p * 100)}% \u0645\u0646 ${r2.n} \u0631\u0623\u064A\u0627\u064B`;
+var recordText = (r3) => r3.n < 30 ? `\u0633\u062C\u0644 \u0642\u0644\u064A\u0644 (${r3.n} \u0631\u0623\u064A\u0627\u064B)` : `\u0623\u0635\u0627\u0628 ${Math.round(r3.p * 100)}% \u0645\u0646 ${r3.n} \u0631\u0623\u064A\u0627\u064B`;
 var CHIEF_RULES = [
   "\u0623\u0646\u062A \u0631\u0626\u064A\u0633 \u0641\u0631\u064A\u0642 \u062A\u062F\u0627\u0648\u0644 \u0627\u0644\u0630\u0647\u0628. \u0623\u0645\u0627\u0645\u0643 \u0622\u0631\u0627\u0621 \u062B\u0644\u0627\u062B\u0629 \u0645\u062D\u0644\u0644\u064A\u0646 \u064A\u0631\u0649 \u0643\u0644 \u0645\u0646\u0647\u0645 \u062C\u0632\u0621\u0627\u064B \u0645\u062E\u062A\u0644\u0641\u0627\u064B \u0645\u0646 \u0627\u0644\u0633\u0648\u0642\u060C \u0648\u062D\u0643\u0645 \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u060C \u0648\u0633\u062C\u0644 \u0623\u062F\u0627\u0621 \u0643\u0644 \u0645\u062D\u0644\u0644.",
   "\u0625\u0630\u0627 \u0627\u0639\u062A\u0631\u0636 \u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631 \u0641\u0627\u0644\u0642\u0631\u0627\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u0645\u0647\u0645\u0627 \u0642\u0627\u0644 \u0627\u0644\u0645\u062D\u0644\u0644\u0648\u0646.",
@@ -2620,7 +2712,7 @@ function storyOf(d) {
   return `${first}\u060C \u0648\u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0622\u0646 ${d.price >= d.open ? "\u0641\u0648\u0642" : "\u062A\u062D\u062A"} \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D.`;
 }
 function adviceOf(d) {
-  const r15 = d.readings.find((r2) => r2.tf === "15m");
+  const r15 = d.readings.find((r3) => r3.tf === "15m");
   const zone = (xs) => xs.length >= 2 ? `${p22(Math.min(xs[0], xs[1]))}\u2013${p22(Math.max(xs[0], xs[1]))}` : xs[0] !== void 0 ? p22(xs[0]) : "";
   let advice;
   if (d.bias === "down")
@@ -2629,8 +2721,8 @@ function adviceOf(d) {
     advice = `\u0627\u0644\u064A\u0648\u0645 \u0635\u0627\u0639\u062F: \u0644\u0627 \u0628\u064A\u0639.${d.supports.length ? ` \u0634\u0631\u0627\u0621 \u0639\u0646\u062F \u062A\u0631\u0627\u062C\u0639 \u0625\u0644\u0649 ${zone(d.supports)}.` : ""}`;
   else {
     const s = d.supports[0];
-    const r2 = d.resistances[0];
-    advice = s !== void 0 && r2 !== void 0 ? `\u0645\u062A\u0630\u0628\u0630\u0628 \u0628\u064A\u0646 ${p22(s)} \u0648${p22(r2)}: \u0627\u0646\u062A\u0638\u0631 \u0625\u063A\u0644\u0627\u0642 \u0634\u0645\u0639\u0629 15 \u062F\u0642\u064A\u0642\u0629 \u062E\u0627\u0631\u062C \u0623\u062D\u062F\u0647\u0645\u0627.` : "\u0645\u062A\u0630\u0628\u0630\u0628: \u0627\u0646\u062A\u0638\u0631 \u0627\u062A\u062C\u0627\u0647\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B.";
+    const r3 = d.resistances[0];
+    advice = s !== void 0 && r3 !== void 0 ? `\u0645\u062A\u0630\u0628\u0630\u0628 \u0628\u064A\u0646 ${p22(s)} \u0648${p22(r3)}: \u0627\u0646\u062A\u0638\u0631 \u0625\u063A\u0644\u0627\u0642 \u0634\u0645\u0639\u0629 15 \u062F\u0642\u064A\u0642\u0629 \u062E\u0627\u0631\u062C \u0623\u062D\u062F\u0647\u0645\u0627.` : "\u0645\u062A\u0630\u0628\u0630\u0628: \u0627\u0646\u062A\u0638\u0631 \u0627\u062A\u062C\u0627\u0647\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B.";
   }
   let warn = null;
   if (d.bias === "down" && d.position <= 0.2)
@@ -2645,14 +2737,14 @@ function adviceOf(d) {
 }
 function indicatorLines(d) {
   const rs = d.readings;
-  const by = (tf) => rs.find((r2) => r2.tf === tf);
-  const list = (f2) => rs.filter(f2).map((r2) => TF_AR[r2.tf]).join(" \u0648");
+  const by = (tf) => rs.find((r3) => r3.tf === tf);
+  const list = (f2) => rs.filter(f2).map((r3) => TF_AR[r3.tf]).join(" \u0648");
   const lines = [
-    `RSI: ${rs.map((r2) => `${TF_AR[r2.tf]} ${r2.rsi === null ? "\u2014" : r2.rsi.toFixed(0)}`).join(" \xB7 ")}`,
-    `MACD: ${rs.map((r2) => `${TF_AR[r2.tf]} ${ARROW[r2.macd]}`).join(" \xB7 ")}`
+    `RSI: ${rs.map((r3) => `${TF_AR[r3.tf]} ${r3.rsi === null ? "\u2014" : r3.rsi.toFixed(0)}`).join(" \xB7 ")}`,
+    `MACD: ${rs.map((r3) => `${TF_AR[r3.tf]} ${ARROW[r3.macd]}`).join(" \xB7 ")}`
   ];
-  const above = list((r2) => r2.ema === 1);
-  const below = list((r2) => r2.ema === -1);
+  const above = list((r3) => r3.ema === 1);
+  const below = list((r3) => r3.ema === -1);
   if (above) lines.push(`EMA21/50: \u0627\u0644\u0633\u0639\u0631 \u0641\u0648\u0642\u0647\u0645\u0627 \u0639\u0644\u0649 ${above}`);
   if (below) lines.push(`EMA21/50: \u0627\u0644\u0633\u0639\u0631 \u062A\u062D\u062A\u0647\u0645\u0627 \u0639\u0644\u0649 ${below}`);
   const h = by("1h");
@@ -2679,7 +2771,7 @@ function dayText(d, notes = []) {
     `\u{1F4D6} <b>\u0642\u0635\u0629 \u0627\u0644\u064A\u0648\u0645:</b> ${esc(storyOf(d))}`,
     "",
     "\u{1F9ED} <b>\u0627\u0644\u0627\u062A\u062C\u0627\u0647</b> (\u0634\u0645\u0648\u0639 \u0627\u0644\u064A\u0648\u0645) \xB7 \u{1F7E2} \u0635\u0627\u0639\u062F \xB7 \u{1F534} \u0647\u0627\u0628\u0637 \xB7 \u26AA \u0645\u062D\u0627\u064A\u062F",
-    d.readings.map((r2) => `${TF_AR[r2.tf]} ${ARROW[r2.dir]}`).join(" \xB7 "),
+    d.readings.map((r3) => `${TF_AR[r3.tf]} ${ARROW[r3.dir]}`).join(" \xB7 "),
     "",
     "\u{1F4C8} <b>\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A</b>",
     ...indicatorLines(d).map((l) => esc(l)),
@@ -2875,6 +2967,60 @@ var FAILURE_AR = {
   normal: "\u062E\u0633\u0627\u0631\u0629 \u0637\u0628\u064A\u0639\u064A\u0629"
 };
 
+// src/server/filters.ts
+var FLAG_AR = {
+  council_against: "\u0627\u0644\u0645\u062C\u0644\u0633 \u0636\u062F\u0647\u0627 \u0628\u0623\u063A\u0644\u0628\u064A\u0629",
+  wide_spread: "\u0627\u0644\u0633\u0628\u0631\u064A\u062F \u0623\u0643\u0628\u0631 \u0645\u0646 10% \u0645\u0646 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629",
+  after_open: "\u0623\u0648\u0644 15 \u062F\u0642\u064A\u0642\u0629 \u0628\u0639\u062F \u0627\u0641\u062A\u062A\u0627\u062D \u0627\u0644\u0633\u0648\u0642"
+};
+var FLAGS = Object.keys(FLAG_AR);
+var COUNCIL = /* @__PURE__ */ new Set(["trend", "now", "macro"]);
+function councilMajority(votes, now) {
+  const recent = votes.filter((v) => COUNCIL.has(v.ai) && v.at <= now && now - v.at <= 72e5);
+  const at2 = Math.max(...recent.map((v) => v.at));
+  const lean = /* @__PURE__ */ new Map();
+  for (const v of recent)
+    if (v.at === at2)
+      lean.set(v.ai, (lean.get(v.ai) ?? 0) + (v.dir === "up" ? 1 : v.dir === "down" ? -1 : 0));
+  let up = 0;
+  let down = 0;
+  for (const x of lean.values()) {
+    if (x > 0) up++;
+    else if (x < 0) down++;
+  }
+  const total = lean.size;
+  if (up * 2 > total) return "up";
+  if (down * 2 > total) return "down";
+  return null;
+}
+function signalFlags(sig, ctx) {
+  const flags = [];
+  const lean = councilMajority(ctx.votes, ctx.now);
+  if (lean && lean !== (sig.side === "long" ? "up" : "down")) flags.push("council_against");
+  const risk = Math.abs(sig.reference - sig.stop);
+  if (risk > 0 && ctx.spread > 0.1 * risk) flags.push("wide_spread");
+  const at2 = sig.issuedAt + 1;
+  const before = at2 - 15 * 6e4;
+  if (isWeekendWindow(before) || isBrokerBreak(before)) flags.push("after_open");
+  return flags;
+}
+var closed = (e) => e.r !== null && e.status !== "open" && e.status !== "cancelled";
+var mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+var r2 = (x) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+function filterBoardLines(entries) {
+  const done = entries.filter((e) => closed(e) && e.flags !== void 0);
+  const lines = ["", "\u{1F52C} <b>\u0641\u0644\u0627\u062A\u0631 \u0642\u064A\u062F \u0627\u0644\u0642\u064A\u0627\u0633</b> (\u0644\u0627 \u062A\u0645\u0646\u0639 \u0634\u064A\u0626\u0627\u064B \u0628\u0639\u062F)"];
+  if (!done.length) return [...lines, "\u0644\u0627 \u0635\u0641\u0642\u0627\u062A \u0645\u063A\u0644\u0642\u0629 \u0645\u064F\u0639\u0644\u064E\u0651\u0645\u0629 \u0628\u0639\u062F."];
+  for (const f2 of FLAGS) {
+    const marked = done.filter((e) => e.flags?.includes(f2)).map((e) => e.r);
+    const clean = done.filter((e) => !e.flags?.includes(f2)).map((e) => e.r);
+    const part = (xs) => xs.length ? `${xs.length} \xB7 ${r2(mean(xs))}` : "0";
+    const judge = marked.length < 30 || clean.length < 30 ? "\u23F3 \u0623\u0642\u0644 \u0645\u0646 30 \u0635\u0641\u0642\u0629 \u0641\u064A \u0623\u062D\u062F \u0627\u0644\u062C\u0627\u0646\u0628\u064A\u0646: \u0644\u0627 \u062D\u0643\u0645" : mean(marked) < mean(clean) ? "\u{1F4C9} \u0627\u0644\u0645\u064F\u0639\u0644\u064E\u0651\u0645\u0629 \u0623\u0633\u0648\u0623: \u0645\u0631\u0634\u062D \u0644\u0644\u062A\u0641\u0639\u064A\u0644\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643" : "\u26AA \u0644\u0627 \u0641\u0631\u0642 \u0644\u0635\u0627\u0644\u062D \u0627\u0644\u0641\u0644\u062A\u0631";
+    lines.push(`\u2022 ${FLAG_AR[f2]}: \u0645\u064F\u0639\u0644\u064E\u0651\u0645\u0629 ${part(marked)} \xB7 \u063A\u064A\u0631\u0647\u0627 ${part(clean)}`, `  \u21B3 ${judge}`);
+  }
+  return lines;
+}
+
 // src/server/labels.ts
 var TF_AR2 = {
   "5m": "5 \u062F\u0642\u0627\u0626\u0642",
@@ -2960,13 +3106,13 @@ var CHECK_HELP = [
 function checkText(args, state, now, spread) {
   const sideWord = (args[0] ?? "").toLowerCase();
   const side = ["\u0634\u0631\u0627\u0621", "buy", "long"].includes(sideWord) ? "long" : ["\u0628\u064A\u0639", "sell", "short"].includes(sideWord) ? "short" : null;
-  const num = (x) => {
+  const num2 = (x) => {
     const v = Number((x ?? "").replace(",", "."));
     return Number.isFinite(v) && v > 0 ? v : null;
   };
-  const entry = num(args[1]);
-  const stop = num(args[2]);
-  const target = args[3] === void 0 ? null : num(args[3]);
+  const entry = num2(args[1]);
+  const stop = num2(args[2]);
+  const target = args[3] === void 0 ? null : num2(args[3]);
   if (!side || entry === null || stop === null || args[3] !== void 0 && target === null)
     return CHECK_HELP;
   const long = side === "long";
@@ -2995,7 +3141,7 @@ function checkText(args, state, now, spread) {
     if (day.bias === want) good.push(`\u0645\u0639 \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 (${long ? "\u0635\u0627\u0639\u062F" : "\u0647\u0627\u0628\u0637"}).`);
     else if (day.bias === "flat") lines.push("\u26AA \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 \u063A\u064A\u0631 \u0648\u0627\u0636\u062D.");
     else bad.push(`\u0636\u062F \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u064A\u0648\u0645 (${day.bias === "up" ? "\u0635\u0627\u0639\u062F" : "\u0647\u0627\u0628\u0637"}).`);
-    const agree = day.readings.filter((r2) => r2.dir === want).length;
+    const agree = day.readings.filter((r3) => r3.dir === want).length;
     lines.push(`\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u0639\u0643: ${agree} \u0645\u0646 ${day.readings.length}.`);
     const levels = (long ? day.resistances : day.supports).filter(
       (l) => long ? l > entry : l < entry
@@ -3165,15 +3311,15 @@ var STATUS_ICON = {
 };
 function signalsText(state, now) {
   const start = damascusDayStart(now);
-  const row2 = (e, tag) => `\u2022 ${esc(clock(e.signal.issuedAt + 1))} \xB7 ${tag} ${SIDE_AR[e.signal.side]} ${e.signal.reference.toFixed(2)} \u2192 ${STATUS_ICON[e.status]}${e.r === null || e.status === "open" ? "" : ` (${r(e.r)})`}`;
+  const row3 = (e, tag) => `\u2022 ${esc(clock(e.signal.issuedAt + 1))} \xB7 ${tag} ${SIDE_AR[e.signal.side]} ${e.signal.reference.toFixed(2)} \u2192 ${STATUS_ICON[e.status]}${e.r === null || e.status === "open" ? "" : ` (${r(e.r)})`}`;
   const sent = state.journal.filter((e) => e.signal.issuedAt + 1 >= start);
   const ideas = state.ideas.filter((e) => e.signal.issuedAt + 1 >= start);
   return [
     "\u{1F3AF} <b>\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645</b>",
-    ...sent.length ? sent.map((e) => row2(e, "")) : ["\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u0631\u0633\u0645\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
+    ...sent.length ? sent.map((e) => row3(e, "")) : ["\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u0631\u0633\u0645\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
     "",
     "\u{1F9EA} <b>\u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u0627\u0644\u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645</b>",
-    ...ideas.length ? ideas.map((e) => row2(e, "\u{1F9EA}")) : ["\u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
+    ...ideas.length ? ideas.map((e) => row3(e, "\u{1F9EA}")) : ["\u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0627\u0644\u064A\u0648\u0645."],
     "",
     whyText(state, now),
     "",
@@ -3183,23 +3329,23 @@ function signalsText(state, now) {
 function familyStats(entries) {
   const rs = entries.filter((e) => settled(e) && e.r !== null).sort((a, b) => a.signal.issuedAt - b.signal.issuedAt).map((e) => e.r);
   const n = rs.length;
-  const mean = n ? rs.reduce((s, r2) => s + r2, 0) / n : 0;
-  const sd = n > 1 ? Math.sqrt(rs.reduce((s, r2) => s + (r2 - mean) ** 2, 0) / (n - 1)) : 0;
+  const mean2 = n ? rs.reduce((s, r3) => s + r3, 0) / n : 0;
+  const sd = n > 1 ? Math.sqrt(rs.reduce((s, r3) => s + (r3 - mean2) ** 2, 0) / (n - 1)) : 0;
   const half = n > 1 ? 1.96 * sd / Math.sqrt(n) : 0;
-  const gain = rs.filter((r2) => r2 > 0).reduce((s, r2) => s + r2, 0);
-  const loss = -rs.filter((r2) => r2 < 0).reduce((s, r2) => s + r2, 0);
+  const gain = rs.filter((r3) => r3 > 0).reduce((s, r3) => s + r3, 0);
+  const loss = -rs.filter((r3) => r3 < 0).reduce((s, r3) => s + r3, 0);
   let sum = 0;
   let peak = 0;
   let maxDD = 0;
-  for (const r2 of rs) {
-    sum += r2;
+  for (const r3 of rs) {
+    sum += r3;
     peak = Math.max(peak, sum);
     maxDD = Math.max(maxDD, peak - sum);
   }
   return {
     n,
-    mean,
-    ci: n > 1 ? [mean - half, mean + half] : null,
+    mean: mean2,
+    ci: n > 1 ? [mean2 - half, mean2 + half] : null,
     pf: loss > 0 ? gain / loss : null,
     maxDD
   };
@@ -3238,6 +3384,7 @@ function boardText(state) {
       `\u21B3 ${verdict(s)}`
     );
   }
+  lines.push(...filterBoardLines([...state.journal, ...state.shadow]));
   lines.push(...voteBoardLines(state.aiVotes));
   lines.push(
     "",
@@ -3247,6 +3394,23 @@ function boardText(state) {
 }
 
 // src/server/commands.ts
+var AI_PER_HOUR = 20;
+var AI_GAP_MS = 2e4;
+function aiAllowance(s, now) {
+  const recent = (s.aiAt ?? []).filter((t) => t <= now && now - t < 36e5);
+  const last = recent.at(-1);
+  if (last !== void 0 && now - last < AI_GAP_MS)
+    return {
+      ok: false,
+      reply: `\u23F3 \u0637\u0644\u0628 \u0633\u0627\u0628\u0642 \u0645\u0627 \u0632\u0627\u0644 \u0642\u064A\u062F \u0627\u0644\u062A\u0646\u0641\u064A\u0630. \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0639\u062F ${Math.ceil((AI_GAP_MS - (now - last)) / 1e3)} \u062B\u0627\u0646\u064A\u0629.`
+    };
+  if (recent.length >= AI_PER_HOUR)
+    return {
+      ok: false,
+      reply: `\u26D4\uFE0F \u0628\u0644\u063A\u062A ${AI_PER_HOUR} \u0637\u0644\u0628\u0627\u064B \u0644\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0641\u064A \u0633\u0627\u0639\u0629: \u062D\u0645\u0627\u064A\u0629 \u0644\u0645\u0641\u062A\u0627\u062D\u064A\u0643 \u0645\u0646 \u0627\u0644\u0627\u0633\u062A\u0647\u0644\u0627\u0643. \u064A\u0639\u0648\u062F \u0628\u0639\u062F ${Math.ceil((36e5 - (now - recent[0])) / 6e4)} \u062F\u0642\u064A\u0642\u0629. \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0639\u0627\u062F\u064A \u064A\u0639\u0645\u0644 \u062F\u0627\u0626\u0645\u0627\u064B.`
+    };
+  return { ok: true, aiAt: [...recent, now] };
+}
 var BUTTONS = {
   "5m": "\u{1F56F} 5 \u062F\u0642\u0627\u0626\u0642",
   "15m": "\u{1F56F} 15 \u062F\u0642\u064A\u0642\u0629",
@@ -3260,29 +3424,28 @@ var BUTTONS = {
   why: "\u{1F50D} \u0644\u0645\u0627\u0630\u0627 \u0644\u0627 \u0625\u0634\u0627\u0631\u0629\u061F",
   check: "\u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
   status: "\u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629",
-  detail: "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629",
+  detail: "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644",
   signals: "\u{1F3AF} \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A",
   market: "\u{1F4C8} \u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642",
   groq: "\u{1F916} Groq",
   gemini: "\u2728 Gemini",
-  council: "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633"
+  council: "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633",
+  more: "\u2630 \u0627\u0644\u0645\u0632\u064A\u062F",
+  back: "\u21A9\uFE0F \u0631\u062C\u0648\u0639"
 };
+var OLD_LABELS = { "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629": "/detail" };
+var row2 = (...keys) => keys.map((k) => ({ text: BUTTONS[k] }));
 var KEYBOARD = {
+  keyboard: [row2("5m", "15m", "1h"), row2("detail", "council", "more")],
+  resize_keyboard: true,
+  is_persistent: true
+};
+var MORE_KEYBOARD = {
   keyboard: [
-    [
-      { text: BUTTONS["5m"] },
-      { text: BUTTONS["15m"] },
-      { text: BUTTONS["1h"] },
-      { text: BUTTONS["4h"] }
-    ],
-    [{ text: BUTTONS.detail }, { text: BUTTONS.signals }, { text: BUTTONS.market }],
-    [
-      { text: BUTTONS.price },
-      { text: BUTTONS.calc },
-      { text: BUTTONS.status },
-      { text: BUTTONS.check }
-    ],
-    [{ text: BUTTONS.groq }, { text: BUTTONS.gemini }, { text: BUTTONS.council }]
+    row2("4h", "1d", "day"),
+    row2("price", "signals", "status"),
+    row2("calc", "check", "groq", "gemini"),
+    row2("back")
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -3341,6 +3504,7 @@ var TFS = ["5m", "15m", "1h"];
 var spreadNow = (ctx) => ctx.quote && isQuoteFresh(ctx.quote, ctx.now) ? Number(spreadOf(ctx.quote).toFixed(2)) : 0.35;
 function handleCommand(text, ctx) {
   const s = ctx.state.settings;
+  text = OLD_LABELS[text.trim()] ?? text;
   const button = Object.keys(BUTTONS).find(
     (k) => BUTTONS[k] === text.trim()
   );
@@ -3355,6 +3519,14 @@ function handleCommand(text, ctx) {
   else if (button === "why") text = "/why";
   else if (button === "check") text = "/check";
   else if (button === "status") text = "/status";
+  else if (button === "more")
+    return {
+      settings: s,
+      reply: "\u2630 <b>\u0627\u0644\u0645\u0632\u064A\u062F</b>: \u0641\u0631\u064A\u0645\u0627\u062A \u0623\u0643\u0628\u0631\u060C \u0627\u0644\u0633\u0639\u0631\u060C \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A\u060C \u0627\u0644\u062D\u0627\u0644\u0629\u060C \u0627\u0644\u062D\u0627\u0633\u0628\u0629\u060C \u0648\u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0627\u0646.",
+      keyboard: "more"
+    };
+  else if (button === "back")
+    return { settings: s, reply: "\u21A9\uFE0F \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629.", keyboard: "main" };
   else if (button) return { settings: { ...s, lastTf: button }, reply: "", analyze: button };
   const [rawCmd = "", arg = ""] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase().replace(/@.*$/, "");
@@ -3394,17 +3566,22 @@ function handleCommand(text, ctx) {
     }
     case "/signals":
       return keep(signalsText(ctx.state, ctx.now));
-    case "/council":
+    case "/council": {
+      const allow = aiAllowance(s, ctx.now);
+      if (!allow.ok) return keep(allow.reply);
       return {
-        settings: s,
+        settings: { ...s, aiAt: allow.aiAt },
         reply: "\u23F3 \u{1F465} \u0645\u062C\u0644\u0633 \u0633\u0645\u0627 \u064A\u062C\u062A\u0645\u0639: \u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u062A\u062C\u0627\u0647 \u0648\u0645\u062D\u0644\u0644 \u0627\u0644\u0644\u062D\u0638\u0629 \u0648\u0645\u062D\u0644\u0644 \u0627\u0644\u0627\u0642\u062A\u0635\u0627\u062F \u0648\u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u060C \u062B\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u2026 \u064A\u0635\u0644\u0643 \u0642\u0631\u0627\u0631\u0647 \u062E\u0644\u0627\u0644 \u0646\u0635\u0641 \u062F\u0642\u064A\u0642\u0629.",
         council: true
       };
+    }
     case "/groq":
     case "/gemini": {
       const ai = cmd === "/groq" ? "groq" : "gemini";
+      const allow = aiAllowance(s, ctx.now);
+      if (!allow.ok) return keep(allow.reply);
       return {
-        settings: s,
+        settings: { ...s, aiAt: allow.aiAt },
         reply: `\u23F3 ${AI_LABEL[ai]} \u064A\u0642\u0631\u0623 \u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0645\u0646 5 \u062F\u0642\u0627\u0626\u0642 \u0625\u0644\u0649 \u0627\u0644\u064A\u0648\u0645\u2026 \u064A\u0635\u0644\u0643 \u062A\u062D\u0644\u064A\u0644\u0647 \u062E\u0644\u0627\u0644 \u062F\u0642\u064A\u0642\u0629.`,
         ai
       };
@@ -3454,11 +3631,11 @@ function calcText(args, savedBalance, spread = 0.35, commissionPerLot = 0) {
   const riskUsd = balance.times(riskPct).div(100);
   const { lots, perLot } = lotOf(entry, stop, riskUsd, spread, commissionPerLot);
   const long = stop.lt(entry);
-  const at2 = (r2) => (long ? entry.plus(dist.times(r2)) : entry.minus(dist.times(r2))).toFixed(2);
+  const at2 = (r3) => (long ? entry.plus(dist.times(r3)) : entry.minus(dist.times(r3))).toFixed(2);
   if (lots.lt(0.01))
     return `\u26A0\uFE0F \u0627\u0644\u0631\u0635\u064A\u062F ${balance.toString()}$ \u0628\u0645\u062E\u0627\u0637\u0631\u0629 ${riskPct.toString()}% (${riskUsd.toFixed(2)}$) \u0644\u0627 \u064A\u0643\u0641\u064A \u0644\u0623\u0635\u063A\u0631 \u062D\u062C\u0645 0.01 \u0644\u0648\u062A \u0645\u0639 \u0648\u0642\u0641 \u064A\u0628\u0639\u062F ${dist.toFixed(2)}$ \u0648\u0627\u0644\u0633\u0628\u0631\u064A\u062F. \u0642\u0631\u0651\u0628 \u0627\u0644\u0648\u0642\u0641 \u0623\u0648 \u0644\u0627 \u062A\u062F\u062E\u0644.`;
   const loss = lots.times(perLot);
-  const gain = (r2) => lots.times(dist.times(r2).minus(spread).times(OZ_PER_LOT)).minus(lots.times(commissionPerLot));
+  const gain = (r3) => lots.times(dist.times(r3).minus(spread).times(OZ_PER_LOT)).minus(lots.times(commissionPerLot));
   return [
     `\u{1F9EE} <b>${long ? "\u{1F7E2} \u0634\u0631\u0627\u0621" : "\u{1F534} \u0628\u064A\u0639"} \xB7 \u0627\u0644\u062F\u062E\u0648\u0644 ${entry.toFixed(2)} \xB7 \u0627\u0644\u0648\u0642\u0641 ${stop.toFixed(2)}</b>`,
     `\u0627\u0644\u062D\u062C\u0645: <b>${lots.toFixed(2)} \u0644\u0648\u062A</b> (\u0645\u062E\u0627\u0637\u0631\u0629 ${riskPct.toString()}% \u0645\u0646 ${balance.toString()}$)`,
@@ -3483,7 +3660,8 @@ function feedDownText(since, status, now) {
 SamaFeed \u064A\u0639\u0645\u0644. \u0642\u062F \u064A\u0643\u0648\u0646 \u0627\u0644\u0630\u0647\u0628 \u0645\u062A\u0648\u0642\u0641\u0627\u064B \u0639\u0646\u062F \u0648\u0633\u064A\u0637\u0643 \u0627\u0644\u0622\u0646\u060C \u0623\u0648 \u0627\u0644\u0631\u0633\u0645 \u0644\u064A\u0633 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628.` : `\u{1F534} <b>MT4 \u0645\u0641\u062A\u0648\u062D \u0644\u0643\u0646\u0647 \u063A\u064A\u0631 \u0645\u062A\u0635\u0644 \u0628\u0633\u064A\u0631\u0641\u0631 \u0627\u0644\u0648\u0633\u064A\u0637</b> \u0645\u0646\u0630 ${at2}
 SamaFeed \u064A\u0639\u0645\u0644 \u0648\u064A\u0646\u062A\u0638\u0631. \u0627\u0636\u063A\u0637 \u0645\u0624\u0634\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0623\u0633\u0641\u0644 \u064A\u0645\u064A\u0646 MT4 \u0648\u0627\u062E\u062A\u0631 \u0633\u064A\u0631\u0641\u0631 \u0627\u0644\u0648\u0633\u064A\u0637\u060C \u0623\u0648 \u0623\u0639\u062F \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0645\u0646 File \u062B\u0645 Login.`;
   return `\u{1F534} <b>MT4 \u0644\u0627 \u064A\u0631\u0633\u0644 \u0634\u064A\u0626\u0627\u064B</b> \u0645\u0646\u0630 ${at2}
-\u0627\u0644\u0633\u0628\u0628 \u0623\u062D\u062F \u062B\u0644\u0627\u062B\u0629: MT4 \u0645\u063A\u0644\u0642\u060C \u0623\u0648 SamaFeed \u0644\u064A\u0633 \u0639\u0644\u0649 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628\u060C \u0623\u0648 \u0632\u0631 AutoTrading \u0645\u0637\u0641\u0623 (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0623\u062E\u0636\u0631). \u0644\u0627 \u062A\u062D\u0644\u064A\u0644 \u0648\u0644\u0627 \u0625\u0634\u0627\u0631\u0627\u062A \u062D\u062A\u0649 \u064A\u0639\u0648\u062F.`;
+\u0627\u0644\u0633\u0628\u0628 \u0623\u062D\u062F \u062B\u0644\u0627\u062B\u0629: MT4 \u0645\u063A\u0644\u0642\u060C \u0623\u0648 SamaFeed \u0644\u064A\u0633 \u0639\u0644\u0649 \u0631\u0633\u0645 \u0627\u0644\u0630\u0647\u0628\u060C \u0623\u0648 \u0632\u0631 AutoTrading \u0645\u0637\u0641\u0623 (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0623\u062E\u0636\u0631).
+\u{1F4E1} \u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u062A\u0639\u0645\u0644 \u0645\u0646 \u0645\u0635\u062F\u0631 \u0627\u062D\u062A\u064A\u0627\u0637\u064A\u060C \u0648\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062D\u064A\u0629 \u0645\u062A\u0648\u0642\u0641\u0629 \u062D\u062A\u0649 \u064A\u0639\u0648\u062F MT4.`;
 }
 function feedLine(quote, now, status = null) {
   if (quote === null) return "\u{1F534} \u0644\u0645 \u062A\u0635\u0644 \u0623\u064A \u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0646 \u0648\u0633\u064A\u0637\u0643 \u0628\u0639\u062F: \u062B\u0628\u0651\u062A \u0628\u0631\u0646\u0627\u0645\u062C SamaFeed \u0641\u064A MT4.";
@@ -3852,20 +4030,20 @@ function gradeSetup(g) {
   const factors = [];
   if (rr >= 2) factors.push(f("rr", `\u0627\u0644\u0639\u0627\u0626\u062F \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 ${rr.toFixed(1)} (\u0645\u0645\u062A\u0627\u0632)`, 1));
   else if (rr < 1.5) factors.push(f("rr", `\u0627\u0644\u0639\u0627\u0626\u062F \u0625\u0644\u0649 \u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 ${rr.toFixed(1)} \u0641\u0642\u0637`, -1));
-  const r2 = g.report;
-  if (r2) {
-    const b = long ? r2.bias : -r2.bias;
-    if (b >= 60) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 \u0628\u0642\u0648\u0629 (${signed(r2.bias)})`, 2));
-    else if (b >= 20) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 (${signed(r2.bias)})`, 1));
-    else if (b <= -60) factors.push(f("bias", `\u0636\u062F \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0628\u0642\u0648\u0629 (${signed(r2.bias)})`, -2));
-    else if (b <= -20) factors.push(f("bias", `\u0636\u062F \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 (${signed(r2.bias)})`, -1));
-    const s = r2.structure.structure;
+  const r3 = g.report;
+  if (r3) {
+    const b = long ? r3.bias : -r3.bias;
+    if (b >= 60) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 \u0628\u0642\u0648\u0629 (${signed(r3.bias)})`, 2));
+    else if (b >= 20) factors.push(f("bias", `\u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0645\u0639\u0643 (${signed(r3.bias)})`, 1));
+    else if (b <= -60) factors.push(f("bias", `\u0636\u062F \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 \u0628\u0642\u0648\u0629 (${signed(r3.bias)})`, -2));
+    else if (b <= -20) factors.push(f("bias", `\u0636\u062F \u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A \u0627\u0644\u0623\u0643\u0628\u0631 (${signed(r3.bias)})`, -1));
+    const s = r3.structure.structure;
     if (s === (long ? "uptrend" : "downtrend"))
-      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0645\u0639\u0643: ${r2.structure.label}`, 1));
+      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0645\u0639\u0643: ${r3.structure.label}`, 1));
     else if (s === (long ? "downtrend" : "uptrend"))
-      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0636\u062F\u0643: ${r2.structure.label}`, -1));
-    const behind = long ? r2.levels.below[0] : r2.levels.above[0];
-    if (behind && Math.abs(g.entry - behind.price) <= r2.atr && behind.strength >= 0.5)
+      factors.push(f("structure", `\u0627\u0644\u0647\u064A\u0643\u0644 \u0636\u062F\u0643: ${r3.structure.label}`, -1));
+    const behind = long ? r3.levels.below[0] : r3.levels.above[0];
+    if (behind && Math.abs(g.entry - behind.price) <= r3.atr && behind.strength >= 0.5)
       factors.push(
         f(
           "level_behind",
@@ -3873,7 +4051,7 @@ function gradeSetup(g) {
           1
         )
       );
-    const ahead = (long ? r2.levels.above : r2.levels.below).find(
+    const ahead = (long ? r3.levels.above : r3.levels.below).find(
       (l) => l.strength >= 0.5 && (long ? l.price > g.entry && l.price < g.target : l.price < g.entry && l.price > g.target)
     );
     if (ahead)
@@ -3884,10 +4062,10 @@ function gradeSetup(g) {
           -1
         )
       );
-    if (r2.volatility === "high")
+    if (r3.volatility === "high")
       factors.push(f("volatility", "\u062A\u0630\u0628\u0630\u0628 \u0645\u0631\u062A\u0641\u0639: \u062D\u0631\u0643\u0629 \u0639\u0634\u0648\u0627\u0626\u064A\u0629 \u0623\u0643\u0628\u0631", -1));
-    if (r2.session === "overlap") factors.push(f("session", "\u062A\u062F\u0627\u062E\u0644 \u0644\u0646\u062F\u0646 \u0648\u0646\u064A\u0648\u064A\u0648\u0631\u0643: \u0623\u0639\u0644\u0649 \u0633\u064A\u0648\u0644\u0629", 1));
-    else if (r2.session === "asia" || r2.session === "late")
+    if (r3.session === "overlap") factors.push(f("session", "\u062A\u062F\u0627\u062E\u0644 \u0644\u0646\u062F\u0646 \u0648\u0646\u064A\u0648\u064A\u0648\u0631\u0643: \u0623\u0639\u0644\u0649 \u0633\u064A\u0648\u0644\u0629", 1));
+    else if (r3.session === "asia" || r3.session === "late")
       factors.push(f("session", "\u062C\u0644\u0633\u0629 \u0633\u064A\u0648\u0644\u0629 \u0636\u0639\u064A\u0641\u0629", -1));
   }
   if (g.eventSoon) factors.push(f("news", `\u062E\u0628\u0631 \u0642\u0648\u064A \u0642\u0631\u064A\u0628: ${g.eventSoon}`, -2));
@@ -4208,6 +4386,7 @@ var entrySchema = z4.object({
   note: z4.string(),
   costs: z4.object({ feeRate: z4.number(), slippage: z4.number() }).optional(),
   why: z4.array(z4.object({ key: z4.string(), text: z4.string() })).optional(),
+  flags: z4.array(z4.string()).optional(),
   lastStop: z4.number().optional(),
   fill: z4.object({
     entryTime: z4.number(),
@@ -4229,8 +4408,8 @@ function parseJournalReport(text) {
   const entries = [];
   let dropped = 0;
   for (const item of raw) {
-    const r2 = entrySchema.safeParse(item);
-    if (r2.success) entries.push(r2.data);
+    const r3 = entrySchema.safeParse(item);
+    if (r3.success) entries.push(r3.data);
     else dropped++;
   }
   return { entries, dropped };
@@ -4495,7 +4674,7 @@ function signalMessage(m) {
   const details = [
     `${escapeHtml(s.pattern ?? m.strategy)} \xB7 \u0641\u0631\u064A\u0645 ${escapeHtml(m.timeframe)}`,
     `\u0627\u0644\u0639\u0627\u0626\u062F/\u0627\u0644\u0645\u062E\u0627\u0637\u0631\u0629 1:${s.rr.toFixed(2)} \u0645\u0646 \u0633\u0639\u0631 \u0627\u0644\u0625\u0634\u0627\u0631\u0629 \xB7 1:${rr.toFixed(2)} \u0645\u0646 \u0623\u0633\u0648\u0623 \u062F\u062E\u0648\u0644 \u0628\u0639\u062F \u0627\u0644\u0633\u0628\u0631\u064A\u062F`,
-    ...s.reasons.map((r2) => `\u2022 ${escapeHtml(r2)}`),
+    ...s.reasons.map((r3) => `\u2022 ${escapeHtml(r3)}`),
     ...notes.map((f2) => `\u2022 ${escapeHtml(f2.text)}`),
     ...(m.context ?? []).map((c) => escapeHtml(c)),
     `\u0627\u0644\u0623\u0633\u0639\u0627\u0631: ${escapeHtml(m.platform)}`,
@@ -4592,7 +4771,7 @@ var MAX_JOURNAL = 1e3;
 var MAX_SENT = 1e3;
 var DAILY_HOUR_UTC = 6;
 var WELCOME = [
-  "<b>\u2705 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 4.0 \xB7 \u0645\u062D\u0644\u0644 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062F\u0627\u0626\u0645</b>",
+  "<b>\u2705 \u0633\u0645\u0627 \u0627\u0644\u0634\u0627\u0645 1.0 \xB7 \u0645\u062D\u0644\u0644 \u0627\u0644\u0630\u0647\u0628 \u0627\u0644\u062F\u0627\u0626\u0645</b>",
   "\u064A\u062D\u0644\u0644 \u0634\u0645\u0648\u0639 \u0648\u0633\u064A\u0637\u0643 \u0641\u064A MT4 \u0644\u062D\u0638\u0629 \u0625\u063A\u0644\u0627\u0642\u0647\u0627\u060C \u0639\u0644\u0649 5 \u062F\u0642\u0627\u0626\u0642 \u064815 \u062F\u0642\u064A\u0642\u0629 \u0648\u0633\u0627\u0639\u0629\u060C \u0645\u0639 \u0633\u064A\u0627\u0642 4 \u0633\u0627\u0639\u0627\u062A \u0648\u0627\u0644\u064A\u0648\u0645.",
   "\u0627\u0644\u062C\u062F\u064A\u062F: \u0623\u0646\u0645\u0627\u0637 \u0627\u0644\u0634\u0645\u0648\u0639 \u0648\u0627\u0644\u0631\u0633\u0645 (\u062A\u062A\u0643\u0648\u0651\u0646 / \u0645\u0643\u062A\u0645\u0644\u0629) \u0645\u0639 \u0633\u062C\u0644\u0647\u0627 \u0627\u0644\u062A\u0627\u0631\u064A\u062E\u064A\u060C \u0625\u0634\u0627\u0631\u0627\u062A \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0628\u062F\u0631\u062C\u0629 A/B/C \u0648\u0623\u0633\u0628\u0627\u0628 \u0645\u0639\u0647\u0627 \u0648\u0636\u062F\u0647\u0627\u060C \u062A\u062D\u0644\u064A\u0644 \u0633\u0628\u0628 \u0643\u0644 \u062E\u0633\u0627\u0631\u0629\u060C \u0648\u062A\u0646\u0628\u064A\u0647 \u0641\u0648\u0631\u064A \u26A1\uFE0F \u0639\u0646\u062F \u0627\u0644\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0645\u0641\u0627\u062C\u0626\u0629.",
   "\u064A\u0631\u0633\u0644 \u0647\u0646\u0627: \u0643\u0644 \u0625\u0634\u0627\u0631\u0629 \u0648\u0646\u062A\u064A\u062C\u062A\u0647\u0627 \u0628\u0627\u0644\u062A\u0641\u0635\u064A\u0644\u060C \u0648\u062A\u0642\u0631\u064A\u0631 \u062A\u062D\u0644\u064A\u0644 \u0639\u0646\u062F \u0643\u0644 \u0634\u0645\u0639\u0629 15 \u062F\u0642\u064A\u0642\u0629 \u0648\u0633\u0627\u0639\u0629\u060C \u0648\u062A\u0642\u0631\u064A\u0631\u0627\u064B \u0635\u0628\u0627\u062D\u064A\u0627\u064B.",
@@ -4601,17 +4780,19 @@ var WELCOME = [
   "",
   "<i>\u0645\u0633\u0627\u0639\u062F \u062A\u062D\u0644\u064A\u0644 \u0627\u062D\u062A\u0645\u0627\u0644\u064A\u060C \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0643. \u0627\u0644\u0646\u0638\u0627\u0645 \u0644\u0627 \u064A\u0646\u0641\u0630 \u0635\u0641\u0642\u0627\u062A \u0623\u0628\u062F\u0627\u064B.</i>"
 ].join("\n");
-var KEYS_KEY = "keys:6";
+var BAD_KEY_TEXT = [
+  "\u26A0\uFE0F <b>\u0648\u0635\u0644\u062A \u0623\u0633\u0639\u0627\u0631 \u0628\u0645\u0641\u062A\u0627\u062D \u062E\u0627\u0637\u0626 \u0623\u0648 \u0641\u0627\u0631\u063A</b>\u060C \u0648\u0631\u064F\u0641\u0636\u062A.",
+  "\u0625\u0646 \u0643\u0627\u0646 \u0647\u0630\u0627 \u062C\u0647\u0627\u0632\u0643: \u0627\u0641\u062A\u062D \u062E\u0635\u0627\u0626\u0635 SamaFeed \u062B\u0645 Inputs\u060C \u0648\u0627\u0636\u063A\u0637 Load \u0648\u0627\u062E\u062A\u0631 <code>sama.set</code>.",
+  "\u0625\u0646 \u0644\u0645 \u064A\u0643\u0646 \u062C\u0647\u0627\u0632\u0643: \u0627\u0637\u0644\u0628 \u062A\u063A\u064A\u064A\u0631 \u0627\u0644\u0645\u0641\u062A\u0627\u062D\u060C \u0641\u0642\u062F \u064A\u0643\u0648\u0646 \u0623\u062D\u062F \u0622\u062E\u0631 \u064A\u062D\u0627\u0648\u0644 \u0627\u0644\u0625\u0631\u0633\u0627\u0644."
+].join("\n");
+var KEYS_KEY = "keys:7";
 var KEYS_TEXT = [
-  "\u2328\uFE0F <b>\u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</b>",
-  "\u{1F56F} 5 \u062F \xB7 15 \u062F \xB7 \u0633\u0627\u0639\u0629 \xB7 4 \u0633\u0627\u0639\u0627\u062A: \u062A\u062D\u0644\u064A\u0644 \u0645\u0628\u0633\u0637: \u0627\u0644\u0627\u062A\u062C\u0627\u0647\u060C \u0627\u0644\u0642\u0648\u0629\u060C \u0627\u0644\u0633\u064A\u0637\u0631\u0629\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A\u060C \u0627\u0644\u0642\u0631\u0627\u0631 \u0648\u0633\u0628\u0628\u0647\u060C \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u0646.",
-  "\u{1F50D} \xAB\u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0641\u0646\u064A\u0629\xBB: \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0642\u064A\u0645\u0647\u0627 \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645 \u0637\u0644\u0628\u062A\u0647.",
-  "\u{1F3AF} \xAB\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A\xBB: \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u064A\u0648\u0645 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0648\u0627\u0644\u0645\u0648\u0642\u0648\u0641\u0629 \u0648\u0633\u0628\u0628\u0647\u0627.",
-  "\u{1F4C8} \xAB\u062D\u0627\u0644\u0629 \u0627\u0644\u0633\u0648\u0642\xBB: \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u064A\u0648\u0645 \u0643\u0644\u0647.",
-  "\u{1F4B0} \u0627\u0644\u0633\u0639\u0631 \xB7 \u{1F9EE} \u0627\u0644\u062D\u0627\u0633\u0628\u0629 \xB7 \u{1FA7A} \u0627\u0644\u062D\u0627\u0644\u0629 (\u0647\u0644 MT4 \u0645\u062A\u0635\u0644) \xB7 \u{1F9ED} \u0627\u0641\u062D\u0635 \u0635\u0641\u0642\u062A\u064A",
-  "\u{1F916} Groq \xB7 \u2728 Gemini: \u0645\u0633\u0627\u0639\u062F\u0627 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u064A\u0643\u062A\u0628\u0627\u0646 \u062A\u062D\u0644\u064A\u0644\u0627\u064B \u0644\u0643\u0644 \u0627\u0644\u0641\u0631\u064A\u0645\u0627\u062A (\u0631\u0623\u064A \u063A\u064A\u0631 \u0645\u062E\u062A\u0628\u0631).",
-  "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633: \u0623\u0631\u0628\u0639\u0629 \u0623\u0639\u0636\u0627\u0621 \u064A\u0631\u0649 \u0643\u0644 \u0645\u0646\u0647\u0645 \u062C\u0632\u0621\u0627\u064B \u0645\u062E\u062A\u0644\u0641\u0627\u064B \u0645\u0646 \u0627\u0644\u0633\u0648\u0642\u060C \u0648\u0645\u062F\u064A\u0631 \u0645\u062E\u0627\u0637\u0631 \u064A\u0639\u062A\u0631\u0636\u060C \u0648\u0627\u0644\u0631\u0626\u064A\u0633 \u064A\u0643\u062A\u0628 \u0627\u0644\u0642\u0631\u0627\u0631.",
-  "\u{1F7E2} = \u0635\u0639\u0648\u062F \u0623\u0648 \u0634\u0631\u0627\u0621 \xB7 \u{1F534} = \u0647\u0628\u0648\u0637 \u0623\u0648 \u0628\u064A\u0639 \xB7 \u26AA = \u0645\u062D\u0627\u064A\u062F \u0623\u0648 \u0627\u0646\u062A\u0638\u0627\u0631"
+  "\u2328\uFE0F <b>\u0623\u0632\u0631\u0627\u0631 \u0623\u0628\u0633\u0637</b>",
+  "\u{1F56F} 5 \u062F \xB7 15 \u062F \xB7 \u0633\u0627\u0639\u0629: \u0627\u0644\u062E\u0644\u0627\u0635\u0629 \u0648\u0627\u0644\u0642\u0631\u0627\u0631 \u0641\u064A \u0634\u0627\u0634\u0629 \u0648\u0627\u062D\u062F\u0629.",
+  "\u{1F50D} \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644: \u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0648\u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0648\u0627\u0644\u0633\u064A\u0646\u0627\u0631\u064A\u0648\u0647\u0627\u062A \u0644\u0622\u062E\u0631 \u0641\u0631\u064A\u0645.",
+  "\u{1F465} \u0627\u0644\u0645\u062C\u0644\u0633: \u0631\u0623\u064A \u062B\u0644\u0627\u062B\u0629 \u0645\u062D\u0644\u0644\u064A\u0646 \u0648\u0645\u062F\u064A\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0631 \u0648\u0627\u0644\u0642\u0631\u0627\u0631.",
+  "\u2630 \u0627\u0644\u0645\u0632\u064A\u062F: 4 \u0633\u0627\u0639\u0627\u062A\u060C \u064A\u0648\u0645\u060C \u0627\u0644\u0633\u0639\u0631\u060C \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A\u060C \u0627\u0644\u062D\u0627\u0644\u0629\u060C \u0627\u0644\u062D\u0627\u0633\u0628\u0629\u060C \u0648\u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0627\u0646.",
+  "\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u062A\u0635\u0644\u0643 \u0648\u062D\u062F\u0647\u0627 \u0643\u0645\u0627 \u0647\u064A\u060C \u0648\u0644\u0645 \u064A\u062A\u063A\u064A\u0631 \u0641\u064A\u0647\u0627 \u0634\u064A\u0621."
 ].join("\n");
 var EMPTY_SETTINGS = { balance: null };
 var EMPTY_STATE = {
@@ -4638,7 +4819,8 @@ function parseSettings(raw) {
   return {
     balance: typeof s["balance"] === "string" ? s["balance"] : null,
     ...lastTf ? { lastTf } : {},
-    ...s["ideas"] === false ? { ideas: false } : {}
+    ...s["ideas"] === false ? { ideas: false } : {},
+    ...Array.isArray(s["aiAt"]) ? { aiAt: s["aiAt"].filter((t) => typeof t === "number").slice(-50) } : {}
   };
 }
 function parseState(raw) {
@@ -4656,8 +4838,8 @@ function parseState(raw) {
   }
   const reports = {};
   if (isObject(raw["reports"])) {
-    for (const [k, r2] of Object.entries(raw["reports"]))
-      if (isObject(r2) && typeof r2["at"] === "number") reports[k] = r2;
+    for (const [k, r3] of Object.entries(raw["reports"]))
+      if (isObject(r3) && typeof r3["at"] === "number") reports[k] = r3;
   }
   return {
     journal: journalOf(raw["journal"]).entries,
@@ -4746,10 +4928,10 @@ function resultText(e, _u = EMPTY_SETTINGS) {
     return `\u26AA\uFE0F \u0623\u064F\u0644\u063A\u064A\u062A \u0625\u0634\u0627\u0631\u0629 ${side} \xB7 \u0641\u0631\u064A\u0645 ${tfAr}
 \u0641\u062A\u062D\u062A \u0627\u0644\u0634\u0645\u0639\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062E\u0627\u0631\u062C \u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u062E\u0648\u0644\u060C \u0641\u0644\u0627 \u062A\u062F\u062E\u0644.`;
   }
-  const r2 = e.r ?? 0;
+  const r3 = e.r ?? 0;
   const tier = e.signal.tier ? { green: "\u2B50 ", yellow: "\u{1F538} ", hot: "\u{1F525} " }[e.signal.tier] : "";
   const lines = [
-    `${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r2 >= 0 ? "+" : ""}${r2.toFixed(2)}R</b> \xB7 \u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}`,
+    `${RESULT_ICON[e.status]} <b>${STATUS_AR[e.status]} ${r3 >= 0 ? "+" : ""}${r3.toFixed(2)}R</b> \xB7 \u0646\u062A\u064A\u062C\u0629 \u0625\u0634\u0627\u0631\u0629 ${side}`,
     `${tier}\u0641\u0631\u064A\u0645 ${esc(tfAr)}${e.signal.grade ? ` \xB7 \u0627\u0644\u062F\u0631\u062C\u0629 ${e.signal.grade}` : ""}${e.signal.pattern ? ` \xB7 ${esc(e.signal.pattern)}` : ""}`
   ];
   const f2 = e.fill;
@@ -4821,16 +5003,16 @@ function eventSoon(now) {
   const ev = upcomingEvents(now, 1).find((e) => e.at >= now && e.at <= now + 4 * 36e5);
   return ev ? `${ev.title} ${clock(ev.at)}` : null;
 }
-function contextLines(r2) {
-  if (!r2) return [];
-  const above = r2.levels.above[0];
-  const below = r2.levels.below[0];
+function contextLines(r3) {
+  if (!r3) return [];
+  const above = r3.levels.above[0];
+  const below = r3.levels.below[0];
   return [
-    `\u0627\u0644\u0645\u064A\u0644 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r2.bias)} (${r2.bias >= 0 ? "+" : ""}${r2.bias}) \xB7 \u0627\u0644\u0647\u064A\u0643\u0644: ${r2.structure.label}`,
-    `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r2.session]} \xB7 \u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR[r2.volatility]} (ATR ${r2.atr.toFixed(2)}$)`,
+    `\u0627\u0644\u0645\u064A\u0644 \u0627\u0644\u0639\u0627\u0645: ${biasLabel(r3.bias)} (${r3.bias >= 0 ? "+" : ""}${r3.bias}) \xB7 \u0627\u0644\u0647\u064A\u0643\u0644: ${r3.structure.label}`,
+    `\u0627\u0644\u062C\u0644\u0633\u0629: ${SESSION_AR[r3.session]} \xB7 \u0627\u0644\u062A\u0630\u0628\u0630\u0628: ${VOL_AR[r3.volatility]} (ATR ${r3.atr.toFixed(2)}$)`,
     ...above ? [`\u0623\u0642\u0631\u0628 \u0645\u0642\u0627\u0648\u0645\u0629: ${above.price.toFixed(2)}`] : [],
     ...below ? [`\u0623\u0642\u0631\u0628 \u062F\u0639\u0645: ${below.price.toFixed(2)}`] : [],
-    ...r2.notes ?? []
+    ...r3.notes ?? []
   ];
 }
 var VOL_AR = { calm: "\u0647\u0627\u062F\u0626", normal: "\u0637\u0628\u064A\u0639\u064A", high: "\u0645\u0631\u062A\u0641\u0639" };
@@ -4952,9 +5134,11 @@ async function runOnce(input, deps) {
         spread: 2 * costs.slippage,
         ...deps.liveTiers ? { live: deps.liveTiers } : {}
       });
+      const flags = signalFlags(sig, { votes: aiVotes, spread: 2 * costs.slippage, now });
+      const mark = (e) => e.id === entryId(sig) && e.flags === void 0 ? { ...e, flags } : e;
       if (why) {
         shadow = addSignal(shadow, { ...sig }, now, costs).map(
-          (e) => e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e
+          (e) => mark(e.id === entryId(sig) && e.note === "" ? { ...e, note: why } : e)
         );
         held.push({
           at: sig.issuedAt + 1,
@@ -4966,7 +5150,7 @@ async function runOnce(input, deps) {
         });
         return void log.push(`${tag} held back: ${why}`);
       }
-      journal = addSignal(journal, sig, now, costs);
+      journal = addSignal(journal, sig, now, costs).map(mark);
       log.push(`${tag} signal`);
       if (sig.tier !== "green")
         decisions[tf] = {
@@ -5097,12 +5281,12 @@ async function runOnce(input, deps) {
         const answers = await Promise.all(
           ["groq", "gemini"].map(async (ai) => [ai, await ask(ai, brief)])
         );
-        for (const [ai, r2] of answers) {
-          if (!r2.ok) {
-            log.push(`vote ${ai}: ${r2.error.slice(0, 120)}`);
+        for (const [ai, r3] of answers) {
+          if (!r3.ok) {
+            log.push(`vote ${ai}: ${r3.error.slice(0, 120)}`);
             continue;
           }
-          const v = parseVotes(r2.text);
+          const v = parseVotes(r3.text);
           for (const tf of AI_TFS) {
             const dir = v[tf];
             const lastOpen = (set[tf] ?? []).at(-1)?.openTime;
@@ -5124,13 +5308,13 @@ async function runOnce(input, deps) {
             return [m, brief ? await vote(m, brief) : null];
           })
         );
-        for (const [m, r2] of answers) {
-          if (!r2) continue;
-          if (!r2.ok) {
-            log.push(`council ${m}: ${r2.error.slice(0, 120)}`);
+        for (const [m, r3] of answers) {
+          if (!r3) continue;
+          if (!r3.ok) {
+            log.push(`council ${m}: ${r3.error.slice(0, 120)}`);
             continue;
           }
-          const v = parseVotes(r2.text);
+          const v = parseVotes(r3.text);
           for (const tf of MEMBER[m].tfs) {
             const dir = v[tf];
             const lastOpen = (sets[tf] ?? []).at(-1)?.openTime;
@@ -5272,8 +5456,8 @@ ${esc(guard.reason)}`
 }
 function reportFor(e, reports) {
   const tf = tfOfStep(signalStep(e.signal));
-  const r2 = tf ? reports[tf] : void 0;
-  return r2 && r2.at === e.signal.issuedAt ? r2 : null;
+  const r3 = tf ? reports[tf] : void 0;
+  return r3 && r3.at === e.signal.issuedAt ? r3 : null;
 }
 var STOP_STEP_ATR = 0.25;
 function updateStop(e, candles, step, costs) {
@@ -5341,14 +5525,14 @@ Deno.serve(async (req) => {
         `sama_candles?tf=eq.${tf}&select=open_time,open,high,low,close,volume&order=open_time.desc&limit=${n}&offset=${offset}`
       );
       const page = await res.json();
-      for (const r2 of page)
+      for (const r3 of page)
         rows2.push([
-          r2["open_time"],
-          r2["open"],
-          r2["high"],
-          r2["low"],
-          r2["close"],
-          r2["volume"]
+          r3["open_time"],
+          r3["open"],
+          r3["high"],
+          r3["low"],
+          r3["close"],
+          r3["volume"]
         ]);
       if (page.length < n) break;
     }
@@ -5360,7 +5544,7 @@ Deno.serve(async (req) => {
     );
     const rows2 = await res.json();
     return rowsToCandles(
-      rows2.map((r2) => [r2.open_time, r2.close, r2.close, r2.close, r2.close, 0]),
+      rows2.map((r3) => [r3.open_time, r3.close, r3.close, r3.close, r3.close, 0]),
       "1h"
     );
   };
@@ -5388,24 +5572,42 @@ Deno.serve(async (req) => {
       });
     }
     const pub = await (await rest("sama_trading_bot_state?id=eq.1&select=state,broker,updated_at")).json();
-    const r2 = pub[0];
-    if (!r2) return json({ error: "state row missing" }, 500);
-    return json(publicView(parseState(r2.state), Date.now(), r2.updated_at, parseQuote(r2.broker)));
+    const r3 = pub[0];
+    if (!r3) return json({ error: "state row missing" }, 500);
+    return json(publicView(parseState(r3.state), Date.now(), r3.updated_at, parseQuote(r3.broker)));
   }
   const rows = await (await rest(
     "sama_trading_bot_state?id=eq.1&select=state,chat_id,cron_secret,bot_token,settings,ingest_key,broker,updated_at,groq_key,gemini_key"
   )).json();
-  const row2 = rows[0];
-  if (!row2) return json({ error: "state row missing" }, 500);
-  const aiKey = (ai) => ai === "groq" ? row2.groq_key : row2.gemini_key;
-  const fromEa = u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row2.ingest_key);
+  const row3 = rows[0];
+  if (!row3) return json({ error: "state row missing" }, 500);
+  const aiKey = (ai) => ai === "groq" ? row3.groq_key : row3.gemini_key;
+  async function warnBadKey() {
+    const tok = Deno.env.get("TELEGRAM_BOT_TOKEN") || row3?.bot_token;
+    if (!tok || !row3) return;
+    const res = await rest("sama_sent", {
+      method: "POST",
+      headers: { prefer: "resolution=ignore-duplicates,return=representation" },
+      body: JSON.stringify({ key: `badkey:${Math.floor(Date.now() / 36e5)}` })
+    });
+    if (!res.ok || (await res.json()).length === 0) return;
+    await fetch(`https://api.telegram.org/bot${tok}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: row3.chat_id, text: BAD_KEY_TEXT, parse_mode: "HTML" })
+    }).catch(() => void 0);
+  }
+  const fromEa = u.searchParams.has("ingest") && secretMatches(req.headers.get("x-sama-key"), row3.ingest_key);
   const fromTelegram = secretMatches(
     req.headers.get("x-telegram-bot-api-secret-token"),
-    row2.cron_secret
+    row3.cron_secret
   );
-  const fromCron = secretMatches(req.headers.get("x-cron-secret"), row2.cron_secret);
-  if (!fromEa && !fromTelegram && !fromCron) return json({ error: "unauthorized" }, 401);
-  const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row2.bot_token;
+  const fromCron = secretMatches(req.headers.get("x-cron-secret"), row3.cron_secret);
+  if (!fromEa && !fromTelegram && !fromCron) {
+    if (u.searchParams.has("ingest")) await warnBadKey();
+    return json({ error: "unauthorized" }, 401);
+  }
+  const token = Deno.env.get("TELEGRAM_BOT_TOKEN") || row3.bot_token;
   const send = async (text, keyboard) => {
     if (!token) return false;
     try {
@@ -5413,7 +5615,7 @@ Deno.serve(async (req) => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          chat_id: row2.chat_id,
+          chat_id: row3.chat_id,
           text,
           parse_mode: "HTML",
           disable_web_page_preview: true,
@@ -5434,23 +5636,43 @@ Deno.serve(async (req) => {
     if (!res.ok) return true;
     return (await res.json()).length > 0;
   };
-  const settings = parseSettings(row2.settings);
-  let quote = parseQuote(row2.broker);
-  const feed = readStatus(row2.broker);
+  const settings = parseSettings(row3.settings);
+  let quote = parseQuote(row3.broker);
+  const feed = readStatus(row3.broker);
   if (fromTelegram) {
     const update = await req.json().catch(() => ({}));
-    if (String(update.message?.chat?.id ?? "") !== row2.chat_id) return json({ ok: true });
+    if (String(update.message?.chat?.id ?? "") !== row3.chat_id) return json({ ok: true });
     const out = handleCommand(update.message?.text ?? "", {
-      state: { ...parseState(row2.state), settings },
+      state: { ...parseState(row3.state), settings },
       now: Date.now(),
       quote,
       feed
     });
+    const now0 = Date.now();
+    const last5 = (await readCandles("5m", 1)).at(-1);
+    const mt4Down = freshQuote(quote, now0) === null && !isWeekendWindow(now0) && (last5 === void 0 || now0 - (last5.closeTime + 1) > FEED_DOWN_MS);
+    let backupGap = null;
+    let backupOn = false;
+    if (mt4Down && (out.analyze || out.council)) {
+      const f5 = await fetchBackup(fetch, "5m", 0);
+      if (f5) {
+        backupGap = measureGap(await readCandles("5m", 300), f5);
+        backupOn = true;
+      }
+    }
+    const readAny = async (tf, n) => {
+      const own = await readCandles(tf, n);
+      if (!backupOn || !isBackupTf(tf)) return own;
+      const phase = (await readCandles("4h", 1)).at(-1)?.openTime ?? 2 * 36e5;
+      const extra = await fetchBackup(fetch, tf, phase % (4 * 36e5));
+      return extra ? fillFrom(own, shift(extra, backupGap ?? 0)).slice(-n) : own;
+    };
+    const backupHead = backupOn ? backupNote(quote?.at ?? (last5 ? last5.closeTime + 1 : now0), backupGap, now0) : "";
     let reply = out.reply;
     if (out.analyze) {
       const tf = out.analyze;
-      const raw = tf === "30m" ? to30m(await readCandles("15m", 1e3)) : await readCandles(tf, 500);
-      const forming = row2.broker?.forming?.[tf];
+      const raw = tf === "30m" ? to30m(await readAny("15m", 1e3)) : await readAny(tf, 500);
+      const forming = row3.broker?.forming?.[tf];
       const live = freshQuote(quote, Date.now());
       const now = Date.now();
       const liveCandle = {
@@ -5458,31 +5680,31 @@ Deno.serve(async (req) => {
         price: live ? live.bid : void 0,
         now,
         // The open candle so far is built from the 5-minute candles since it opened.
-        sub: tf === "5m" ? [] : closedCandles(await readCandles("5m", 300), now)
+        sub: tf === "5m" ? [] : closedCandles(await readAny("5m", 300), now)
       };
       const candles = closedCandles(raw, now);
       const context = {
-        council: councilLine(parseState(row2.state).aiVotes, now),
-        daily: closedCandles(await readCandles("1d", 260), now),
+        council: councilLine(parseState(row3.state).aiVotes, now),
+        daily: closedCandles(await readAny("1d", 260), now),
         usd: usdStrength(await readFx("EURUSD"), await readFx("USDJPY")),
         events: upcomingEvents(now, 1),
         now
       };
-      reply = out.detail ? candleAnalysis(tf, candles, liveCandle, context) : simpleAnalysis(
+      reply = backupHead + (out.detail ? candleAnalysis(tf, candles, liveCandle, context) : simpleAnalysis(
         tf,
         candles,
         liveCandle,
-        systemDecision(parseState(row2.state), tf),
+        systemDecision(parseState(row3.state), tf),
         context
-      );
+      ));
     }
-    await send(reply, KEYBOARD);
+    await send(reply, out.keyboard === "more" ? MORE_KEYBOARD : KEYBOARD);
     if (out.council) {
       const meet = async () => {
         const now = Date.now();
         const sets = {};
         for (const tf of AI_TFS)
-          sets[tf] = closedCandles(await readCandles(tf, 300), now);
+          sets[tf] = closedCandles(await readAny(tf, 300), now);
         const live = freshQuote(quote, now);
         const price = live ? live.bid : sets["5m"]?.at(-1)?.close ?? 0;
         const context = {
@@ -5502,7 +5724,7 @@ Deno.serve(async (req) => {
             return { member, result };
           })
         );
-        const st = parseState(row2.state);
+        const st = parseState(row3.state);
         const atr15 = readMarket(sets["15m"] ?? [])?.atr ?? null;
         const risk = riskCheck({
           feedFresh: live !== null,
@@ -5522,7 +5744,7 @@ Deno.serve(async (req) => {
           modelMs: 1e4,
           deadlineMs: 11e3
         });
-        await send(councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
+        await send(backupHead + councilText(answers, risk, chief, st.aiVotes), KEYBOARD);
       };
       await meet().catch(async () => {
         await send("\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u0627\u062C\u062A\u0645\u0627\u0639 \u0627\u0644\u0645\u062C\u0644\u0633 \u0627\u0644\u0622\u0646. \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.", KEYBOARD).catch(() => void 0);
@@ -5571,7 +5793,7 @@ Deno.serve(async (req) => {
     if (status) {
       await rest("sama_trading_bot_state?id=eq.1", {
         method: "PATCH",
-        body: JSON.stringify({ broker: { ...row2.broker ?? {}, status } })
+        body: JSON.stringify({ broker: { ...row3.broker ?? {}, status } })
       });
       return json({ ok: true, status: true });
     }
@@ -5584,7 +5806,7 @@ Deno.serve(async (req) => {
           method: "POST",
           headers: { prefer: "resolution=merge-duplicates,return=minimal" },
           body: JSON.stringify(
-            batch.rows.map((r2) => ({ symbol: batch.fx, open_time: r2.open_time, close: r2.close }))
+            batch.rows.map((r3) => ({ symbol: batch.fx, open_time: r3.open_time, close: r3.close }))
           )
         });
         if (!res.ok) return json({ ok: false, error: `store failed: ${res.status}` }, 500);
@@ -5602,7 +5824,7 @@ Deno.serve(async (req) => {
     }
     if (quote === null || batch.quote.at >= quote.at) {
       quote = batch.quote;
-      const prev = row2.broker?.forming;
+      const prev = row3.broker?.forming;
       await rest("sama_trading_bot_state?id=eq.1", {
         method: "PATCH",
         body: JSON.stringify({

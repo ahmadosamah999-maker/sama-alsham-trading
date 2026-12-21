@@ -27,6 +27,8 @@ export interface JournalEntry {
 	readonly lastStop?: number | undefined;
 	/** Why a losing trade lost (learning/failure), filled in when it settles. */
 	readonly why?: ReadonlyArray<{ readonly key: string; readonly text: string }> | undefined;
+	/** Filters under measurement that marked this signal (server/filters.ts); none block. */
+	readonly flags?: ReadonlyArray<string> | undefined;
 }
 
 export interface Fill {
@@ -153,6 +155,7 @@ const entrySchema = z.object({
 	note: z.string(),
 	costs: z.object({ feeRate: z.number(), slippage: z.number() }).optional(),
 	why: z.array(z.object({ key: z.string(), text: z.string() })).optional(),
+	flags: z.array(z.string()).optional(),
 	lastStop: z.number().optional(),
 	fill: z
 		.object({

@@ -125,6 +125,7 @@ export function candleAnalysis(
 	const c = candles[n - 1];
 	if (!c || n < 60) return `لا توجد شموع ${ASK_TF_AR[tf]} كافية بعد للتحليل.`;
 	const closes = candles.map((x) => x.close);
+	const market = readMarket(candles);
 	const series = seriesOf(candles);
 	const a = series.atr[n - 1] as number;
 	const e21 = series.e21[n - 1] as number;
@@ -217,7 +218,30 @@ export function candleAnalysis(
 		`قمة الشمعة السابقة ${p2((candles[n - 2] as Candle).high)} · قاعها ${p2((candles[n - 2] as Candle).low)}`,
 		"",
 		`💡 <b>الخلاصة:</b> ${fmt.esc(verdict)}`,
+		...(market ? ["", "🔀 <b>السيناريوهان</b>", ...scenarioLines(market)] : []),
 	].join("\n");
+}
+
+/** Two scenarios after the trend, each with the level that cancels it. */
+export function scenarioLines(m: MarketRead): string[] {
+	const R = m.resistance;
+	const S = m.support;
+	const lv = (x: number | null, word: string) =>
+		x === null ? `${word} جديدة (لا مستوى أقرب)` : p2(x);
+	return m.dir === "down"
+		? [
+				`1️⃣ <b>استمرار الهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فالهبوط مرجّح أن يستمر. يُلغى إذا أغلق السعر فوق ${lv(R, "قمم")}.`,
+				`2️⃣ <b>انعكاس للصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فقد ينعكس الاتجاه. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
+			]
+		: m.dir === "up"
+			? [
+					`1️⃣ <b>استمرار الصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فالصعود مرجّح أن يستمر. يُلغى إذا أغلق السعر تحت ${lv(S, "قيعان")}.`,
+					`2️⃣ <b>انعكاس للهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فقد ينعكس الاتجاه. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
+				]
+			: [
+					`1️⃣ <b>كسر للأعلى</b>: إغلاق فوق ${lv(R, "قمم")} يفتح الطريق للصعود. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
+					`2️⃣ <b>كسر للأسفل</b>: إغلاق تحت ${lv(S, "قيعان")} يفتح الطريق للهبوط. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
+				];
 }
 
 /** What the system itself decided on this timeframe, passed in by the caller. */
@@ -381,10 +405,10 @@ export function readMarket(candles: ReadonlyArray<Candle>): MarketRead | null {
 const DIR_AR = { up: "🟢 صاعد", down: "🔴 هابط", flat: "⚪ عرضي" } as const;
 
 /**
- * The simple analysis (the timeframe buttons): price and time, direction, strength, who
- * controls, the nearest levels, why, the system's decision and why, two scenarios with the
- * level that cancels each, and until when the analysis holds. The indicator values are
- * behind the «🔍 التفاصيل الفنية» button (candleAnalysis).
+ * The simple analysis (the timeframe buttons), short enough for one phone screen: the
+ * summary box (lean, levels, range, council), price, the system's decision and its main
+ * reason, the bigger picture, and until when it holds. Indicators, scenarios and levels in
+ * full are behind the «🔍 التفاصيل» button (candleAnalysis).
  */
 export function simpleAnalysis(
 	tf: AskTf,
@@ -402,10 +426,6 @@ export function simpleAnalysis(
 	const step = c.closeTime + 1 - c.openTime;
 	const nextClose = c.closeTime + 1 + step;
 	const weak = m.strength === "ضعيف";
-	const trend =
-		m.dir === "flat"
-			? "⚪ عرضي: السعر بين المتوسطات، بلا اتجاه واضح."
-			: `${DIR_AR[m.dir]}${weak ? " مبدئياً" : ""}.`;
 
 	// The decision is the system's own: buy or sell only with a real signal on this timeframe.
 	const sig = system.signal;
@@ -427,61 +447,18 @@ export function simpleAnalysis(
 		if (!why.length) why.push("لا توجد فرصة تستوفي شروط النظام الآن.");
 	}
 
-	const R = m.resistance;
-	const S = m.support;
-	const lv = (x: number | null, word: string) =>
-		x === null ? `${word} جديدة (لا مستوى أقرب)` : p2(x);
-	const scenarios =
-		m.dir === "down"
-			? [
-					`1️⃣ <b>استمرار الهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فالهبوط مرجّح أن يستمر. يُلغى إذا أغلق السعر فوق ${lv(R, "قمم")}.`,
-					`2️⃣ <b>انعكاس للصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فقد ينعكس الاتجاه. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
-				]
-			: m.dir === "up"
-				? [
-						`1️⃣ <b>استمرار الصعود</b>: إذا أغلقت شمعة فوق ${lv(R, "قمم")}، فالصعود مرجّح أن يستمر. يُلغى إذا أغلق السعر تحت ${lv(S, "قيعان")}.`,
-						`2️⃣ <b>انعكاس للهبوط</b>: إذا أغلقت شمعة تحت ${lv(S, "قيعان")}، فقد ينعكس الاتجاه. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
-					]
-				: [
-						`1️⃣ <b>كسر للأعلى</b>: إغلاق فوق ${lv(R, "قمم")} يفتح الطريق للصعود. يُلغى إذا عاد تحت ${lv(S, "قيعان")}.`,
-						`2️⃣ <b>كسر للأسفل</b>: إغلاق تحت ${lv(S, "قيعان")} يفتح الطريق للهبوط. يُلغى إذا عاد فوق ${lv(R, "قمم")}.`,
-					];
-	const dist = (x: number | null) =>
-		x === null
-			? ""
-			: ` (على بُعد ${p2(Math.abs(x - price))}$، ${(Math.abs(x - price) / m.atr).toFixed(1)} ATR)`;
-	const v = m.votes;
 	return [
 		...summaryBox(tf, candles, price, context),
-		`🥇 <b>تحليل الذهب GOLD</b> · ⏱ ${ASK_TF_AR[tf]}`,
-		"",
-		`💰 السعر ${oc ? "الآن" : "عند الإغلاق"}: <code>${p2(price)}</code> · ${fmt.esc(fmt.clock(at))}`,
-		`📊 الاتجاه: ${trend}`,
-		`📉 القوة: ${m.strength ?? "غير محسوبة بعد"}${m.adx === null ? "" : ` (ADX ${m.adx.toFixed(0)})`}`,
-		`⚖️ السيطرة: ${m.control.side === "up" ? "🟢" : m.control.side === "down" ? "🔴" : "⚪"} ${m.control.text}`,
-		...(big || drivers.length ? ["", ...(big ? [big] : []), ...drivers] : []),
-		...(chase ? ["", chase] : []),
-		"",
-		"🎯 <b>أهم المستويات</b>",
-		`• المقاومة: ${R === null ? "لا قمة أعلى، السعر عند قمم جديدة" : p2(R)}${dist(R)}`,
-		`• الدعم: ${S === null ? "لا قاع أدنى، السعر عند قيعان جديدة" : p2(S)}${dist(S)}`,
-		"",
-		`🔍 <b>لماذا؟</b> ${m.agreement}: ${v.up} صاعدة · ${v.down} هابطة · ${v.flat} محايدة من ${v.total} مؤشرات`,
-		...m.reasons.map((x) => `• ${fmt.esc(x)}`),
-		"<i>عدد المؤشرات المتفقة وحده لا يكفي دليلاً على صفقة.</i>",
-		"",
-		`🤖 <b>قرار النظام: ${decision}</b>`,
+		`💰 <code>${p2(price)}</code> · ${fmt.esc(fmt.clock(at))} · ${DIR_AR[m.dir]}${weak ? " ضعيف" : ""}`,
+		`🤖 <b>القرار: ${decision}</b>`,
 		...(sig
 			? [`📌 الوقف ${p2(sig.stop)}: تفاصيل الصفقة في رسالة الإشارة.`]
-			: why.map((x, k) => `${k === 0 ? "📌 السبب: " : "• "}${fmt.esc(x)}`)),
+			: [`📌 ${fmt.esc(why[0] as string)}`]),
+		...(chase ? [chase] : []),
+		...(big ? [big] : []),
+		...drivers,
 		"",
-		"🔀 <b>السيناريوهان</b>",
-		...scenarios,
-		"",
-		oc
-			? `⏳ الشمعة الحالية مفتوحة: حركتها غير مؤكدة. التحليل صالح حتى إغلاقها ${fmt.esc(fmt.clock(nextClose))}.`
-			: `⏳ صالح حتى إغلاق الشمعة التالية ${fmt.esc(fmt.clock(nextClose))}.`,
-		"<i>للأرقام والمؤشرات: زر «🔍 التفاصيل الفنية». تحليل فقط، ليس توصية.</i>",
+		`⏳ صالح حتى ${fmt.esc(fmt.clock(nextClose))} · <i>تحليل فقط، ليس توصية. للمزيد: «🔍 التفاصيل».</i>`,
 	].join("\n");
 }
 

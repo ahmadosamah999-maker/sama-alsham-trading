@@ -239,17 +239,9 @@ describe("buttons", () => {
 			BUTTONS["5m"],
 			BUTTONS["15m"],
 			BUTTONS["1h"],
-			BUTTONS["4h"],
 			BUTTONS.detail,
-			BUTTONS.signals,
-			BUTTONS.market,
-			BUTTONS.price,
-			BUTTONS.calc,
-			BUTTONS.status,
-			BUTTONS.check,
-			BUTTONS.groq,
-			BUTTONS.gemini,
 			BUTTONS.council,
+			BUTTONS.more,
 		]);
 		expect(handleCommand(BUTTONS.groq, ctx())).toMatchObject({ ai: "groq" });
 		expect(handleCommand("/gemini", ctx())).toMatchObject({ ai: "gemini" });

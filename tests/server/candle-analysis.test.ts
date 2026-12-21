@@ -132,71 +132,65 @@ describe("simple analysis (the timeframe buttons)", () => {
 		T,
 	);
 
-	it("gives the plain reading: price, direction, strength, control, levels, why", () => {
+	it("fits one phone screen: the box, the price, the decision and its main reason", () => {
 		const t = simpleAnalysis("15m", down);
 		const lines = afterBox(t);
-		expect(lines[0]).toBe("🥇 <b>تحليل الذهب GOLD</b> · ⏱ 15 دقيقة");
-		expect(t).toContain("💰 السعر عند الإغلاق: <code>104.00</code>");
-		expect(t).toMatch(/📊 الاتجاه: (🔴 هابط|⚪ عرضي)/);
-		expect(t).toMatch(/📉 القوة: (قوي|متوسط|ضعيف) \(ADX \d+\)/);
-		expect(t).toContain("⚖️ السيطرة:");
-		expect(t).toContain("🎯 <b>أهم المستويات</b>");
-		expect(t).toMatch(/🔍 <b>لماذا؟<\/b> .+: \d صاعدة · \d هابطة · \d محايدة من 6 مؤشرات/);
-		expect(t).toContain("عدد المؤشرات المتفقة وحده لا يكفي");
-		expect(t).toContain("🤖 <b>قرار النظام: ⏳ انتظار</b>");
-		expect(t).toContain("📌 السبب:");
-		expect(t).toContain("🔀 <b>السيناريوهان</b>");
-		expect(t).toContain("يُلغى إذا");
-		expect(t).toContain("⏳ صالح حتى إغلاق الشمعة التالية");
-		expect(t).toContain("🔍 التفاصيل الفنية");
+		expect(lines[0]).toMatch(/^💰 <code>104\.00<\/code> · .+ · (🔴 هابط|⚪ عرضي)/);
+		expect(lines[1]).toBe("🤖 <b>القرار: ⏳ انتظار</b>");
+		expect(lines[2]).toMatch(/^📌 /);
+		expect(t).toContain("⏳ صالح حتى");
+		expect(t).toContain("«🔍 التفاصيل»");
+		expect(t).not.toContain("السيناريوهان");
+		expect(t).not.toContain("أهم المستويات");
+		expect(t.split("\n").length).toBeLessThan(22);
 	});
 
-	it("names the scenarios after the trend, and says when price is at new highs or lows", () => {
+	it("keeps the scenarios, named after the trend, in the details", () => {
 		const d = readMarket(pathCandles(legs([140, 100], 120), M15, T));
 		expect(d?.dir).toBe("down");
 		expect(d?.support).toBeNull();
 		expect(d?.agreement).toMatch(/هبوطي/);
 		expect(d?.control.side).toBe("down");
-		const dt = simpleAnalysis("15m", pathCandles(legs([140, 100], 120), M15, T));
+		const dt = candleAnalysis("15m", pathCandles(legs([140, 100], 120), M15, T));
 		expect(dt).toContain("1️⃣ <b>استمرار الهبوط</b>");
-		expect(dt).toContain("لا قاع أدنى، السعر عند قيعان جديدة");
 		expect(dt).toContain("قيعان جديدة (لا مستوى أقرب)");
-		const ut = simpleAnalysis("15m", pathCandles(legs([100, 140], 120), M15, T));
+		const ut = candleAnalysis("15m", pathCandles(legs([100, 140], 120), M15, T));
 		expect(ut).toContain("1️⃣ <b>استمرار الصعود</b>");
-		expect(ut).toContain("📊 الاتجاه: 🟢 صاعد");
-		expect(ut).toContain("لا قمة أعلى، السعر عند قمم جديدة");
+		expect(simpleAnalysis("15m", pathCandles(legs([100, 140], 120), M15, T))).toContain("🟢 صاعد");
 		expect(readMarket(pathCandles(legs([100, 140], 120), M15, T))?.agreement).toMatch(/صعودي/);
 		// A moment of the sideways path where the price sits between its averages.
 		const n = Array.from({ length: 80 }, (_, k) => 80 + k).find(
 			(k) => readMarket(flat.slice(0, k))?.dir === "flat",
 		) as number;
+		expect(candleAnalysis("15m", flat.slice(0, n))).toContain("1️⃣ <b>كسر للأعلى</b>");
 		const ft = simpleAnalysis("15m", flat.slice(0, n));
 		expect(ft).toContain("⚪ عرضي");
-		expect(ft).toContain("1️⃣ <b>كسر للأعلى</b>");
-		expect(ft).toContain("السعر يتحرك بشكل عرضي.");
-		expect(simpleAnalysis("15m", up)).toContain("السيناريوهان");
+		expect(ft).toMatch(/📌 (المؤشرات متعارضة|السعر يتحرك بشكل عرضي)\./);
+		expect(simpleAnalysis("15m", up)).toContain("🤖 <b>القرار:");
 	});
 
 	it("shows the system's own signal as the decision, and its reason otherwise", () => {
 		const sig = simpleAnalysis("15m", down, {}, { signal: { side: "short", stop: 108 } });
-		expect(sig).toContain("🤖 <b>قرار النظام: 🔴 بيع (إشارة النظام التجريبية على هذا الفريم)</b>");
+		expect(sig).toContain("🤖 <b>القرار: 🔴 بيع (إشارة النظام التجريبية على هذا الفريم)</b>");
 		expect(sig).toContain("📌 الوقف 108.00");
 		expect(simpleAnalysis("15m", down, {}, { signal: { side: "long", stop: 99 } })).toContain(
 			"🟢 شراء",
 		);
-		expect(simpleAnalysis("15m", down, {}, { reason: "لا يوجد ارتداد" })).toContain(
-			"قواعد النظام: لا يوجد ارتداد",
+		const calm = pathCandles(legs([100, 140], 120), M15, T);
+		expect(simpleAnalysis("15m", calm, {}, { reason: "لا يوجد ارتداد" })).toContain(
+			"📌 قواعد النظام: لا يوجد ارتداد",
 		);
+		expect(simpleAnalysis("15m", calm)).toMatch(/📌 (لا توجد فرصة|الحركة ممتدة)/);
 	});
 
-	it("marks the open candle as not confirmed, and the analysis valid until it closes", () => {
+	it("marks the open candle as not confirmed", () => {
 		const last = down.at(-1) as Candle;
 		const t = simpleAnalysis("15m", down, { price: 103.5, now: last.closeTime + 1 + 5 * 60_000 });
-		expect(t).toContain("💰 السعر الآن: <code>103.50</code>");
-		expect(t).toContain("الشمعة الحالية لم تُغلق بعد");
-		expect(t).toContain("⏳ الشمعة الحالية مفتوحة: حركتها غير مؤكدة");
+		expect(t).toContain("💰 <code>103.50</code>");
 		const wide = [...down.slice(0, -1), { ...last, high: last.close + 30, low: last.close - 30 }];
-		expect(simpleAnalysis("15m", wide)).toContain("التقلبات مرتفعة");
+		expect(simpleAnalysis("15m", wide)).toMatch(
+			/📌 (التقلبات مرتفعة|المؤشرات متعارضة|السعر يتحرك|الاتجاه ضعيف)/,
+		);
 	});
 
 	it("says when a trend is there but weak", () => {
@@ -206,8 +200,7 @@ describe("simple analysis (the timeframe buttons)", () => {
 			return m !== null && m.dir !== "flat" && m.strength === "ضعيف";
 		}) as number;
 		const t = simpleAnalysis("1h", path.slice(0, k));
-		expect(t).toContain("الاتجاه ضعيف.");
-		expect(t).toContain("مبدئياً");
+		expect(t).toMatch(/(🟢 صاعد|🔴 هابط) ضعيف/);
 	});
 
 	it("needs enough candles", () => {

@@ -7,6 +7,7 @@ import { guardState } from "../app/risk-guard";
 import type { Timeframe } from "../core/types";
 import { FAILURE_AR, topFailures } from "../learning/failure";
 import { voteBoardLines } from "./ai";
+import { filterBoardLines } from "./filters";
 import { TF_AR } from "./labels";
 import type { BotState } from "./runner";
 
@@ -496,6 +497,7 @@ export function boardText(state: BotState): string {
 			`↳ ${verdict(s)}`,
 		);
 	}
+	lines.push(...filterBoardLines([...state.journal, ...state.shadow]));
 	lines.push(...voteBoardLines(state.aiVotes));
 	lines.push(
 		"",

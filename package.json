@@ -1,6 +1,6 @@
 {
 	"name": "sama-alsham-trading",
-	"version": "0.1.0",
+	"version": "1.0.0",
 	"private": true,
 	"description": "Sama Al-Sham Trading — gold analysis and signals. Analysis only, never executes orders.",
 	"type": "module",
