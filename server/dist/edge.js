@@ -4087,6 +4087,7 @@ function publicView(state, now, updatedAt, quote) {
 // src/server/ingest.ts
 import { z as z3 } from "npm:zod@4.6.7";
 var MAX_BARS_PER_BATCH = 1e3;
+var SATURDAY_GUARD_MS = 14 * 864e5;
 var GOLD_SYMBOL = /^(XAU|GOLD)/i;
 var FX_SYMBOL = /^(EURUSD|USDJPY|XAGUSD)/i;
 var MIN_HISTORY_RATIO = 0.2;
@@ -4147,11 +4148,13 @@ function parseIngest(raw, now) {
       };
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low)
       return { ok: false, error: `invalid OHLC at ${t}` };
-    if (new Date(ms).getUTCDay() === 6)
+    if (new Date(ms).getUTCDay() === 6) {
+      if (ms < now - SATURDAY_GUARD_MS) continue;
       return {
         ok: false,
         error: `bar at ${t} falls on Saturday: MT4's clock offset is wrong (market closed?)`
       };
+    }
     if (ms + step > now + 6e4) return { ok: false, error: `bar at ${t} has not closed yet` };
     const ratio = close / d.bid;
     if (ratio < MIN_HISTORY_RATIO || ratio > 1 / MIN_HISTORY_RATIO)

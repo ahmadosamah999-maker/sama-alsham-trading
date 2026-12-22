@@ -88,6 +88,22 @@ describe("parseIngest", () => {
 				],
 			}),
 		).toContain("Saturday");
+		// An old Saturday bar (the broker's Sunday session in past years) is skipped, not refused.
+		const oldSat = Date.UTC(2021, 7, 21, 22, 0) / 1000;
+		const sun = Date.UTC(2026, 11, 13, 22, 0) / 1000;
+		const daily = parseIngest(
+			{
+				...base,
+				tf: "1d",
+				bars: [
+					[oldSat, 3666, 3668, 3665, 3667, 1],
+					[sun, 3666, 3668, 3665, 3667, 1],
+				],
+			},
+			NOW,
+		);
+		expect(daily.ok).toBe(true);
+		if (daily.ok) expect(daily.batch.rows.map((r) => r.open_time)).toEqual([sun * 1000]);
 		expect(bad({ bars: [[T, 3666, 3665, 3664, 3667, 1]] })).toContain("invalid OHLC");
 		expect(bad({ bars: [[T, 3666, 3668, 3669, 3667, 1]] })).toContain("invalid OHLC");
 		expect(bad({ bars: [[T + 600, 3666, 3668, 3665, 3667, 1]] })).toContain("not closed");

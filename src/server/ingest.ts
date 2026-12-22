@@ -9,6 +9,8 @@ import type { BrokerQuote } from "../data/source";
  */
 
 export const MAX_BARS_PER_BATCH = 1000;
+/** Saturday bars newer than this refuse the batch (a shifted clock); older ones are skipped. */
+const SATURDAY_GUARD_MS = 14 * 86_400_000;
 
 /** Gold under the names brokers use: XAUUSD, XAUUSD.m, XAUUSDm, GOLD, GOLD#. */
 const GOLD_SYMBOL = /^(XAU|GOLD)/i;
@@ -116,11 +118,16 @@ export function parseIngest(raw: unknown, now: number): IngestResult {
 		// Gold never trades on Saturday (UTC): a bar there means MT4's clock offset was read
 		// wrong (a stale broker clock while the market was closed shifted old bars by 34 hours,
 		// docs/DECISIONS.md 4.22). The whole batch is refused, so nothing shifted is stored.
-		if (new Date(ms).getUTCDay() === 6)
+		// A shifted copy is always recent; older Saturday bars are the broker's genuine Sunday
+		// sessions of past years (TNFX daily history 2019-2022): skipped, never stored, so a
+		// history upload is not refused forever (decision 4.24).
+		if (new Date(ms).getUTCDay() === 6) {
+			if (ms < now - SATURDAY_GUARD_MS) continue;
 			return {
 				ok: false,
 				error: `bar at ${t} falls on Saturday: MT4's clock offset is wrong (market closed?)`,
 			};
+		}
 		// A closed bar cannot end in the future.
 		if (ms + step > now + 60_000) return { ok: false, error: `bar at ${t} has not closed yet` };
 		// History can span years (3000 daily bars), so this is only a sanity range around the
